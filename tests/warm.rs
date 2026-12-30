@@ -34,8 +34,9 @@
 
 use cigscript::cig_native::{self, Arch};
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -2623,15 +2624,221 @@ fn a_run_that_goes_on_has_its_native_code_before_it_ends() {
     let runs: serde_json::Value = serde_json::from_slice(&runs.stdout).expect("the runs");
     let native = runs.to_string();
     assert!(native.contains("stand-in-1"), "{native}");
-    // It was on both paths, so its time is no sample of either.
+    // It was on both paths, so its time is no sample of either. But it left what a step took
+    // on its bytecode until the code came.
     let paces = place.tin.home().join("tin").join("paces");
-    assert!(!paces.exists(), "the run left its time");
+    assert!(paces.exists(), "nothing to hold the next runs to");
     // The next run starts with it.
     let out = place.cig(&args, &vars);
     let said = tiers_object(&out);
     assert_eq!(said["native"]["why"], "loaded", "{said}");
-    // And its runs are timed from here on.
+    // And its runs are timed from here on, held to that beginning.
     assert_eq!(said["timing"]["state"], "checking", "{said}");
+    assert_eq!(said["timing"]["held_to"], "beginning", "{said}");
+}
+
+/// `sum` asks after 36 samples. By the end `rest` has had five and no other question was due.
+const LATER: &str =
+    "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\n\
+     pull rest(n) {\n  roll t = 1\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\n\
+     exhale sum(310000) + rest(45000)\n";
+
+/// What [`LATER`] prints.
+const LATER_SAYS: &str = "49062322501\n";
+
+#[test]
+fn a_run_asks_once_more_at_its_end_for_what_turned_warm_since_it_asked() {
+    let place = Place::new(LATER);
+    place.good_stand_in(&stopping(LATER));
+    let args = ["run", "--explain-tiers", "--json", "s.cig"];
+    let out = place.cig(&args, &[("CIG_WARM", "wait")]);
+    let printed = text(&out.stdout);
+    assert!(printed.starts_with(LATER_SAYS), "{printed}");
+    let said = tiers_object(&out);
+    let during = said["native"]["asked"].as_array().map(Vec::len);
+    assert_eq!(during, Some(1), "while it ran: {said}");
+    let next = said["next"].to_string();
+    assert!(next.contains("asked-again"), "{next}");
+    assert_eq!(
+        (place.processes(), place.ended()),
+        (2, vec!["Kept".into(), "Kept".into()])
+    );
+    // What the second one was asked about is what the next run finds, so nobody asks then.
+    let out = place.cig(&args, &[("CIG_WARM", "wait")]);
+    assert_eq!(tiers_object(&out)["native"]["why"], "loaded");
+    assert_eq!(place.processes(), 2);
+}
+
+/// What keeps a run from asking at all keeps it from asking once more.
+#[test]
+fn nobody_asks_once_more_with_the_setting_off_or_where_no_profile_can_be_kept() {
+    let place = Place::new(LATER);
+    place.good_stand_in(&stopping(LATER));
+    place.run_of("s.cig", LATER_SAYS, &[("CIG_WARM", "off")]);
+    assert_eq!(place.processes(), 0);
+    // The run reads that there is no profile, and finds out at its first question that none
+    // can be written.
+    let place = Place::new(LATER);
+    place.good_stand_in(&stopping(LATER));
+    let profiles = place.tin.home().join("tin").join("profiles");
+    fs::create_dir_all(profiles.parent().expect("the tin")).expect("the tin");
+    fs::write(&profiles, "no folder").expect("a file in its place");
+    place.run_of("s.cig", LATER_SAYS, &[("CIG_WARM", "wait")]);
+    assert_eq!(place.processes(), 0);
+}
+
+/// [`LATER`], but that it goes on until the compiler it asked has begun, and does `more` after
+/// it has printed.
+fn later_until_it_began(more: &str) -> String {
+    let last = "exhale sum(310000) + rest(45000)\n";
+    let waits = "stick first = sum(310000)\nwhile not fs.exists(\"began\") { time.sleep_ms(1) }\nexhale first + rest(45000)\n";
+    let script = LATER.replace(last, waits) + more;
+    assert!(script.contains("began"));
+    script
+}
+
+impl Place {
+    /// A compiler that says when it has begun, and has no answer before somebody
+    /// [lets it go](Self::let_go).
+    fn stand_in_that_is_held(&self, source: &str) {
+        let held = format!(
+            "touch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.02; done\n{}",
+            self.at("began").display(),
+            self.at("let-go").display(),
+            self.answer(&stopping(source))
+        );
+        self.stand_in(&print(&versions(true)), &held);
+    }
+
+    fn let_go(&self) {
+        fs::write(self.at("let-go"), "").expect("lets the compiler go");
+    }
+
+    /// What each `cig cherry __warm` came to, when so many were started and `ended` of them are
+    /// over: a run is over before the ones it leaves.
+    fn after(&self, processes: usize, ended: usize) -> Vec<String> {
+        let began = Instant::now();
+        while self.processes() < processes || self.ended().len() < ended {
+            assert!(
+                began.elapsed() < Duration::from_secs(180),
+                "{} started, {:?}",
+                self.processes(),
+                self.ended()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(self.processes(), processes);
+        self.ended()
+    }
+
+    /// How often a compiler was asked for the bodies of a script.
+    fn questions(&self) -> usize {
+        let started = self.started();
+        started
+            .iter()
+            .filter(|line| line.contains("bodies"))
+            .count()
+    }
+}
+
+/// The run is over while the process that it asked with is at work. It leaves another, which
+/// asks when that one has ended: about the profile as the run left it.
+#[test]
+fn a_run_that_ends_before_its_answer_leaves_one_that_waits_for_it() {
+    let source = later_until_it_began("");
+    let place = Place::new(&source);
+    place.stand_in_that_is_held(&source);
+    let out = place.run_of("s.cig", LATER_SAYS, &[("CIG_WARM", "on")]);
+    assert_eq!(text(&out.stderr), "");
+    assert!(place.after(2, 0).is_empty());
+    place.let_go();
+    assert_eq!(place.after(2, 2), ["Kept", "Kept"]);
+    assert_eq!(place.questions(), 2, "{:?}", place.started());
+}
+
+/// Two runs of one script, side by side. Each asks while it runs and has more to ask at its
+/// end. One process is at work for them then. When that has ended one more asks, and whoever
+/// comes behind it finds the verdict.
+#[test]
+fn two_runs_at_once_ask_once_more_between_them() {
+    let source = later_until_it_began("");
+    let place = Place::new(&source);
+    place.stand_in_that_is_held(&source);
+    let start = || {
+        let mut run = place.command(&["run", "--engine", "vm", "s.cig"], &[("CIG_WARM", "on")]);
+        let run = run.stdout(Stdio::piped()).stderr(Stdio::piped());
+        run.spawn().expect("cig starts")
+    };
+    for run in [start(), start()] {
+        let out = run.wait_with_output().expect("cig ends");
+        assert_eq!(text(&out.stdout), LATER_SAYS, "{}", text(&out.stderr));
+    }
+    place.after(4, 0);
+    place.let_go();
+    let came = place.after(4, 4);
+    let kept = came.iter().filter(|came| *came == "Kept").count();
+    assert_eq!((kept, place.questions()), (2, 2), "{came:?}");
+}
+
+/// A script that is cut short leaves no process for what it found last. The one that it asked
+/// with while it ran goes on.
+#[test]
+fn a_run_that_is_cut_short_asks_nothing_more() {
+    for (more, ends) in [("cough \"no\"\n", 1), ("exit(0)\n", 0), ("exit(3)\n", 3)] {
+        // Its answer came while it ran.
+        let script = LATER.to_string() + more;
+        let place = Place::new(&script);
+        place.good_stand_in(&stopping(&script));
+        let run = ["run", "--engine", "vm", "s.cig"];
+        let out = place.cig(&run, &[("CIG_WARM", "wait")]);
+        assert_eq!(out.status.code(), Some(ends), "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), LATER_SAYS);
+        assert_eq!((place.processes(), place.questions()), (1, 1), "{more}");
+        // And it didn't.
+        let script = later_until_it_began(more);
+        let place = Place::new(&script);
+        place.stand_in_that_is_held(&script);
+        let out = place.cig(&run, &[("CIG_WARM", "on")]);
+        assert_eq!(out.status.code(), Some(ends), "{}", text(&out.stderr));
+        place.let_go();
+        assert_eq!(place.after(1, 1), ["Kept"], "{more}");
+        assert_eq!(place.questions(), 1, "{more}");
+    }
+}
+
+/// The same for one that a signal ends, as Ctrl-C does. It leaves no file that is half
+/// written either.
+#[test]
+fn a_run_that_a_signal_ends_asks_nothing_more() {
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGKILL] {
+        let source = later_until_it_began("while true { time.sleep_ms(5) }\n");
+        let place = Place::new(&source);
+        place.stand_in_that_is_held(&source);
+        let mut run = place
+            .command(&["run", "--engine", "vm", "s.cig"], &[("CIG_WARM", "on")])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("cig starts");
+        let mut line = String::new();
+        let printed = run.stdout.as_mut().expect("its output");
+        BufReader::new(printed).read_line(&mut line).expect("reads");
+        assert_eq!(line, LATER_SAYS);
+        // SAFETY: a signal to a process this test started and has not waited for.
+        assert_eq!(unsafe { libc::kill(run.id() as i32, signal) }, 0);
+        let ended = run.wait().expect("cig ends");
+        assert_eq!(ended.signal(), Some(signal), "{ended}");
+        place.let_go();
+        assert_eq!(place.after(1, 1), ["Kept"], "{signal}");
+        assert_eq!(place.questions(), 1, "{signal}");
+        let profiles = place.tin.home().join("tin").join("profiles");
+        for shard in fs::read_dir(profiles).expect("the profiles").flatten() {
+            for file in fs::read_dir(shard.path()).into_iter().flatten().flatten() {
+                let name = file.file_name().to_string_lossy().to_string();
+                assert_eq!(name.len(), 64, "{name}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -2784,6 +2991,7 @@ const CALLS: &str =
 fn a_run_that_lasts_gives_a_function_up_that_is_slower_with_its_native_code() {
     // The stand-in's bodies stop where they are entered: a call of `one` goes
     // into machine code and out again, and runs on the bytecode all the same.
+    // So does the top level, which a run may give up as well.
     let place = Place::new(CALLS);
     place.good_stand_in(&stopping(CALLS));
     let warmed = place.cig(&["cherry", "warm", "s.cig"], &[]);
@@ -2800,7 +3008,7 @@ fn a_run_that_lasts_gives_a_function_up_that_is_slower_with_its_native_code() {
     // there in the end is the deciding run's.
     let paces = place.tin.home().join("tin").join("paces");
     let mut asked = 0;
-    let said = loop {
+    let (said, one) = loop {
         asked += 1;
         let _ = std::fs::remove_file(&stats);
         let _ = std::fs::remove_dir_all(&paces);
@@ -2808,14 +3016,15 @@ fn a_run_that_lasts_gives_a_function_up_that_is_slower_with_its_native_code() {
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
         assert!(text(&out.stdout).starts_with("2000000\n"));
         let said = tiers_object(&out);
-        if place.lines("stats")[0].ends_with(" given_up=1") {
-            break said;
+        let functions = said["functions"].as_array().expect("its functions");
+        let one = functions.iter().find(|f| f["name"] == "one").expect("one");
+        if one["tried"]["given_up"] == true {
+            let line = &place.lines("stats")[0];
+            assert!(line.contains(" given_up="), "{line}");
+            break (said.clone(), one.clone());
         }
         assert!(asked < 8, "no run of {asked} gave it up: {said}");
     };
-    let functions = said["functions"].as_array().expect("its functions");
-    let one = functions.iter().find(|f| f["name"] == "one").expect("one");
-    assert_eq!(one["tried"]["given_up"], true, "{said}");
     assert!(one["tried"]["ratio"].as_f64().expect("a ratio") > 1.01);
     assert_eq!(one["closed"], 1, "{said}");
     // It was on both paths, so its time is no sample of either, and the marks
@@ -3225,7 +3434,13 @@ fn explain_tiers_says_of_each_run_what_that_run_was() {
     assert_eq!(object["native"]["entered"], 2);
     assert_eq!(object["functions"][1]["name"], "sum");
     assert_eq!(object["functions"][1]["line"], 1);
-    assert_eq!(object["functions"][1]["samples"], 30);
+    // This run is checked. Now and then it goes without its native code for some thousand steps,
+    // and takes no sample meanwhile (decision 0017, section 6). How often that is hangs on how
+    // fast the machine is. But for each it has five times as many steps for itself, so most of
+    // the 30 are there on any.
+    let samples = object["functions"][1]["samples"].as_u64();
+    let samples = samples.expect("a number");
+    assert!((16..=30).contains(&samples), "{samples}");
     assert_eq!(object["functions"][1]["body"], "loaded");
     assert_eq!(object["next"], serde_json::json!([]));
     // Native code turned off for one run: it is there, and not used.
@@ -4089,7 +4304,7 @@ fn a_script_that_was_slower_with_its_native_code_runs_without_until_something_ch
     let (timing, native) = place.timing(&[]);
     assert_eq!(native, "timed-slower");
     let wants = serde_json::json!({
-        "state": "slower", "run": "bytecode", "timed": false, "native_runs": 20, "bytecode_runs": 18,
+        "state": "slower", "run": "bytecode", "timed": false, "native_runs": 20, "bytecode_runs": 18, "held_to": "runs",
         "ratio": 1.0668, "decided": timing["decided"], "text": slower,
     });
     assert_eq!(timing, wants);
