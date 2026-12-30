@@ -277,6 +277,10 @@ fn measured<'a>(
     Some((len, known))
 }
 
+/// So many bytes lie behind the head in the block of any text that isn't empty, whether or
+/// not all are the text's: a block has a multiple of sixteen ([`size_of_block`]).
+const PIECE: usize = 16 - BYTES % 16;
+
 /// `s` into `place`, which is as long. Most parts of a text are short, and calling the C
 /// library's `memcpy` takes longer than they do.
 #[inline]
@@ -342,6 +346,33 @@ impl<'b> Rest<'b> {
         self.0 = later;
     }
 
+    /// The next of them are what `text` says.
+    ///
+    /// Most texts are short, and one that isn't longer than a [`PIECE`] is copied as a whole
+    /// piece, if there's room. What that is too much is written over by what comes next.
+    ///
+    /// # Panics
+    ///
+    /// Where there are not so many.
+    #[inline]
+    fn text(&mut self, text: &Text) {
+        let len = text.len();
+        match self.0.first_chunk_mut::<PIECE>() {
+            Some(piece) if (1..=PIECE).contains(&len) => {
+                // SAFETY: the text isn't empty, so its block has a piece behind the head. It may
+                // have bytes that nobody wrote, as `MaybeUninit` may. No text that is lent to be
+                // read lies in the block of one that isn't written yet.
+                *piece = unsafe {
+                    let first = text.at.as_ptr().cast::<u8>().add(BYTES);
+                    first.cast::<[MaybeUninit<u8>; PIECE]>().read()
+                };
+                let all = core::mem::take(&mut self.0);
+                self.0 = all.split_at_mut(len).1;
+            }
+            _ => self.put(text.as_bytes()),
+        }
+    }
+
     /// `i` in decimal.
     #[inline]
     fn int(&mut self, i: i64) {
@@ -366,7 +397,7 @@ impl<'b> Rest<'b> {
     fn parts<'a>(&mut self, parts: impl Iterator<Item = Option<Part<'a>>>) -> Option<()> {
         for part in parts {
             match part? {
-                Part::Text(text) => self.put(text.as_bytes()),
+                Part::Text(text) => self.text(text),
                 Part::Int(i) => self.int(i),
                 Part::Word(word) => self.put(word.as_bytes()),
                 Part::Written(said) => self.put(said.as_bytes()),
@@ -490,6 +521,35 @@ impl Text {
         rest.ends_here();
         // SAFETY: nothing is left of what there was to write, and all that was written was a
         // text, a number or a word.
+        Some(unsafe { blank.whole() })
+    }
+
+    /// [`Text::of`], with `between` between each two parts.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Text::of`] does.
+    #[inline]
+    pub fn with_between<'a>(
+        parts: impl ExactSizeIterator<Item = Option<Part<'a>>> + Clone,
+        between: &Text,
+    ) -> Option<Text> {
+        let gaps = parts.len().saturating_sub(1);
+        let (len, known) = measured((0, true), parts.clone())?;
+        let more = between.len().checked_mul(gaps);
+        let Some(len) = more.and_then(|more| len.checked_add(more)) else {
+            too_long()
+        };
+        let mut blank = Blank::new((len, known && (gaps == 0 || Text::is_one_byte(between))));
+        let mut rest = blank.rest();
+        for (n, part) in parts.enumerate() {
+            if n > 0 {
+                rest.text(between);
+            }
+            rest.parts(core::iter::once(part))?;
+        }
+        rest.ends_here();
+        // SAFETY: as in [`Text::of`]: `between` is a text, too.
         Some(unsafe { blank.whole() })
     }
 
@@ -978,6 +1038,30 @@ mod tests {
             assert!(Text::is_known_one_byte(&one));
         }
         assert_eq!(&*Text::of(std::iter::empty()).expect("a text"), "");
+        // With another text between them: before none, after none, and as wide as a word.
+        let word = Text::new("w\u{f6}rd");
+        let parts = [
+            Part::Text(&word),
+            Part::Int(-12_345),
+            Part::Word("null"),
+            Part::Written(""),
+            Part::Written("a somewhat longer one"),
+        ];
+        for many in 0..=parts.len() {
+            for between in ["", ",", "\u{20ac}", "sixteen and more bytes"] {
+                let some = &parts[..many];
+                let each = some.iter().map(|part| Text::of([Some(*part)].into_iter()));
+                let each: Vec<Text> = each.map(|text| text.expect("a text")).collect();
+                let want: Vec<&str> = each.iter().map(|text| &**text).collect();
+                let want = want.join(between);
+                let made = Text::with_between(some.iter().copied().map(Some), &Text::new(between));
+                let made = made.expect("a text");
+                assert_eq!(&*made, want);
+                assert_eq!(Text::is_known_one_byte(&made), many < 2 && want.is_ascii());
+            }
+        }
+        let none = [Some(Part::Int(1)), None, Some(Part::Int(2))];
+        assert!(Text::with_between(none.into_iter(), &Text::new(",")).is_none());
         let texts: Vec<Text> = samples().iter().map(|s| Text::new(s)).collect();
         for (a, i) in texts.iter().zip(numbers().iter().cycle()) {
             for b in &texts {
@@ -992,6 +1076,32 @@ mod tests {
             }
             // From here on this one knows it, if it is so.
             Text::is_one_byte(a);
+        }
+    }
+
+    /// A short text is copied with what lies behind it in its block: nobody sees that.
+    #[test]
+    fn what_a_piece_has_too_much_is_written_over() {
+        for a in 0..=PIECE + 2 {
+            for b in 0..=PIECE + 2 {
+                let (one, other) = (Text::new(&"a".repeat(a)), Text::new(&"b".repeat(b)));
+                // Longer once: its block has bytes behind the text that say something.
+                let mut cut = Text::new(&"c".repeat(PIECE));
+                cut = Text::new(&cut[..a.min(PIECE)]);
+                for parts in [
+                    [&one, &other, &cut],
+                    [&other, &cut, &one],
+                    [&cut, &one, &other],
+                ] {
+                    let each = parts.map(|text| Some(Part::Text(text)));
+                    let made = Text::of(each.into_iter()).expect("a text");
+                    let want: String = parts.iter().map(|text| &***text).collect();
+                    assert_eq!(&*made, want);
+                    let mut grown = Text::new("begun ");
+                    assert!(Text::push(&mut grown, each.into_iter()));
+                    assert_eq!(&*grown, format!("begun {want}"));
+                }
+            }
         }
     }
 
