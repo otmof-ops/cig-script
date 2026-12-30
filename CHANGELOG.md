@@ -33,6 +33,13 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A list that loses its first item moves nothing** (#388, decision 0036). `xs.remove(0)`
+  moved all the others by one place, so a queue took time by the square of its length. Now
+  the list begins one further on, and `xs.insert(0, x)` puts a value in front the same way.
+  Emptying a list of 80,000 from the front took 850 ms and takes 3, building one from the
+  front 800 and 4, and a queue that grows to 80,000 took 850 and takes 5. Taking one out in
+  the middle moves those on the shorter side of it. A list of up to 32 items is moved as
+  before.
 - **Five more things that took time by the square of their length don't any more** (#388).
   They were found by asking of each thing that a script does all day how long it takes for
   four times as much.

@@ -29,7 +29,7 @@ All of its `unsafe` is in one file, `src/held.rs`, which begins with the six sen
 | 16 | the address of the first value | which kind of map it is, and its shape with a bit (section 4) |
 | 24 | how many values | its keys, or its table |
 | 32 | how many there is room for | the address of the first value |
-| 40 | how many the block has room for | the three numbers, in four, two and two bytes |
+| 40 | how many the block has room for, and how many places are free in front of the first (section 6) | the three numbers, in four, two and two bytes |
 | 48 | the values | the values |
 
 Whoever reads a value goes by its address as before, and doesn't ask where it lies.
@@ -57,6 +57,18 @@ If the bit were missing from a map whose values have moved, machine code would r
 ### 5. Interface 16
 
 Machine code reads and writes the words of a block, and they lie elsewhere. Code that was made for an earlier interface isn't loaded, and what `cig cherry` kept is made again.
+
+### 6. A list that loses its first item begins one further on
+
+`xs.remove(0)` moved every other item by one place. With 80,000 of them that's 1.3 MB each time, and a queue is what everybody writes with a list. Now the address of the first item goes on by one, the length and the room go down by one, and nothing is moved. An item in the front half is taken out the same way, behind the few in front of it.
+
+How many places are free in front is said in the word at 40. Its lowest byte says how many values the block has room for, at most 32, and the rest of it was empty. Whoever reads a list, writes to it or pushes goes by the address, the length and the room, machine code too. So nobody else has to know.
+
+Whoever wants the memory whole does: a list that grows, one whose memory is handed on, and one that goes. That's one function in `held.rs`, and it hands the memory on from where it begins. A list that is full goes back to there if at least half as many places are free as it has items, and takes a larger place otherwise. So a queue moves no more than two items for each that is taken out, however long it is.
+
+`xs.insert(0, x)` is the same thing the other way round. It uses a place that is free in front. Where there is none, the list goes to the middle of its memory, which has room for at least half as many items more. So a list that's used at both ends finds free places at both, and moves a few items for each that comes or goes.
+
+A list that lies in its block, up to 32 items, moves them as before: that's 512 bytes. So does a map.
 
 ## What it gives
 
@@ -109,8 +121,9 @@ The peak of the resident set is 1.01 to 1.02 all the same in the mean of each of
 - After each step of the histories of maps, the word says that the values lie elsewhere if and only if they do.
 - The library's tests run on a heap that looks after each block: it has to come back with the layout it was taken with, nothing may be written in front of it or behind it, and what's freed is spoiled.
 - The same tests under Miri, by both of its models of borrowing.
+- A list that loses and gets items in front against a vector through 600 histories, with a floor for how often it begins further on, uses a place in front again, goes back and is handed on. How many values it moves is counted: none while a list is emptied from the front, two for each turn of a queue at most, and its memory stays within four times what it holds.
 - Random programs that make, change, share, sort, copy and drop lists and maps, on both engines and beside the version before.
-- 50 planted mistakes, among them a value that's dropped twice and one that never is, a row with room for one value more than it has, the block's own room given back as if it were a vector's, a holder that isn't counted, and a list that stays open after an error. A test sees each of them.
+- 67 planted mistakes, among them a value that's dropped twice and one that never is, a row with room for one value more than it has, the block's own room given back as if it were a vector's, a holder that isn't counted, and a list that stays open after an error. A test sees each of them.
 
 ## What would undo it
 
