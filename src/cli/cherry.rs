@@ -82,7 +82,7 @@
 use super::{exit, run, Ctx};
 #[cfg(test)]
 use crate::cherry::WeighedFunction;
-use crate::cherry::{Asked, Now, Stopped, Verdict, Warmed, Weighed, WhyCame};
+use crate::cherry::{Asked, Counted, Now, Stopped, Verdict, Warmed, Weighed, WhyCame};
 use std::path::{Path, PathBuf};
 
 #[derive(clap::Subcommand)]
@@ -126,6 +126,9 @@ pub enum CherryCommand {
         /// The functions the run that asks has a frame of, by their index in the script's module, with a comma between two: it is not over, and they need a way into their loops.
         #[arg(long, value_name = "I,J,...", value_delimiter = ',')]
         running: Vec<u32>,
+        /// The run that starts this has ended and asked before: wait for the process of that question to end, and then look at what the run left (decision 0015).
+        #[arg(long)]
+        again: bool,
         /// The function to try, by its index in the script's module: the compiler's rule gave it no native code, and it is hot on its bytecode all the same. Its body is kept beside what pays, for a run to time it (decision 0023).
         #[arg(long = "try", value_name = "I")]
         tries: Option<u32>,
@@ -154,8 +157,9 @@ pub fn cherry_cmd(ctx: &Ctx, command: CherryCommand) -> i32 {
             file,
             background,
             running,
+            again,
             tries,
-        } => run::internal_warm(&file, background, &running, tries),
+        } => run::internal_warm(&file, background, &running, again, tries),
     }
 }
 
@@ -228,7 +232,7 @@ fn why_lines(name: &str, why: &WhyCame) -> Vec<String> {
             let mut lines = vec![
                 format!("no profile is kept for {name} as it is now, so there is nothing to weigh yet."),
                 format!(
-                    "  what it lacks: a run on the VM in which one of its functions is warm. A function is sampled each 16,381 steps, and {WARM} samples in one run make it warm (about {} steps of its own). A run that finds one keeps a profile, and when a later run agrees with it, cig-cherry is asked what pays.",
+                    "  what it lacks: a run on the VM in which one of its functions is warm. A function is sampled each 16,381 steps, and {WARM} samples in one run make it warm (about {} steps of its own, or as many calls by builtins where it counts none). A run that finds one keeps a profile, and when a later run agrees with it, cig-cherry is asked what pays.",
                     about(u64::from(WARM) * QUANTUM)
                 ),
             ];
@@ -262,12 +266,22 @@ fn why_lines(name: &str, why: &WhyCame) -> Vec<String> {
             Some(line) => format!("{named} (line {line})"),
             None => named,
         };
-        let hot = match function.bucket {
-            Some(bucket) => format!(
+        let hot = match (function.bucket, function.counted) {
+            (_, Some(Counted::Called(times))) => {
+                format!(
+                    "builtins called it at least {} times in one run",
+                    about(times)
+                )
+            }
+            (Some(bucket), _) => format!(
                 "at least {} steps in one run",
                 about((1u64 << bucket.min(40)) * QUANTUM)
             ),
-            None => "not warm in any run".to_string(),
+            (None, Some(Counted::IntoCode(times))) => format!(
+                "not warm in any run, but it called machine code at least {} times in one",
+                about(times)
+            ),
+            (None, None) => "not warm in any run".to_string(),
         };
         let came = match &function.weighed {
             Verdict::Weighed {
@@ -568,6 +582,7 @@ mod tests {
             name: Some("sum".to_string()),
             line: Some(1),
             bucket: Some(4),
+            counted: None,
             weighed,
             tried: cig_native::profile::Tried::Never,
             trying: false,
@@ -593,6 +608,7 @@ mod tests {
             name: None,
             line: Some(1),
             bucket: None,
+            counted: None,
             weighed: Verdict::Weighed {
                 saves: -1200,
                 carries: 0,
@@ -606,6 +622,7 @@ mod tests {
             name: None,
             line: None,
             bucket: Some(2),
+            counted: None,
             weighed: Verdict::NotPlanned("it has no loop".to_string()),
             tried: cig_native::profile::Tried::Never,
             trying: false,
@@ -635,6 +652,36 @@ mod tests {
                 "  the script: its native code would save about 12 million and carry 180,000, against 25 million to compile it once: that pays, so it is compiled.",
                 "  now: nothing is kept yet: the next run that agrees with this profile asks by itself.",
             ]
+        );
+        // What the runs counted where steps say nothing: builtins' calls of a function that
+        // counts none, and calls into machine code. A function that has samples says those.
+        let hot = |bucket: Option<u8>, counted: Counted| {
+            let function = WeighedFunction {
+                bucket,
+                counted: Some(counted),
+                ..weighed(Verdict::Unsaid)
+            };
+            let came = WhyCame::Weighed(Weighed {
+                compiler: "cig-cherry 0.6.0".to_string(),
+                functions: vec![function],
+                script: None,
+                notes: Vec::new(),
+                now: now(),
+            });
+            why_lines("s.cig", &came).swap_remove(1)
+        };
+        let said = |of: &str| format!("  sum (line 1): {of}; the compiler said nothing of it.");
+        assert_eq!(
+            hot(Some(3), Counted::Called(1 << 17)),
+            said("builtins called it at least 130,000 times in one run")
+        );
+        assert_eq!(
+            hot(None, Counted::IntoCode(1 << 14)),
+            said("not warm in any run, but it called machine code at least 16,000 times in one")
+        );
+        assert_eq!(
+            hot(Some(4), Counted::IntoCode(1 << 14)),
+            said("at least 260,000 steps in one run")
         );
         // The sum that does not pay, a function that saves nothing, one
         // the compiler said nothing of, and what it said in place of a
@@ -683,7 +730,7 @@ mod tests {
             why_lines("s.cig", &WhyCame::NoProfile { off: false }),
             [
                 "no profile is kept for s.cig as it is now, so there is nothing to weigh yet.",
-                "  what it lacks: a run on the VM in which one of its functions is warm. A function is sampled each 16,381 steps, and 4 samples in one run make it warm (about 66,000 steps of its own). A run that finds one keeps a profile, and when a later run agrees with it, cig-cherry is asked what pays.",
+                "  what it lacks: a run on the VM in which one of its functions is warm. A function is sampled each 16,381 steps, and 4 samples in one run make it warm (about 66,000 steps of its own, or as many calls by builtins where it counts none). A run that finds one keeps a profile, and when a later run agrees with it, cig-cherry is asked what pays.",
                 "  cig run --explain-tiers s.cig says what one run of it does.",
             ]
         );

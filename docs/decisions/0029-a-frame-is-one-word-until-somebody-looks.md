@@ -45,7 +45,7 @@ A call needs room for its record, a place under the depth limit (E506), and room
 
 ### 6. Which functions machine code may call
 
-One whose frame is its registers and nothing else: no `try`, no open burn, no register that a closure shares. The runtime opens a function's row after it has entered its body once, and its typed entry's after it has called that once. It shuts both when the body is given up, when it's on trial, and when another build of the machine code arrives.
+One whose frame is its registers and nothing else: no `try` with a record ([0038](0038-a-try-is-found-when-something-is-raised.md)), no open burn, no register that a closure shares. The runtime opens a function's row after it has entered its body once, and its typed entry's after it has called that once. It shuts both when the body is given up, when it's on trial, and when another build of the machine code arrives.
 
 A build can arrive while the program runs, and a frame then goes on in the body it was in. So a row is only ever opened with a body of the newest build, and the host keeps the body the VM entered instead of looking it up again by its function.
 
