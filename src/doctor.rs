@@ -252,6 +252,8 @@ enum Reason {
     PermissionDenied,
     IsDir,
     NotDir,
+    /// The disk has no room, or takes no writes at all.
+    NoRoom,
     Other,
 }
 
@@ -265,10 +267,22 @@ fn reason(d: &Diagnostic) -> Reason {
         Reason::IsDir
     } else if m.contains("not a directory") {
         Reason::NotDir
+    } else if NO_ROOM.iter().any(|said| m.contains(said)) {
+        Reason::NoRoom
     } else {
         Reason::Other
     }
 }
+
+/// How systems say that a disk has no room, or none for this user, or that
+/// nothing may be written to it.
+const NO_ROOM: [&str; 5] = [
+    "no space left",
+    "not enough space",
+    "quota exceeded",
+    "file too large",
+    "read-only file system",
+];
 
 fn subject_path(d: &Diagnostic, cx: &Context) -> Option<PathBuf> {
     let s = d.subject.as_deref()?;
@@ -301,6 +315,7 @@ fn run_probe(
         "parent-exists" => parent_exists(d, cx),
         "path-permissions" => path_permissions(d, cx),
         "path-is-dir" => path_is_dir(d, cx),
+        "disk-free" => disk_free(d),
         "state-dir-writable" => state_dir_writable(),
         "on-path" => on_path(d),
         "loop-condition" => loop_condition(d, cx),
@@ -315,6 +330,17 @@ fn run_probe(
         "run-record" | "pid-alive" => run_record(d),
         "snapshot-integrity" => snapshot_integrity(d),
         _ => (Outcome::Unavailable, String::new()),
+    }
+}
+
+/// The system has said so: a path that isn't there is then no cause, but
+/// what became of the write.
+fn disk_free(d: &Diagnostic) -> (Outcome, String) {
+    if reason(d) == Reason::NoRoom {
+        let said = d.message.rsplit(": ").next().unwrap_or(&d.message);
+        (Outcome::Confirmed, format!("the system said \"{said}\""))
+    } else {
+        (Outcome::Unavailable, String::new())
     }
 }
 
@@ -1033,6 +1059,26 @@ mod tests {
             dx.if_not.iter().all(|s| !s.contains("permission denied")),
             "{dx:?}"
         );
+    }
+
+    /// A copy that a full disk ended is taken away again, so nothing is at
+    /// the path. That's not why it failed.
+    #[test]
+    fn a_full_disk_is_not_a_missing_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        for said in [
+            "No space left on device (os error 28)",
+            "There is not enough space on the disk. (os error 112)",
+            "Read-only file system (os error 30)",
+        ] {
+            let d = runtime(format!("fs.mv: big.bin: {said}"))
+                .code("E508")
+                .with_subject("big.bin");
+            let dx = diagnose(&d, &cx(tmp.path(), None)).expect("a diagnosis");
+            assert!(dx.confirmed, "{dx:?}");
+            assert!(dx.verdict.contains("disk is full"), "{dx:?}");
+            assert!(dx.why[0].contains(said), "{dx:?}");
+        }
     }
 
     #[test]

@@ -314,8 +314,16 @@ impl Frames {
     /// Machine code made calls or ended some: the innermost is record `number`
     /// now ([`Frames::number_of`]). `false`, with nothing changed, where no
     /// record was ever written there.
+    ///
+    /// Where calls have only ended, that needs no room behind the last one: the
+    /// VM may have made so many meanwhile that the records lie elsewhere now, and
+    /// nobody has asked for the room there.
     #[inline(always)]
     pub fn set_innermost(&mut self, number: usize) -> bool {
+        if number < self.all.len() {
+            self.all.truncate(number + 1);
+            return true;
+        }
         if number >= self.written || self.written != self.all.capacity() {
             return false;
         }
@@ -556,6 +564,30 @@ mod tests {
         assert_eq!(left, [0, 1]);
     }
 
+    /// The VM makes calls of its own while machine code waits, more than there was room for.
+    /// They end, and so does the one before them: that needs no room.
+    #[test]
+    fn calls_have_ended_wherever_the_records_lie() {
+        let mut all = frames(3);
+        let _ = all.room(2, 100);
+        let room = all.all.capacity();
+        for func in 3..=room as u32 {
+            all.push(Frame {
+                func,
+                ..Frame::default()
+            });
+        }
+        assert!(all.all.capacity() > room, "they lie elsewhere");
+        assert!(all.set_innermost(1));
+        let left: Vec<_> = all.iter().map(|f| f.func).collect();
+        assert_eq!(left, [0, 1]);
+        // What machine code calls is a record in the room that it was told of, and there
+        // it knows of none.
+        assert!(!all.set_innermost(2));
+        let _ = all.room(1, 100);
+        assert!(all.set_innermost(2));
+    }
+
     #[test]
     fn the_room_is_as_many_records_as_may_be_and_as_there_is_memory_for() {
         let mut all = frames(5);
@@ -606,7 +638,7 @@ mod tests {
         // Of memory nobody was told of there is no record behind the last.
         let last: *const Frame = &all[1];
         assert_eq!(all.number_of(last.wrapping_add(1)), None);
-        assert!(!all.set_innermost(1) && all.len() == 2);
+        assert!(!all.set_innermost(2) && all.len() == 2);
         let (top, end) = all.room(1, usize::MAX);
         let top = top.cast_const();
         for wrong in [

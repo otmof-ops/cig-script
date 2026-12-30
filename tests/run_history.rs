@@ -380,11 +380,14 @@ fn assert_the_order_of_a_quiet_runs_writes(did: &[Did]) {
     );
 }
 
-/// A run that burned flushes its record and its index line when it ends,
-/// as it always did, and nothing under `runs-good`: neither file there is
-/// ever flushed (what a power cut does to them is the boot rule's).
+/// What a run that burned waits for on the disk, each once and in this
+/// order: its record and the names in its folder, before anything is done;
+/// the journal's line of each burn, before that one; and at the end what the
+/// burn wrote over, and the record as it ended. The run index and what is under `runs-good` are
+/// never flushed: they are caches, and what a power cut does to them is the
+/// boot rule's.
 #[test]
-fn a_run_that_burned_flushes_what_it_always_did_and_nothing_under_runs_good() {
+fn a_run_that_burned_waits_for_the_disk_as_seldom_as_it_can() {
     let s = Sandbox::new();
     s.write(
         "burn.cig",
@@ -401,16 +404,26 @@ fn a_run_that_burned_flushes_what_it_always_did_and_nothing_under_runs_good() {
         .iter()
         .copied()
         .filter(|l| l.starts_with("fsync") || l.starts_with("fdatasync"))
+        // The file it writes over is kept in a pack with a name of its own.
+        .map(|l| match l.matches('/').count() {
+            4 if l.contains(" /tin/packs/") => "fsync /tin/packs, what was there before",
+            3 if l.contains(" /tin/packs/") => "fsync /tin/packs, its folder",
+            _ => l,
+        })
         .collect();
-    assert!(
-        flushed.contains(&"fsync /runs-index.jsonl"),
-        "the index line was not flushed:\n{}",
+    assert_eq!(
+        flushed,
+        [
+            "fsync /runs/<run>/run.json",
+            "fsync /runs/<run>",
+            "fdatasync /runs/<run>/journal.jsonl",
+            "fsync /tin/packs, what was there before",
+            "fsync /tin/packs, its folder",
+            "fsync /runs/<run>/run.json.tmp",
+            "fsync /runs/<run>",
+        ],
+        "in all of this:\n{}",
         lines.join("\n")
-    );
-    assert!(
-        !flushed.iter().any(|l| l.contains(" /runs-good")),
-        "a file under runs-good was flushed:\n{}",
-        flushed.join("\n")
     );
     // Its script's file and the mark were written all the same.
     let mark = places(&lines, "write /runs-good/mark");
@@ -815,4 +828,183 @@ fn what_cig_1_25_0_writes_into_the_home_is_read_by_the_next_start() {
     );
     assert_eq!(script_file(&s.home(), &sha)["id"], "20991231T000000-5d35e3");
     assert_eq!(s.runs().len(), 3);
+}
+
+/// Everything below `dir`, by its path: a file's bytes, and none for a
+/// folder or a pipe.
+#[cfg(target_os = "linux")]
+fn tree_of(dir: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut to_do = vec![dir.to_path_buf()];
+    while let Some(at) = to_do.pop() {
+        for entry in fs::read_dir(&at).expect("a folder") {
+            let entry = entry.expect("an entry");
+            let kind = entry.file_type().expect("a kind");
+            if kind.is_dir() {
+                to_do.push(entry.path());
+            }
+            let bytes = kind
+                .is_file()
+                .then(|| fs::read(entry.path()).expect("a file"));
+            let rel = entry.path().strip_prefix(dir).expect("below").to_path_buf();
+            out.insert(rel, bytes);
+        }
+    }
+    out
+}
+
+/// A move to another disk is all or nothing. One that fails half way has
+/// moved nothing: the rollback behind it took the original away to make room
+/// for the half that had arrived, up to 1.26.0. A pipe in the folder ends the
+/// copy here, as a disk that is full does.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_move_to_another_disk_that_fails_half_way_leaves_the_original_alone() {
+    use std::os::unix::fs::MetadataExt;
+    let s = Sandbox::new();
+    let Ok(other) = tempfile::tempdir_in("/dev/shm") else {
+        eprintln!("no /dev/shm here: a move across disks is not tried");
+        return;
+    };
+    let disk = |p: &Path| fs::metadata(p).expect("a folder").dev();
+    if disk(other.path()) == disk(s.path()) {
+        eprintln!("/dev/shm is no other disk here: a move across disks is not tried");
+        return;
+    }
+    let folder = s.path().join("folder");
+    fs::create_dir_all(folder.join("deep")).unwrap();
+    for name in ["a.txt", "b.txt", "deep/c.txt", "z.txt"] {
+        fs::write(folder.join(name), name.repeat(500)).unwrap();
+    }
+    let before = tree_of(&folder);
+    let to = other.path().join("moved");
+    s.write(
+        "mv.cig",
+        &format!("burn {{ fs.mv(\"folder\", \"{}\") }}\n", to.display()),
+    );
+    // Whole, it arrives whole, and comes back.
+    s.run("mv.cig");
+    assert!(!folder.exists());
+    assert_eq!(tree_of(&to), before);
+    let id = s.runs()[0]["id"].as_str().unwrap().to_string();
+    let out = s.cig(&["unburn", &id]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(tree_of(&folder), before);
+    assert_eq!(fs::read_dir(other.path()).unwrap().count(), 0);
+    // With a pipe in it the copy ends in the middle.
+    let made = Command::new("mkfifo").arg(folder.join("p")).status();
+    assert!(made.expect("mkfifo").success());
+    let before = tree_of(&folder);
+    let out = s.cig(&["run", "--engine", "vm", "mv.cig"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E508"));
+    assert_eq!(tree_of(&folder), before, "the original is as it was");
+    assert_eq!(
+        fs::read_dir(other.path()).unwrap().count(),
+        0,
+        "nothing of the copy is left"
+    );
+}
+
+/// A file that was moved into a folder, and the folder moved on: `unburn`
+/// refused the run (E703) as if the file were gone.
+#[test]
+fn a_file_in_a_folder_that_moved_on_comes_back_with_it() {
+    let s = Sandbox::new();
+    fs::create_dir_all(s.path().join("folder")).unwrap();
+    s.write("a.txt", "a");
+    s.write("folder/in.txt", "in");
+    s.write(
+        "mv.cig",
+        "burn { fs.mv(\"a.txt\", \"folder/a.txt\") }\nburn { fs.mv(\"folder\", \"elsewhere\") }\n",
+    );
+    s.run("mv.cig");
+    let id = s.runs()[0]["id"].as_str().unwrap().to_string();
+    let out = s.cig(&["unburn", &id]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let read = |p: &str| fs::read_to_string(s.path().join(p)).ok();
+    assert_eq!(read("a.txt").as_deref(), Some("a"));
+    assert_eq!(read("folder/in.txt").as_deref(), Some("in"));
+    assert_eq!(read("folder/a.txt"), None);
+    assert!(!s.path().join("elsewhere").exists());
+}
+
+/// A journal on a disk that is full has whole lines only: what is left of
+/// one that did not fit goes, and the next one follows the last whole line.
+/// (A limit on a file's size stands in for the disk.)
+#[cfg(unix)]
+#[test]
+fn a_journal_that_runs_out_of_room_keeps_no_half_line() {
+    let s = Sandbox::new();
+    s.write(
+        "many.cig",
+        "for i in 0..400 {\n  burn { fs.write_text(\"f${i}.txt\", \"x\") }\n}\n",
+    );
+    let mut room = 16;
+    // Where the limit cuts a line depends on the paths: a few of them.
+    while room < 24 {
+        let limited = format!(
+            "trap '' XFSZ; ulimit -f {room}; exec {:?} run --engine vm many.cig",
+            env!("CARGO_BIN_EXE_cig")
+        );
+        let home = s.path().join(format!("home-{room}"));
+        let out = s
+            .command(Path::new("bash"), &home)
+            .args(["-c", &limited])
+            .output()
+            .expect("run bash");
+        assert!(!out.status.success(), "it had room for all 400");
+        let left: Vec<_> = fs::read_dir(s.path())
+            .unwrap()
+            .filter_map(|e| e.unwrap().file_name().into_string().ok())
+            .filter(|n| n.starts_with('f'))
+            .collect();
+        assert!(left.is_empty(), "the rollback left {left:?}");
+        let run = fs::read_dir(home.join("runs")).unwrap().next().unwrap();
+        let journal = fs::read_to_string(run.unwrap().path().join("journal.jsonl")).unwrap();
+        assert!(
+            journal.ends_with('\n'),
+            "half a line: {:?}",
+            journal.lines().last()
+        );
+        for line in journal.lines() {
+            serde_json::from_str::<serde_json::Value>(line).expect("a whole line");
+        }
+        let out = s.cig_in(&home, &["runs", "--verify", "--deep"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        room += 1;
+    }
+}
+
+/// A run that burned nothing, whose empty journal a power cut took with its
+/// name: there is nothing wrong with it, and `--verify --deep` says so.
+#[test]
+fn a_run_that_burned_nothing_and_lost_its_journal_is_no_problem() {
+    let s = Sandbox::new();
+    s.run("hello.cig");
+    let id = s.runs()[0]["id"].as_str().unwrap().to_string();
+    fs::remove_file(s.home().join("runs").join(&id).join("journal.jsonl")).unwrap();
+    for args in [
+        &["runs", "--verify", "--deep"][..],
+        &["runs", "--verify"][..],
+    ] {
+        let out = s.cig(args);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
 }

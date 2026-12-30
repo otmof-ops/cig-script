@@ -33,6 +33,40 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A move to another disk that fails no longer destroys the original** (decision 0049). cig
+  can't rename across disks, so `fs.mv` copies and removes. When the other disk filled up on
+  the way, the script ended with an error, and the rollback took the original away to move
+  the half copy back into its place. A file of 3 MB had 1 MB afterwards. The copy is made
+  under another name now and takes its place in one step once it's whole and on the disk, and
+  only then does the original go. A copy that fails has moved nothing. **Every release up to
+  1.26.0 that can move across disks has this.**
+- **An `unburn` that was cut short is finished by the next one** (decision 0049). After Ctrl-C,
+  a kill or a power cut in the middle, `cig unburn` refused to go on: files that were back
+  already counted as changed since the run (E704), a file that had been moved back as gone
+  (E703), and cig's own marks as tampering (E760). It took `--force`, and where a run had
+  moved one file to the place that another had left, that could take away the one that had
+  come home. Now it's enough to say `cig unburn` once more, and `cig runs --verify` names a
+  run whose undoing was cut short.
+- **`cig unburn` undoes a run that moved a file into a folder and then the folder.** It said
+  that the file was "no longer" there (E703) and restored nothing.
+- **A run waits for the disk half as often** (#388, decision 0049). One with a single burn had
+  the disk confirm something eleven times, and does so six times now. Not a promise is
+  another: what a power cut at any point of a run can leave is tried now, state by state
+  (`scripts/power-cut.py`, in CI).
+- **Removing a folder with many files takes a tenth of the time** (#388, decision 0049).
+  `fs.rm` keeps a copy of the folder for `cig unburn`, and had the disk write and confirm its
+  files one after the other: 6 seconds for 2,000 small ones. Now it begins with all of them,
+  and waits for each behind that: 0.5 seconds. As safe as before.
+- **A rollback is on the disk before the journal says so** (decision 0049). For a file named
+  without a folder, as `old.txt`, the folder was never confirmed, and for a folder that came
+  back none of its files was. A power cut within seconds could leave the change in place, or
+  empty files, with a journal that said "restored".
+- **A journal has whole lines only, also on a disk that is full.** Half a line stayed behind,
+  and what was written next followed it.
+- **`cig runs --verify --deep` finds nothing wrong with a run that burned nothing** and whose
+  empty journal a power cut took.
+- **An error from a disk that is full says so.** The hint behind `E508` looked for the path,
+  didn't find what the full disk had cut off, and said that the path doesn't exist.
 - **A builtin makes its calls of a function in one go** (#388, decision 0047). `xs.map(f)`,
   `filter`, `each`, `any`, `all`, `find`, `reduce` and `sort_by` had the VM set up for each
   call of `f`, and once more for each item. Now that's done once for all of them. An item

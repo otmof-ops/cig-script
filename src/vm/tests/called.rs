@@ -446,6 +446,43 @@ fn a_call_inside_a_call_in_place_leaves_a_word_for_each() {
     }
 }
 
+/// What a body calls from inside of a call in place may stop, and the bytecode may go so deep
+/// from there that the machine's records lie elsewhere when that is over. The call in place has
+/// ended with it, and the body returns to the bytecode with nobody asked in between.
+#[test]
+fn a_call_in_place_ends_with_what_it_called_however_deep_that_went() {
+    let src = "pull deep(n) {\n  if n == 0 {\n    snuff 0\n  }\n  stick under = deep(n - 1)\n  snuff under + 1\n}\npull sum(n) {\n  roll t = 0\n  for i in 0..3 {\n    t = t + i\n  }\n  snuff t + deep(n)\n}\npull between(n) {\n  snuff sum(n)\n}\nfor i in 0..5 {\n  exhale between(60 * i)\n}\n";
+    // The tree-walker needs a deep stack for 240 calls inside one another.
+    let deep = std::thread::Builder::new().stack_size(256 << 20);
+    let run = deep.spawn(move || {
+        let want = walked(src, 0).0;
+        assert_eq!(want, "3\n63\n123\n183\n243\n");
+        let first = script_program(src);
+        let _ = run_script(&mut interp(), &first);
+        let sum = func_named(&first, "sum");
+        // The top level is entered at each instruction up to its call, and `sum` at its first one
+        // alone: the bytecode has what is behind that.
+        let code = first.funcs.get(0).expect("it ran").code.iter().flatten();
+        let call = code.clone().find(|d| d.op == Op::CALLF).expect("a call").pc;
+        let up_to: Vec<u32> = code.map(|d| d.pc).filter(|pc| *pc <= call).collect();
+        for place in [Place::Inside(None), Place::Inside(Some(3))] {
+            let p = script_program(src);
+            super::super::stack_starts_here(256 << 20);
+            p.attach_test_bodies_resuming(&[(0, &up_to), (sum, &[0])]);
+            let (buf, mut i) = (Buf::default(), interp());
+            i.out = Box::new(buf.clone());
+            let style: Style = ("inside, and left", Turn::One, false, None, place);
+            let (end, (calls, _)) = counted(|| in_style(style, || run_script(&mut i, &p)));
+            assert!(end.is_ok(), "{:?}", end.err().map(|e| e.message));
+            assert_eq!(buf.text(), want, "{place:?}: {calls:?}");
+            // The VM makes the first call of `sum`.
+            let left = usize::from(matches!(place, Place::Inside(Some(_))));
+            assert_eq!(calls[left], 4, "{place:?}: {calls:?}");
+        }
+    });
+    run.expect("a thread").join().expect("it ends");
+}
+
 /// A program whose one function `inc` is called by the top level so many times,
 /// with a body for each, and native code that gives up what does not pay.
 fn incs(times: u32) -> Rc<Program> {

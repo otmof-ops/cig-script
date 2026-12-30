@@ -207,6 +207,11 @@ pub struct Chain {
     /// available. Nothing is judged; a note, never a refusal.
     #[serde(default)]
     pub unverified: bool,
+    /// The links of the journal's last entry and of every mark behind it: a
+    /// record saved at any of these is of this journal, which has only been
+    /// marked since.
+    #[serde(skip)]
+    last_links: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -225,6 +230,19 @@ impl Chain {
     /// Every line fits the one before it (true for a journal with no chain).
     pub fn intact(&self) -> bool {
         self.broken_at.is_none()
+    }
+
+    /// Does this journal go on from `head`, a record's, with nothing but
+    /// marks (restored, undone) signed by this machine's key? An unburn
+    /// that was cut short leaves it so: its marks are written, and the
+    /// record is saved after them. Only a signed journal can say it. The
+    /// links of any other are hashes that whoever adds a line can make.
+    pub fn only_marked_since(&self, head: &str) -> bool {
+        self.format >= 3
+            && self.intact()
+            && !self.other_key
+            && !self.unverified
+            && self.last_links.iter().rev().skip(1).any(|l| l == head)
     }
 }
 
@@ -765,6 +783,8 @@ pub struct Journal {
     run_dir: Option<PathBuf>,
     file: Option<fs::File>,
     entries: Vec<Entry>,
+    /// What the rollbacks of this journal wrote down before they began.
+    begun: Begun,
     /// The format the journal on disk declares; 0 for one from before 1.2.0.
     format: u32,
     /// The last line on disk was cut short (a crash mid-append); what came
@@ -893,6 +913,7 @@ impl Journal {
             run_dir,
             file,
             entries: Vec::new(),
+            begun: Begun::default(),
             format,
             truncated: false,
             head,
@@ -911,13 +932,14 @@ impl Journal {
         !self.undurable
     }
 
-    /// What the start of a run used to flush, flushed now, at the first
-    /// burn, in the same order: the record (`run.json`), the run's
-    /// folder (the record's name in it), the run index, and the folder
-    /// again (the journal's and the snapshots' names in it). Nothing of the
+    /// What the start of a run left unflushed, flushed now, at the first
+    /// burn: the record (`run.json`), then the run's folder, with the names
+    /// of the record, the journal and the snapshots in it. Nothing of the
     /// burn has happened yet: its before-state is taken after this, and its
     /// effect after its journal line is durable. A failure here refuses the
-    /// burn (E702), as a journal that cannot be written does.
+    /// burn (E702), as a journal that cannot be written does. The run index
+    /// is not flushed: it is a cache of the run folders, and a line it lost
+    /// to a power cut is found again (`runs_index`).
     pub(crate) fn make_durable(&mut self) -> io::Result<()> {
         if !self.undurable {
             return Ok(());
@@ -931,8 +953,6 @@ impl Journal {
         super::tin::sync_deferred()?;
         sync_file(&dir.join("run.json"))?;
         sync_dir(&dir)?;
-        super::runs_index::sync_index()?;
-        sync_dir(&dir)?;
         self.undurable = false;
         Ok(())
     }
@@ -941,7 +961,9 @@ impl Journal {
     /// `op`, so a cig from before formats reads it as a marker and goes on.
     /// Signed (format 3) when the setting asks and the key can be had; else
     /// format 2. Written with the first entry, so a run that burns nothing
-    /// never asks for the key (#129).
+    /// never asks for the key (#129), and flushed with it: the entry's flush
+    /// is of the same file, and nothing happens between the two. The
+    /// journal's name is on the disk already (`make_durable`, `open_inner`).
     fn write_header(&mut self) -> io::Result<()> {
         let Some(dir) = self.run_dir.clone() else {
             return Ok(());
@@ -960,11 +982,7 @@ impl Journal {
             "{{\"format\":{format},\"run\":\"{id}\",\"prev\":\"{}\"}}",
             link(mac_key.as_ref(), id.as_bytes())
         );
-        f.write_all(line.as_bytes())?;
-        f.write_all(b"\n")?;
-        f.flush()?;
-        full_sync_data(f)?;
-        sync_dir(&dir)?;
+        append_whole(f, format!("{line}\n").as_bytes())?;
         self.head = link(mac_key.as_ref(), line.as_bytes());
         self.format = format;
         self.chain.format = format;
@@ -997,6 +1015,7 @@ impl Journal {
         // lines stay as written (the chain holds), the paths are ours.
         let map = super::parcel::path_map_of(run_dir);
         let mut entries: Vec<Entry> = Vec::new();
+        let mut begun = Begun::default();
         let mut truncated = false;
         let mut format = 0;
         let mut chain = Chain::default();
@@ -1104,11 +1123,28 @@ impl Journal {
             }
             expect = link(mac_key.as_ref(), line.as_bytes());
             chain.lines = i + 1;
+            if v.get("op").is_some() {
+                chain.last_links.clear();
+                // The run went on: that rollback was a retry's.
+                begun.before = false;
+            }
+            chain.last_links.push(expect.clone());
             // Markers: `{"seq": N, "undone": true}` says an earlier entry was
             // rolled back by a retry, or never happened (`"failed": true`);
             // `{"seq": N, "compensated": true}` says its block completed and
             // the compensation recorded after it covers the op.
             if v.get("op").is_none() {
+                if v.get("rollback").is_some() {
+                    if let Ok(mut b) = serde_json::from_value::<Begun>(v) {
+                        for l in &mut b.left {
+                            l.path = super::parcel::remap(&l.path, &map);
+                        }
+                        begun.moved.append(&mut b.moved);
+                        begun.left.append(&mut b.left);
+                        begun.before = true;
+                    }
+                    continue;
+                }
                 let seq = v.get("seq").and_then(|n| n.as_u64());
                 let target = seq
                     .and_then(|seq| index.get(&seq).copied())
@@ -1116,6 +1152,21 @@ impl Journal {
                 if let Some(e) = target {
                     if v.get("undone").and_then(|u| u.as_bool()) == Some(true) {
                         e.undone = true;
+                    }
+                    if v.get("going_home").is_some() {
+                        begun.going_home.insert(e.seq);
+                    }
+                    if v.get("home").is_some() {
+                        begun.home.insert(e.seq);
+                    }
+                    // What a move was to bring home, with "going_home".
+                    if let Some(found) = v.get("found") {
+                        let found: Vec<LeftState> =
+                            serde_json::from_value(found.clone()).unwrap_or_default();
+                        begun.left.extend(found.into_iter().map(|mut l| {
+                            l.path = super::parcel::remap(&l.path, &map);
+                            l
+                        }));
                     }
                     if v.get("restored").and_then(|u| u.as_bool()) == Some(true) {
                         e.restored = true;
@@ -1169,6 +1220,7 @@ impl Journal {
             run_dir: Some(run_dir.to_path_buf()),
             file: None,
             entries,
+            begun,
             format,
             truncated,
             head: expect,
@@ -1299,12 +1351,17 @@ impl Journal {
         }
         if self.file.is_none() {
             if let Some(dir) = &self.run_dir {
+                let journal = dir.join("journal.jsonl");
+                let new = !journal.exists();
                 self.file = Some(
                     fs::OpenOptions::new()
                         .create(true)
                         .append(true)
-                        .open(dir.join("journal.jsonl"))?,
+                        .open(journal)?,
                 );
+                if new {
+                    sync_dir(dir)?;
+                }
             }
         }
         if self.pending {
@@ -1318,15 +1375,15 @@ impl Journal {
         if self.format >= 2 {
             v["prev"] = serde_json::Value::String(self.head.clone());
         }
-        let line =
+        let mut line =
             serde_json::to_string(&v).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        f.write_all(line.as_bytes())?;
-        f.write_all(b"\n")?;
-        f.flush()?;
+        let head = link(self.mac_key.as_ref(), line.as_bytes());
+        line.push('\n');
+        append_whole(f, line.as_bytes())?;
         if sync {
             full_sync_data(f)?;
         }
-        self.head = link(self.mac_key.as_ref(), line.as_bytes());
+        self.head = head;
         self.chain.lines += 1;
         Ok(())
     }
@@ -1442,7 +1499,8 @@ impl Journal {
             let own = entry.compensation.as_ref();
             let has_rows = own.is_some_and(|c| !c.state_rows.is_empty());
             if has_rows && !self.says_rows {
-                self.append_line(serde_json::json!({ "format": ROWS_FORMAT }))?;
+                // Flushed with the entry, which follows it in the same file.
+                self.append_line_inner(serde_json::json!({ "format": ROWS_FORMAT }), false)?;
                 self.says_rows = true;
             }
             let mut v = serde_json::to_value(&entry)
@@ -1653,13 +1711,20 @@ impl Journal {
                 }
             }
         }
+        let left_by_run = std::cell::OnceCell::new();
+        let only = std::cell::OnceCell::new();
         for (idx, entry) in self.entries.iter().enumerate() {
             if !entry.reversible || entry.undone {
                 continue;
             }
             // Rollback runs newest-first, so a later entry's before-state
             // for a path puts it back before this entry needs it.
-            let later_restores = |path: &Path| newest.get(path).is_some_and(|n| *n > idx);
+            // It may be a folder's above it: one that was moved on with the
+            // file in it, or removed, comes back with the file.
+            let later_restores = |path: &Path| {
+                path.ancestors()
+                    .any(|p| newest.get(p).is_some_and(|n| *n > idx))
+            };
             for state in &entry.before {
                 match &state.before {
                     Before::File {
@@ -1774,7 +1839,13 @@ impl Journal {
                         }
                     }
                     Before::Moved { to } => {
-                        if fs::symlink_metadata(to).is_err() && !later_restores(to) {
+                        if fs::symlink_metadata(to).is_err() && !later_restores(to) && {
+                            let after = left_by_run.get_or_init(|| self.after_state()).as_ref();
+                            let only = only.get_or_init(|| carry_the_only_copy(&self.entries, 0));
+                            let needed = only.contains(&idx);
+                            let way = self.which_way(entry.seq, &state.path, to, needed, after);
+                            way == MoveBack::Lost
+                        } {
                             problems.push(format!(
                                 "op {}: {} is no longer at {} to move back",
                                 entry.seq,
@@ -1960,11 +2031,32 @@ impl Journal {
         // time or size differs from the hop's stamp but whose bytes are
         // still the run's (copied to another machine, touched) is the
         // run's own work, not someone else's.
-        let after = if again { None } else { self.after_state() };
+        // What each move has to bring back is written down before anything
+        // is put back. A disk with no room for the line does not stop the
+        // rollback: it may be why there is one.
+        let _ = self.begin(from);
+        let left_by_run = self.after_state();
+        let after = if again { None } else { left_by_run.clone() };
         let (combined_skip, _) = combined_for(&self.run_dir);
-        for entry in self.entries.iter().skip(from).rev() {
+        // The journal is written to on the way: its entries stand beside it.
+        let entries = std::mem::take(&mut self.entries);
+        let only = carry_the_only_copy(&entries, from);
+        let mut pass = Homeward::default();
+        let homes = Homes::of(&entries, &self.begun.home, again);
+        for (idx, entry) in entries.iter().enumerate().skip(from).rev() {
             if entry.undone || (entry.restored && !again) {
                 continue;
+            }
+            let goes_home = only.contains(&idx) && !self.begun.home.contains(&entry.seq);
+            if !goes_home || !pass.under_way.contains(&entry.seq) {
+                self.arrived(&mut pass);
+                if goes_home && self.begun.going_home.contains(&entry.seq) {
+                    // A rollback that was cut short had written it down.
+                    pass.under_way.push(entry.seq);
+                } else if goes_home && is_at_its_new_place(entry) {
+                    let batch = that_go_home_with(&entries, from, idx, &only);
+                    self.send_home(&entries, &batch, &done, &mut pass);
+                }
             }
             if let Some(c) = &entry.compensation {
                 undo_failed = false;
@@ -2066,7 +2158,7 @@ impl Journal {
                                     _ => false,
                                 })
                         };
-                        if now != left && !same_bytes() {
+                        if now != left && !same_bytes() && !is_back(state) {
                             let text = format!(
                                 "{}: {} changed after the hop ran, so it was left alone (cig unburn {run_id} --force restores over it)",
                                 entry.op.describe(),
@@ -2101,10 +2193,30 @@ impl Journal {
                 let skipped = !hop
                     && combined_skip.contains(&state.path)
                     && matches!(state.before, Before::File { .. } | Before::Absent);
+                let back = match &state.before {
+                    Before::Moved { to } => {
+                        let needed = only.contains(&idx);
+                        let after = left_by_run.as_ref();
+                        pass.folders
+                            .extend(folders_of(entry).map(Path::to_path_buf));
+                        self.which_way(entry.seq, &state.path, to, needed, after) == MoveBack::Done
+                    }
+                    // Done again over a file that is home since: it stays.
+                    _ if homes.has(idx, &state.path) => true,
+                    _ => hop && is_back(state),
+                };
                 let restored_now = if skipped {
                     Ok((Some("left for the older run's restore of it"), Vec::new()))
+                } else if back {
+                    Ok((Some("it was back already"), Vec::new()))
                 } else {
-                    restore(state, hop)
+                    match restore(state, hop) {
+                        // Behind an unburn that was cut short.
+                        Err(_) if self.begun.before && clear_the_way(&entries[..idx], state) => {
+                            restore(state, hop)
+                        }
+                        restored => restored,
+                    }
                 };
                 match restored_now {
                     Ok((note, taken)) => {
@@ -2152,6 +2264,8 @@ impl Journal {
                     Err(e) => {
                         if let Before::Moved { to } = &state.before {
                             kept = Some(to.clone());
+                            // It stays where it is, and is not said to be home.
+                            pass.under_way.retain(|seq| *seq != entry.seq);
                         }
                         let text =
                             format!("{}: {} ({e})", entry.op.describe(), state.path.display());
@@ -2181,23 +2295,232 @@ impl Journal {
                 }
             }
         }
+        self.arrived(&mut pass);
+        let marked = std::mem::take(&mut pass.marked);
+        drop(pass);
+        self.entries = entries;
+        for e in &mut self.entries {
+            e.restored |= marked.contains(&e.seq);
+        }
         // The restored files are synced as they are written; their
         // directories (the renames) are synced once here, before any marker
         // says the restore happened.
-        let mut dirs: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
+        let mut dirs: std::collections::BTreeMap<PathBuf, bool> = std::collections::BTreeMap::new();
         for e in self.entries.iter().filter(|e| done.contains(&e.seq)) {
-            for b in &e.before {
-                if let Some(parent) = b.path.parent() {
-                    dirs.insert(parent.to_path_buf());
-                }
+            for dir in folders_of(e) {
+                dirs.entry(dir.to_path_buf())
+                    .or_insert_with_key(|d| sync_dir(d).is_ok());
             }
         }
-        for d in &dirs {
-            let _ = sync_dir(d);
+        // An entry whose folder the disk would not confirm gets no marker,
+        // and a later pass puts it back again.
+        if dirs.values().any(|sure| !sure) {
+            let unsure: Vec<u64> = self
+                .entries
+                .iter()
+                .filter(|e| folders_of(e).any(|d| dirs.get(d) == Some(&false)))
+                .map(|e| e.seq)
+                .collect();
+            done.retain(|seq| !unsure.contains(seq));
         }
         self.mark_restored(&done);
         self.mark_took(took);
         report
+    }
+
+    /// Was a rollback of the whole journal begun before this one?
+    pub(crate) fn rollback_was_begun(&self) -> bool {
+        self.begun.before
+    }
+
+    /// Write down what this rollback has to bring back by its moves
+    /// ([`Begun`]), before it puts anything back. `cig unburn` writes a line
+    /// without a move too, so that one that is cut short shows. What an
+    /// earlier rollback wrote stays as it is: the numbers are of the files
+    /// themselves, wherever they lie by now.
+    fn begin(&mut self, from: usize) -> io::Result<()> {
+        // A loaded journal has no file open before its first mark.
+        let unburn = self.file.is_none();
+        let mut now_at: std::collections::HashMap<&Path, PathBuf> =
+            std::collections::HashMap::new();
+        // Where a path of an older entry lies until the moves are undone.
+        let lies = |now_at: &std::collections::HashMap<&Path, PathBuf>, p: &Path| {
+            if now_at.is_empty() {
+                return None;
+            }
+            p.ancestors().find_map(|a| {
+                let to = now_at.get(a)?;
+                Some(joined(to, p.strip_prefix(a).ok()?))
+            })
+        };
+        let mut begun = Begun::default();
+        for e in self.entries.iter().skip(from).rev() {
+            if !e.reversible || e.undone || e.restored {
+                continue;
+            }
+            for b in e.before.iter().rev() {
+                if let Before::Moved { to } = &b.before {
+                    let at = lies(&now_at, to).unwrap_or_else(|| to.clone());
+                    if !self.begun.moved.contains_key(&e.seq) {
+                        if let Ok(m) = fs::symlink_metadata(&at) {
+                            begun.moved.insert(e.seq, super::runs_good::file_id(&m));
+                        }
+                    }
+                    now_at.insert(&b.path, at);
+                } else if let Some(at) = lies(&now_at, &b.path) {
+                    begun.left.push(LeftState {
+                        path: b.path.clone(),
+                        state: PathState::observe(&at),
+                    });
+                }
+            }
+        }
+        if begun.moved.is_empty() && (self.begun.before || !unburn) {
+            return Ok(());
+        }
+        let mut line = serde_json::to_value(&begun)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        line["rollback"] = "begun".into();
+        self.begun.moved.extend(begun.moved);
+        self.begun.left.extend(begun.left);
+        self.append_line(line)
+    }
+
+    /// Which way the move back of entry `seq` is to go: `path` is the old
+    /// place, `to` the new one, and `needed` says that there is no copy of
+    /// what it carries ([`carry_the_only_copy`]).
+    fn which_way(
+        &self,
+        seq: u64,
+        path: &Path,
+        to: &Path,
+        needed: bool,
+        after: Option<&AfterState>,
+    ) -> MoveBack {
+        if self.begun.home.contains(&seq) {
+            return MoveBack::Done;
+        }
+        if fs::symlink_metadata(to).is_ok() {
+            return MoveBack::Do;
+        }
+        // It was about to go home when a rollback was cut short, and it is
+        // not here. Or it doesn't matter where it is: all of it is the
+        // run's, and goes with what older entries put in its place.
+        if self.begun.going_home.contains(&seq) || (self.begun.before && !needed) {
+            return MoveBack::Done;
+        }
+        // Put back by hand, or by a rollback of a cig that wrote no such
+        // line.
+        let here = fs::symlink_metadata(path).is_ok();
+        if here && moved_back(path, after.and_then(|a| a.paths.get(to))) {
+            MoveBack::Done
+        } else {
+            MoveBack::Lost
+        }
+    }
+
+    /// Write down that the moves back of the entries `batch` are about to be
+    /// made, with everything newer (`done`) in place and on the disk. With
+    /// each stands what older entries will find where it comes to: work of
+    /// the run's that nothing else says the state of. Best effort: a disk
+    /// with no room for a line does not stop a rollback.
+    fn send_home<'a>(
+        &mut self,
+        entries: &'a [Entry],
+        batch: &[u64],
+        done: &[u64],
+        pass: &mut Homeward<'a>,
+    ) {
+        pass.know(entries);
+        let entry = |seq: &u64| entries.get(*pass.place.get(seq)?);
+        let new: Vec<&Entry> = done[pass.seen..]
+            .iter()
+            .filter_map(entry)
+            .filter(|e| !e.restored)
+            .collect();
+        pass.seen = done.len();
+        let folders: std::collections::BTreeSet<&Path> =
+            new.iter().flat_map(|e| folders_of(e)).collect();
+        if folders.into_iter().any(|dir| sync_dir(dir).is_err()) {
+            return;
+        }
+        let mut marks: Vec<serde_json::Value> = new
+            .iter()
+            .map(|e| serde_json::json!({"seq": e.seq, "restored": true}))
+            .collect();
+        for seq in batch {
+            let mut found = Vec::new();
+            for b in entry(seq).iter().flat_map(|e| &e.before) {
+                let Before::Moved { to } = &b.before else {
+                    continue;
+                };
+                // A path and all below it stand one behind the other.
+                let below = pass.oldest.range(b.path.as_path()..);
+                for (path, oldest) in below.take_while(|(p, _)| p.starts_with(&b.path)) {
+                    if pass.place.get(seq).is_some_and(|idx| oldest < idx) {
+                        let rest = path.strip_prefix(&b.path).unwrap_or(Path::new(""));
+                        found.push(LeftState {
+                            path: path.to_path_buf(),
+                            state: PathState::observe(&joined(to, rest)),
+                        });
+                    }
+                }
+            }
+            let mut mark = serde_json::json!({"seq": seq, "going_home": true});
+            if !found.is_empty() {
+                mark["found"] = serde_json::to_value(&found).unwrap_or_default();
+                self.begun.left.extend(found);
+            }
+            marks.push(mark);
+        }
+        pass.marked.extend(new.iter().map(|e| e.seq));
+        pass.under_way.extend(batch);
+        self.begun.going_home.extend(batch);
+        self.append_markers(marks);
+    }
+
+    /// Write down that the moves back under way are made, before anything
+    /// older is touched.
+    fn arrived(&mut self, pass: &mut Homeward<'_>) {
+        if pass.under_way.is_empty() {
+            return;
+        }
+        let sure = pass.folders.iter().all(|dir| sync_dir(dir).is_ok());
+        pass.folders.clear();
+        let home = std::mem::take(&mut pass.under_way);
+        if sure {
+            let mark = |seq: &u64| serde_json::json!({"seq": seq, "home": true});
+            self.append_markers(home.iter().map(mark).collect());
+            self.begun.home.extend(home);
+        }
+    }
+
+    /// Take away what a restore that was cut short (a power cut, a kill)
+    /// left beside the files of this journal: the copy it was staging, under
+    /// a name only cig gives (`staging_path`), of a process that is gone.
+    /// `cig unburn` calls it once it has put the files back.
+    pub(crate) fn sweep_staging(&self) {
+        let mut names: std::collections::BTreeMap<&Path, Vec<&std::ffi::OsStr>> =
+            std::collections::BTreeMap::new();
+        for b in self.entries.iter().flat_map(|e| &e.before) {
+            if let (Some(dir), Some(name)) = (b.path.parent(), b.path.file_name()) {
+                names.entry(dir).or_default().push(name);
+            }
+        }
+        for (dir, names) in names {
+            let Ok(there) = fs::read_dir(here_if_empty(dir)) else {
+                continue;
+            };
+            for entry in there.flatten() {
+                let staged = entry.file_name();
+                let own = staged.to_str().and_then(staged_for);
+                if own.is_some_and(|(name, _)| names.iter().any(|n| *n == name))
+                    && is_left_over(&staged)
+                {
+                    let _ = remove_any(&entry.path());
+                }
+            }
+        }
     }
 
     /// Stamp the entries a rollback put back whole, in memory and on disk.
@@ -2761,6 +3084,40 @@ impl Journal {
         self.changed_since_of(self.touched_paths_pending())
     }
 
+    /// What a rollback of this journal leaves, at its end or on its way.
+    /// `after` is what the run left.
+    fn on_the_way_back<'a>(&'a self, after: &'a AfterState) -> OnTheWayBack<'a> {
+        let mut way = OnTheWayBack {
+            states: Default::default(),
+            folders: Default::default(),
+            left: Default::default(),
+            moved: self.begun.moved.values().copied().collect(),
+            going_home: Vec::new(),
+            after,
+        };
+        for l in &self.begun.left {
+            way.left.entry(&l.path).or_default().push(&l.state);
+        }
+        for e in self.entries.iter().filter(|e| e.reversible && !e.undone) {
+            for b in &e.before {
+                way.states.entry(&b.path).or_default().push(&b.before);
+                if let Before::Moved { to } = &b.before {
+                    if self.begun.going_home.contains(&e.seq) {
+                        way.going_home.push((&b.path, to));
+                    }
+                }
+            }
+            let named = e.before.iter().map(|b| &b.path).chain(e.op.path());
+            for folder in named.flat_map(|p| p.ancestors()) {
+                // The folders above one that is known are known.
+                if !way.folders.insert(folder) {
+                    break;
+                }
+            }
+        }
+        way
+    }
+
     fn changed_since_of(&self, paths: Vec<(PathBuf, u64)>) -> ChangedSince {
         let Some(after) = self.after_state() else {
             return ChangedSince {
@@ -2784,6 +3141,7 @@ impl Journal {
             }
         }
         let (_, ignore) = combined_for(&self.run_dir);
+        let way_back = std::cell::OnceCell::new();
         let mut changes = Vec::new();
         for (path, seq) in paths {
             if ignore.contains(&path) {
@@ -2794,6 +3152,15 @@ impl Journal {
             };
             let now = PathState::observe(&path);
             if !now.same_as(was) {
+                // An unburn that was cut short (a kill, a power cut) has put
+                // back files that it could not mark any more. Restoring
+                // over one of them loses nothing.
+                if self.begun.before {
+                    let way = way_back.get_or_init(|| self.on_the_way_back(&after));
+                    if way.leads_past(&path, &now) {
+                        continue;
+                    }
+                }
                 changes.push(Change {
                     path,
                     seq,
@@ -2829,6 +3196,7 @@ fn restore(
     state: &BeforeState,
     keep: bool,
 ) -> Result<(Option<&'static str>, Vec<BeforeState>), io::Error> {
+    step();
     let path = &state.path;
     let mut taken = Vec::new();
     // What replaced a sealed file is kept sealed too when it is displaced.
@@ -2839,7 +3207,7 @@ fn restore(
     match &state.before {
         Before::Absent => {
             if !keep {
-                return remove_any(path).map(|()| (None, taken));
+                return remove_at_once(path).map(|()| (None, taken));
             }
             // What is at the path goes to the tin before it goes: the hop's
             // output, or a save made while the hop ran, either way recoverable.
@@ -2985,8 +3353,9 @@ fn restore(
                 .map(|m| m.is_dir())
                 .unwrap_or(false)
             {
-                remove_any(path)?;
+                remove_at_once(path)?;
             }
+            step();
             let note = swap_in(&staged, path)?;
             if let Some(ns) = mtime_ns {
                 set_mtime(path, *ns)?;
@@ -3008,7 +3377,8 @@ fn restore(
             }
             let staged = staging_path(path);
             restore_tree(snapshot, &staged)?;
-            remove_any(path)?;
+            remove_at_once(path)?;
+            step();
             fs::rename(&staged, path).map(|()| (None, taken))
         }
         Before::Symlink { target } => {
@@ -3037,19 +3407,19 @@ fn restore(
             // at the source to clear away, and clearing it would delete the
             // only copy.
             if !(super::case_variants(path, to) && super::same_object(path, to)) {
-                remove_any(path)?;
+                remove_at_once(path)?;
             }
+            step();
             match fs::rename(to, path) {
-                Ok(()) => Ok((None, taken)),
+                Ok(()) => {
+                    step();
+                    Ok((None, taken))
+                }
                 // Across devices (the run moved it with a copy): copy it
                 // back the same way, and only then let go of the copy.
-                Err(e) if e.raw_os_error() == Some(18) => {
-                    if to.is_dir() {
-                        copy_tree(to, path)?;
-                    } else {
-                        copy_file_with_mode(to, path)?;
-                    }
-                    remove_any(to).map(|()| (None, taken))
+                Err(e) if crosses_disks(&e) => {
+                    copy_across(to, path)?;
+                    remove_at_once(to).map(|()| (None, taken))
                 }
                 Err(e) => Err(e),
             }
@@ -3130,6 +3500,454 @@ fn copy_file_with_mode(from: &Path, to: &Path) -> Result<u64, io::Error> {
     Ok(n)
 }
 
+/// The folders that hold what an entry's rollback puts back.
+fn folders_of(e: &Entry) -> impl Iterator<Item = &Path> {
+    e.before.iter().flat_map(|b| {
+        let moved_to = match &b.before {
+            Before::Moved { to } => to.parent(),
+            _ => None,
+        };
+        b.path.parent().into_iter().chain(moved_to)
+    })
+}
+
+/// What a rollback of this journal wrote into it before this one.
+///
+/// Every step of a rollback can be done twice but one: a move back. The
+/// journal keeps no copy of what a run moves, so there is only the file
+/// itself, on its way home. A rollback that is cut short (a kill, a power
+/// cut) and done again from its beginning would clear the way for newer
+/// entries first, and that may be the very place the file has come home to.
+/// So a move back is written down twice: that it is about to be made, with
+/// everything newer than it in place, and that it is made, before anything
+/// older is touched. What goes on from there goes on behind it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Begun {
+    /// By the entry's number, which file or folder its move is about
+    /// ([`super::runs_good::file_id`]). It keeps its number wherever it is
+    /// moved, and whatever is changed inside it.
+    moved: std::collections::BTreeMap<u64, u64>,
+    /// What entries older than a move find at their paths once it is undone:
+    /// the run's own work, which lies elsewhere until then.
+    left: Vec<LeftState>,
+    /// The line was read at the journal's end, behind the last entry: a
+    /// rollback of all of it was begun before this one.
+    #[serde(skip)]
+    before: bool,
+    /// The entries whose move back is about to be made, or is made.
+    #[serde(skip)]
+    going_home: std::collections::HashSet<u64>,
+    /// The entries whose move back is made.
+    #[serde(skip)]
+    home: std::collections::HashSet<u64>,
+}
+
+/// One pass of a rollback over the moves it undoes ([`Begun`]).
+#[derive(Default)]
+struct Homeward<'a> {
+    /// Written down as about to go home, and not yet as home.
+    under_way: Vec<u64>,
+    /// The folders they left and came to.
+    folders: std::collections::BTreeSet<PathBuf>,
+    /// The entries of this pass that the journal calls restored already.
+    marked: std::collections::HashSet<u64>,
+    /// How many of the entries that are done have been looked at for that.
+    seen: usize,
+    /// Where an entry stands, by its number.
+    place: std::collections::HashMap<u64, usize>,
+    /// The oldest entry of each path.
+    oldest: std::collections::BTreeMap<&'a Path, usize>,
+}
+
+impl<'a> Homeward<'a> {
+    /// Look the entries over: asked for with the first move home.
+    fn know(&mut self, entries: &'a [Entry]) {
+        if !self.place.is_empty() {
+            return;
+        }
+        for (idx, e) in entries.iter().enumerate() {
+            self.place.insert(e.seq, idx);
+            for b in e.before.iter().filter(|_| e.reversible && !e.undone) {
+                self.oldest.entry(&b.path).or_insert(idx);
+            }
+        }
+    }
+}
+
+/// Which way a move back is to go.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MoveBack {
+    /// It is still to be done.
+    Do,
+    /// It was done, and what older entries did since is theirs.
+    Done,
+    /// There is nothing at the new place, and what is at the old one, if
+    /// anything, is not what the run moved.
+    Lost,
+}
+
+/// The states that a rollback leaves behind it: what each path was before
+/// each entry, the folders that the entries are in, and what the moves carry.
+struct OnTheWayBack<'a> {
+    states: std::collections::HashMap<&'a Path, Vec<&'a Before>>,
+    folders: std::collections::HashSet<&'a Path>,
+    left: std::collections::HashMap<&'a Path, Vec<&'a PathState>>,
+    moved: std::collections::HashSet<u64>,
+    /// The moves back that were written down before the cut: the old place,
+    /// and the new one. The file is at one of the two.
+    going_home: Vec<(&'a Path, &'a Path)>,
+    after: &'a AfterState,
+}
+
+impl OnTheWayBack<'_> {
+    /// Is `now`, what is at `path`, what the rollback leaves there, once it
+    /// is over or in between?
+    fn leads_past(&self, path: &Path, now: &PathState) -> bool {
+        if *now == PathState::Absent {
+            return true;
+        }
+        // One that was on its way when the rollback was cut short: it is at
+        // the one place or at the other.
+        if self
+            .going_home
+            .iter()
+            .any(|(old, new)| path == *new || path == *old && fs::symlink_metadata(new).is_err())
+        {
+            return true;
+        }
+        // The file or folder that a move carries, at either end of it.
+        if !self.moved.is_empty()
+            && fs::symlink_metadata(path)
+                .is_ok_and(|m| self.moved.contains(&super::runs_good::file_id(&m)))
+        {
+            return true;
+        }
+        let of = |at: &Path| self.states.get(at).map_or(&[][..], Vec::as_slice);
+        let own = of(path).iter().any(|before| match before {
+            Before::Moved { to } => {
+                *now != PathState::Absent
+                    && fs::symlink_metadata(to).is_err()
+                    && (self.after.paths.get(to)).is_some_and(|left| now.same_as(left))
+            }
+            Before::Dir { snapshot } => path.is_dir() && self.is_as_kept(snapshot, path),
+            Before::Directory { .. } => matches!(now, PathState::Dir { entries: 0, .. }),
+            // A folder that the run made goes last, and until then its
+            // files go one by one.
+            Before::Absent if matches!(now, PathState::Dir { .. }) => self.holds_own(path),
+            before => PathState::from_before(before).is_some_and(|b| now.same_as(&b)),
+        });
+        own || self
+            .left
+            .get(path)
+            .is_some_and(|left| left.iter().any(|l| now.same_as(l)))
+            // In a folder that was put back as it was kept.
+            || path.ancestors().skip(1).any(|folder| {
+                of(folder).iter().any(|before| match (before, path.strip_prefix(folder)) {
+                    (Before::Dir { snapshot }, Ok(rest)) => {
+                        now.same_as(&PathState::observe(&snapshot.join(rest)))
+                    }
+                    _ => false,
+                })
+            })
+    }
+
+    /// Is a file as the run left it, or on its way back?
+    fn is_own(&self, path: &Path) -> bool {
+        let now = PathState::observe(path);
+        (self.after.paths.get(path)).is_some_and(|left| now.same_as(left))
+            || self.leads_past(path, &now)
+    }
+
+    /// Does this folder hold nothing but the run's own files? What a restore
+    /// that was cut short left there is no one's.
+    fn holds_own(&self, folder: &Path) -> bool {
+        walkdir::WalkDir::new(folder)
+            .min_depth(1)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|entry| !is_left_over(entry.file_name()))
+            .all(|entry| {
+                entry.is_ok_and(|entry| {
+                    if entry.file_type().is_dir() {
+                        self.folders.contains(entry.path())
+                    } else {
+                        self.is_own(entry.path())
+                    }
+                })
+            })
+    }
+
+    /// Does the folder `at` hold what `snapshot` does, but for files that are
+    /// further on their way back? A secret that the snapshot keeps sealed
+    /// has another name there, so a tree with one is never the same.
+    fn is_as_kept(&self, snapshot: &Path, at: &Path) -> bool {
+        let walk = |of: &Path| {
+            let all = walkdir::WalkDir::new(of).min_depth(1).follow_links(false);
+            all.sort_by_file_name()
+                .into_iter()
+                .filter_entry(|entry| !is_left_over(entry.file_name()))
+                .map(|e| e.map(|e| (e.path().strip_prefix(of).map(Path::to_path_buf), e)))
+                .collect::<Result<Vec<_>, _>>()
+                .ok()
+        };
+        let (Some(kept), Some(there)) = (walk(snapshot), walk(at)) else {
+            return false;
+        };
+        let same = |a: &walkdir::DirEntry, b: &walkdir::DirEntry| {
+            let kind = a.file_type();
+            kind == b.file_type()
+                && if kind.is_symlink() {
+                    fs::read_link(a.path()).ok() == fs::read_link(b.path()).ok()
+                } else if kind.is_file() {
+                    a.metadata().ok().map(|m| m.len()) == b.metadata().ok().map(|m| m.len())
+                        && sha256_file(a.path()).ok() == sha256_file(b.path()).ok()
+                } else {
+                    true
+                }
+        };
+        // Both are in the order of their names.
+        let (mut kept, mut there) = (kept.iter().peekable(), there.iter().peekable());
+        loop {
+            match (kept.peek(), there.peek()) {
+                (None, None) => return true,
+                (Some((a, x)), Some((b, y))) if a == b => {
+                    if !same(x, y) && !self.is_own(y.path()) {
+                        return false;
+                    }
+                    kept.next();
+                    there.next();
+                }
+                // One that is gone, or came, on the way back.
+                (Some((a, _)), other) if other.is_none_or(|(b, _)| paths_before(a, b)) => {
+                    match a {
+                        Ok(rest) if self.is_own(&at.join(rest)) => kept.next(),
+                        _ => return false,
+                    };
+                }
+                (_, Some((_, y))) => {
+                    if !self.is_own(y.path()) {
+                        return false;
+                    }
+                    there.next();
+                }
+                (Some(_), None) => return false,
+            }
+        }
+    }
+}
+
+/// Does one relative path come before another as a walk by names has them?
+fn paths_before<E>(a: &Result<PathBuf, E>, b: &Result<PathBuf, E>) -> bool {
+    match (a, b) {
+        (Ok(a), Ok(b)) => a.components().lt(b.components()),
+        _ => false,
+    }
+}
+
+/// The entries, from `from` on, whose move carries something that there is
+/// no copy of: a file or a folder from before the run, by itself or in a
+/// folder that the run made. What an entry has kept of a place is in the
+/// tin, and what lies there from then on is the run's, until a move brings
+/// something else.
+fn carry_the_only_copy(entries: &[Entry], from: usize) -> std::collections::HashSet<usize> {
+    let mut only = std::collections::HashSet::new();
+    let mut kept: std::collections::HashSet<&Path> = std::collections::HashSet::new();
+    // Where what is from before the run lies, once a move has taken it from
+    // its place. A path and all below it stand one behind the other here.
+    let mut afield: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
+    let below = |afield: &std::collections::BTreeSet<PathBuf>, path: &PathBuf| -> Vec<PathBuf> {
+        let from_here = afield.range(path.clone()..);
+        from_here
+            .take_while(|p| p.starts_with(path))
+            .cloned()
+            .collect()
+    };
+    for (idx, e) in entries.iter().enumerate().skip(from) {
+        if !e.reversible || e.undone {
+            continue;
+        }
+        if let Op::Delete { path } = &e.op {
+            // In the tin from here on.
+            for gone in below(&afield, path) {
+                afield.remove(&gone);
+            }
+        }
+        for b in &e.before {
+            let Before::Moved { to } = &b.before else {
+                continue;
+            };
+            let carried = below(&afield, &b.path);
+            let from_before = !b.path.ancestors().any(|p| kept.contains(p))
+                || b.path.ancestors().any(|p| afield.contains(p));
+            if carried.is_empty() && !from_before {
+                continue;
+            }
+            only.insert(idx);
+            for old in carried {
+                afield.remove(&old);
+                let rest = old.strip_prefix(&b.path).unwrap_or(Path::new(""));
+                afield.insert(joined(to, rest));
+            }
+            if from_before {
+                afield.insert(to.clone());
+            }
+        }
+        let own = e.before.iter();
+        kept.extend(own.filter_map(|b| match b.before {
+            Before::Moved { .. } => None,
+            _ => Some(b.path.as_path()),
+        }));
+    }
+    only
+}
+
+/// `rest` below `folder`, or `folder` itself where nothing is left.
+fn joined(folder: &Path, rest: &Path) -> PathBuf {
+    if rest.as_os_str().is_empty() {
+        folder.to_path_buf()
+    } else {
+        folder.join(rest)
+    }
+}
+
+/// Is what an entry moved where it was moved to? If not, there is nothing to
+/// write down of it: an announced move that isn't there counts as made.
+fn is_at_its_new_place(e: &Entry) -> bool {
+    e.before.iter().all(|b| match &b.before {
+        Before::Moved { to } => fs::symlink_metadata(to).is_ok(),
+        _ => true,
+    })
+}
+
+/// The entries whose moves back can be written down with that of entry
+/// `idx`: the ones before it in the run, one after the other, as long as
+/// each goes from a place to another that nothing was at, and none has to do
+/// with a place of the others.
+fn that_go_home_with(
+    entries: &[Entry],
+    from: usize,
+    idx: usize,
+    only: &std::collections::HashSet<usize>,
+) -> Vec<u64> {
+    let mut batch = Vec::new();
+    let mut places: std::collections::HashSet<&Path> = std::collections::HashSet::new();
+    let mut above: std::collections::HashSet<&Path> = std::collections::HashSet::new();
+    for (i, e) in entries.iter().enumerate().take(idx + 1).skip(from).rev() {
+        if e.undone || e.restored {
+            continue;
+        }
+        let mut own = Vec::new();
+        let mut plain = true;
+        for b in &e.before {
+            match &b.before {
+                Before::Moved { to } if only.contains(&i) => {
+                    own.extend([b.path.as_path(), to.as_path()]);
+                }
+                Before::Absent => {}
+                _ => plain = false,
+            }
+        }
+        let apart = own
+            .iter()
+            .all(|p| !above.contains(p) && !p.ancestors().any(|a| places.contains(a)));
+        if i != idx && (own.is_empty() || !plain || !apart || !is_at_its_new_place(e)) {
+            break;
+        }
+        batch.push(e.seq);
+        if !plain {
+            break;
+        }
+        above.extend(own.iter().flat_map(|p| p.ancestors().skip(1)));
+        places.extend(own);
+    }
+    batch
+}
+
+/// The places that files have come home to, each with the oldest entry that
+/// brought one there, and the folders above them. What a newer entry kept of
+/// such a place, or of one below or above it, is from after the file had
+/// left it: a rollback that is done again (`--force`) must not put that
+/// over the file.
+#[derive(Default)]
+struct Homes<'a> {
+    at: std::collections::HashMap<&'a Path, usize>,
+    above: std::collections::HashMap<&'a Path, usize>,
+}
+
+impl<'a> Homes<'a> {
+    fn of(entries: &'a [Entry], home: &std::collections::HashSet<u64>, again: bool) -> Homes<'a> {
+        let mut homes = Homes::default();
+        for (idx, e) in entries.iter().enumerate() {
+            if !again || !home.contains(&e.seq) {
+                continue;
+            }
+            for b in &e.before {
+                if matches!(b.before, Before::Moved { .. }) {
+                    homes.at.entry(&b.path).or_insert(idx);
+                    for folder in b.path.ancestors().skip(1) {
+                        homes.above.entry(folder).or_insert(idx);
+                    }
+                }
+            }
+        }
+        homes
+    }
+
+    /// Has an entry older than `idx` brought a file home that has to do with
+    /// `path`?
+    fn has(&self, idx: usize, path: &Path) -> bool {
+        let older = |i: &usize| *i < idx;
+        self.above.get(path).is_some_and(older)
+            || (!self.at.is_empty()) && path.ancestors().any(|p| self.at.get(p).is_some_and(older))
+    }
+}
+
+/// Is what lies at `path` the file that a run moved away from there? `left`
+/// is how the run left it at its new place, where nothing is any more. A run
+/// that was cut short said nothing of it: a file at the old place is then
+/// all there is to go by.
+fn moved_back(path: &Path, left: Option<&PathState>) -> bool {
+    left.is_none_or(|left| PathState::observe(path).same_as(left))
+}
+
+/// Take a file away that lies where a folder of this path was, if there is
+/// one. An unburn that was cut short had come further than here, and its
+/// later steps, or a move that is made again, may have left one. It is the
+/// journal's own: one of these older entries has kept what was at its place,
+/// or at a folder's above it, and puts that there in the end.
+fn clear_the_way(older: &[Entry], state: &BeforeState) -> bool {
+    let mut folders = state.path.ancestors().skip(1);
+    let Some(file) = folders.find(|p| fs::metadata(p).is_ok_and(|m| !m.is_dir())) else {
+        return false;
+    };
+    let kept = older.iter().filter(|e| e.reversible && !e.undone);
+    let mut kept = kept.flat_map(|e| &e.before);
+    kept.any(|b| !matches!(b.before, Before::Moved { .. }) && file.starts_with(&b.path))
+        && remove_any(file).is_ok()
+}
+
+/// Is a file already as this before-state has it: its bytes, its mode and its
+/// time, or its absence?
+fn is_back(state: &BeforeState) -> bool {
+    match &state.before {
+        Before::Absent => fs::symlink_metadata(&state.path).is_err(),
+        Before::File {
+            sha256,
+            bytes,
+            mode,
+            mtime_ns: at,
+            ..
+        } => fs::symlink_metadata(&state.path).is_ok_and(|m| {
+            m.is_file()
+                && m.len() == *bytes
+                && (mode.is_none() || super::tin::mode_of(&m) == *mode)
+                && (at.is_none() || mtime_ns(&m) == *at)
+                && sha256_file(&state.path).is_ok_and(|now| now == *sha256)
+        }),
+        _ => false,
+    }
+}
+
 /// A sibling path to stage a restore in before swapping it into place.
 fn staging_path(path: &Path) -> PathBuf {
     let name = path
@@ -3144,6 +3962,67 @@ fn staging_path(path: &Path) -> PathBuf {
             return candidate;
         }
         n += 1;
+    }
+}
+
+/// Does this error of a rename say that the two places are on two disks?
+/// `EXDEV` on every Unix, `ERROR_NOT_SAME_DEVICE` on Windows.
+pub(crate) fn crosses_disks(e: &io::Error) -> bool {
+    e.raw_os_error() == Some(if cfg!(windows) { 17 } else { 18 })
+}
+
+/// The first half of a move across disks: a copy of `from` at `to`, whole
+/// and on the disk, or nothing at all. The journal keeps no copy of what a
+/// run moves. So the copy is made beside its place, under a staging name,
+/// and takes the place in one step: a disk that fills up on the way leaves
+/// `to` as it was, and the caller lets go of `from` only after this.
+pub(crate) fn copy_across(from: &Path, to: &Path) -> Result<(), io::Error> {
+    let staged = staging_path(to);
+    let copy = || {
+        let meta = fs::symlink_metadata(from)?;
+        if meta.file_type().is_symlink() {
+            make_symlink(&fs::read_link(from)?, &staged)?;
+        } else if meta.is_dir() {
+            copy_tree_inner(from, &staged, Copying::Synced)?;
+        } else {
+            copy_file_with_mode(from, &staged)?;
+            sync_file(&staged)?;
+        }
+        fs::rename(&staged, to)
+    };
+    if let Err(e) = copy() {
+        let _ = remove_any(&staged);
+        return Err(e);
+    }
+    to.parent().map_or(Ok(()), sync_dir)
+}
+
+/// The name a staging file is for, and the process that made it:
+/// `staging_path`'s names read back. `None` for any other name.
+fn staged_for(staged: &str) -> Option<(&str, u32)> {
+    let (name, made_by) = staged.strip_prefix('.')?.rsplit_once(".cig-restore-")?;
+    let (pid, n) = made_by.split_once('-')?;
+    n.parse::<u32>().ok()?;
+    Some((name, pid.parse().ok()?))
+}
+
+/// Is this the name of a staging file whose process is gone?
+fn is_left_over(name: &std::ffi::OsStr) -> bool {
+    name.to_str().and_then(staged_for).is_some_and(|(_, pid)| {
+        let gone = pid != std::process::id() && super::runs::process_identity(pid).is_none();
+        // A process that `cuts` ends is the test's own.
+        gone || cfg!(test) && pid == std::process::id()
+    })
+}
+
+/// The folder of a path that names none. `Path::parent` says "" for
+/// `old.txt`: that is the folder the process works in, and as "" it opens
+/// nothing.
+fn here_if_empty(dir: &Path) -> &Path {
+    if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
     }
 }
 
@@ -3170,6 +4049,12 @@ pub(crate) fn remove_any_pub(path: &Path) -> Result<(), io::Error> {
     remove_any(path)
 }
 
+/// `remove_at_once`, for a move across disks: the second half of
+/// [`copy_across`].
+pub(crate) fn let_go(path: &Path) -> Result<(), io::Error> {
+    remove_at_once(path)
+}
+
 /// `make_symlink`, for the box's apply.
 pub(crate) fn make_symlink_pub(target: &Path, at: &Path) -> Result<(), io::Error> {
     make_symlink(target, at)
@@ -3183,9 +4068,30 @@ fn remove_any(path: &Path) -> Result<(), io::Error> {
         Ok(m) if m.file_type().is_symlink() => fs::remove_file(path),
         Ok(m) if m.is_dir() => super::overlay::remove_tree_force(path),
         Ok(_) => fs::remove_file(path),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) if nothing_there(&e) => Ok(()),
         Err(e) => Err(e),
     }
+}
+
+/// Does this error of a look at a path say that nothing is there? A file
+/// where the path has a folder says it as well.
+fn nothing_there(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::NotFound || cfg!(unix) && e.raw_os_error() == Some(20)
+}
+
+/// `remove_any`, with a folder gone from its place in one step: it is moved
+/// aside, under a staging name, and taken down there. A rollback that is cut
+/// short leaves the folder whole or not at all, and `sweep_staging` takes
+/// what was left aside.
+fn remove_at_once(path: &Path) -> Result<(), io::Error> {
+    if fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+        let aside = staging_path(path);
+        if fs::rename(path, &aside).is_ok() {
+            step();
+            return remove_any(&aside);
+        }
+    }
+    remove_any(path)
 }
 
 fn make_symlink(target: &Path, at: &Path) -> Result<(), io::Error> {
@@ -3222,7 +4128,19 @@ fn make_symlink(target: &Path, at: &Path) -> Result<(), io::Error> {
 /// Copy a tree, preserving links as links. Directory permissions are applied
 /// after the walk so a read-only directory still receives its children.
 pub fn copy_tree(from: &Path, to: &Path) -> Result<(), io::Error> {
-    copy_tree_inner(from, to, false, false)
+    copy_tree_inner(from, to, Copying::Plain)
+}
+
+/// What a copy of a tree is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Copying {
+    Plain,
+    /// Every file and folder is on the disk when the copy is done.
+    Synced,
+    /// Synced, and secrets are sealed: a snapshot.
+    Keeping,
+    /// Synced, and what is sealed is opened: from a snapshot.
+    Restoring,
 }
 
 /// `copy_tree` for a snapshot: every copied file is synced to disk and the
@@ -3230,21 +4148,20 @@ pub fn copy_tree(from: &Path, to: &Path) -> Result<(), io::Error> {
 /// bytes that were still in the page cache when the power went. A secret
 /// inside the tree is kept sealed, as `<name>.<mode>.cig-sealed`.
 fn copy_tree_durable(from: &Path, to: &Path) -> Result<(), io::Error> {
-    copy_tree_inner(from, to, true, false)
+    copy_tree_inner(from, to, Copying::Keeping)
 }
 
 /// `copy_tree` from a snapshot: a sealed entry comes back open, under its
-/// own name and mode, checked on the way.
+/// own name and mode, checked on the way. Synced like the snapshot was: the
+/// journal says "restored" of the tree once it is in its place, and an
+/// empty file under a name that came back would be neither.
 fn restore_tree(snapshot: &Path, to: &Path) -> Result<(), io::Error> {
-    copy_tree_inner(snapshot, to, false, true)
+    copy_tree_inner(snapshot, to, Copying::Restoring)
 }
 
-fn copy_tree_inner(
-    from: &Path,
-    to: &Path,
-    durable: bool,
-    restoring: bool,
-) -> Result<(), io::Error> {
+fn copy_tree_inner(from: &Path, to: &Path, how: Copying) -> Result<(), io::Error> {
+    let synced = how != Copying::Plain;
+    let mut files: Vec<PathBuf> = Vec::new();
     fs::create_dir_all(to)?;
     let mut dir_modes: Vec<(PathBuf, fs::Permissions)> = Vec::new();
     for entry in walkdir::WalkDir::new(from)
@@ -3270,7 +4187,10 @@ fn copy_tree_inner(
             dir_modes.push((dest, meta.permissions()));
         } else if entry.file_type().is_file() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if restoring && name.ends_with(super::seal::SUFFIX) && starts_sealed(entry.path()) {
+            if how == Copying::Restoring
+                && name.ends_with(super::seal::SUFFIX)
+                && starts_sealed(entry.path())
+            {
                 // `<name>.<mode>.cig-sealed`: back under its name and mode.
                 let stem = &name[..name.len() - super::seal::SUFFIX.len()];
                 let (base, mode) = match stem.rsplit_once('.') {
@@ -3291,15 +4211,15 @@ fn copy_tree_inner(
                 }
                 #[cfg(not(unix))]
                 let _ = mode;
-            } else if durable && super::seal::should_seal_here(entry.path()) {
+            } else if how == Copying::Keeping && super::seal::should_seal_here(entry.path()) {
                 let mode =
                     super::tin::mode_of(&entry.metadata().map_err(io::Error::other)?).unwrap_or(0);
                 let sealed = dest.with_file_name(format!("{name}.{mode:o}{}", super::seal::SUFFIX));
                 super::seal::seal_file(entry.path(), &sealed, &super::seal::aad_of(&sealed))?;
             } else {
                 copy_file_with_mode(entry.path(), &dest)?;
-                if durable {
-                    sync_file(&dest)?;
+                if synced {
+                    files.push(dest);
                 }
             }
         } else {
@@ -3309,10 +4229,11 @@ fn copy_tree_inner(
             )));
         }
     }
+    sync_files(&files)?;
     for (dir, perms) in dir_modes.into_iter().rev() {
         // Each directory's entries are made durable before its mode is set,
         // which may take away the right to open it for syncing.
-        if durable {
+        if synced {
             sync_dir(&dir)?;
         }
         fs::set_permissions(&dir, perms)?;
@@ -3320,7 +4241,7 @@ fn copy_tree_inner(
     // The root of the tree keeps its own mode too (a sticky or read-only
     // directory comes back as it was).
     fs::set_permissions(to, fs::metadata(from)?.permissions())?;
-    if durable {
+    if synced {
         sync_dir(to)?;
     }
     Ok(())
@@ -3451,6 +4372,25 @@ pub(crate) fn full_sync(f: &fs::File) -> Result<(), io::Error> {
     }
 }
 
+/// A step of a rollback, at which a test ends the process (`cuts`).
+#[inline(always)]
+fn step() {
+    #[cfg(test)]
+    cuts::step();
+}
+
+/// Append these bytes or none of them. A disk with no room takes a part, and
+/// what is appended next must not follow half a line.
+fn append_whole(f: &mut fs::File, bytes: &[u8]) -> io::Result<()> {
+    step();
+    let before = f.metadata()?.len();
+    let written = f.write_all(bytes).and_then(|()| f.flush());
+    if written.is_err() {
+        let _ = f.set_len(before);
+    }
+    written
+}
+
 /// Flush a file's data for an append: `sync_data` everywhere `fsync` reaches
 /// the disk, the full flush on macOS where it does not.
 pub(crate) fn full_sync_data(f: &fs::File) -> Result<(), io::Error> {
@@ -3496,6 +4436,35 @@ pub(crate) fn sync_file(path: &Path) -> Result<(), io::Error> {
     }
 }
 
+/// `sync_file` for many of them. One after the other, each file has the disk
+/// write and confirm by itself: 2,000 small ones took 7 seconds on an NVMe
+/// disk. So the system is told to begin with all of them, and then each is
+/// waited for: 0.3 seconds. On macOS each goes to the drive by itself, and
+/// the drive is asked once, at the end, to write out what it holds.
+fn sync_files(files: &[PathBuf]) -> Result<(), io::Error> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if files.len() > 1 {
+        use std::os::unix::io::AsRawFd;
+        for path in files {
+            let f = fs::File::open(path)?;
+            // SAFETY: a call on a descriptor that this handle owns.
+            #[cfg(target_os = "linux")]
+            unsafe {
+                // Best effort: what counts is the wait below.
+                libc::sync_file_range(f.as_raw_fd(), 0, 0, libc::SYNC_FILE_RANGE_WRITE);
+            }
+            // SAFETY: a call on a descriptor that this handle owns.
+            #[cfg(target_os = "macos")]
+            if unsafe { libc::fsync(f.as_raw_fd()) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        #[cfg(target_os = "macos")]
+        return files.last().map_or(Ok(()), |last| sync_file(last));
+    }
+    files.iter().try_for_each(|path| sync_file(path))
+}
+
 /// `sync_dir` for the tin and the run records, which live outside this file.
 pub(crate) fn sync_dir_pub(dir: &Path) -> Result<(), io::Error> {
     sync_dir(dir)
@@ -3504,11 +4473,12 @@ pub(crate) fn sync_dir_pub(dir: &Path) -> Result<(), io::Error> {
 /// fsync a directory so newly created entries in it are durable. A no-op
 /// where directories cannot be opened for syncing.
 fn sync_dir(dir: &Path) -> Result<(), io::Error> {
+    let dir = here_if_empty(dir);
     #[cfg(unix)]
     {
         match fs::File::open(dir) {
             Ok(f) => full_sync(&f),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) if nothing_there(&e) => Ok(()),
             Err(e) => Err(e),
         }
     }
@@ -3549,6 +4519,9 @@ pub fn sha256_file(path: &Path) -> Result<String, io::Error> {
     io::copy(&mut file, &mut hasher)?;
     Ok(hex::encode(hasher.finalize()))
 }
+
+#[cfg(test)]
+mod cuts;
 
 #[cfg(test)]
 mod tests {
@@ -3895,7 +4868,8 @@ mod tests {
             let lines = text.split_inclusive('\n').take(n);
             lines.map(str::len).sum()
         };
-        for part in [0, 1, 2, 3, 40, 80, 99, 100] {
+        let parts = [0, 1, 2, 3, 40, 80, 99, 100];
+        for (part, by_an_older_cig) in parts.into_iter().flat_map(|p| [(p, false), (p, true)]) {
             let _home = scratch_home();
             let tmp = tempfile::tempdir().unwrap();
             let run_dir = tmp.path().join("run");
@@ -3912,6 +4886,8 @@ mod tests {
             assert_eq!(loaded.truncated(), is_torn, "{part}%");
             let left = if part == 100 { 3 } else { 2 };
             assert_eq!(loaded.entries().len(), left);
+            // Cigs up to 1.26.0 wrote no line before they put anything back.
+            loaded.begun.before = by_an_older_cig;
             assert!(loaded.rollback().clean());
             drop(loaded);
             let after = fs::read_to_string(&journal).unwrap();
@@ -3923,7 +4899,7 @@ mod tests {
                 assert!(!again.truncated() && again.chain().broken_at.is_none());
                 assert!(again.entries().iter().all(|e| e.restored), "{part}%");
             }
-            if part == 0 {
+            if part == 0 || !by_an_older_cig {
                 continue;
             }
             // Cigs up to 1.26.0 wrote the first marker behind what was left, or right

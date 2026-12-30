@@ -131,29 +131,56 @@ pub(crate) fn mends(e: &io::Error) -> bool {
 }
 
 /// When this boot began, in nanoseconds since the epoch: the wall clock
-/// less the time since boot, read without a system call. `None` where the
-/// platform has no such pair of clocks: a mark is then believed whatever
-/// its age, as it was before the rule.
+/// less the time since boot, sleep included. `None` where cig knows no
+/// clock that counts from the boot: a mark is then believed whatever its
+/// age, and the index's lines are flushed (`runs_index`).
 pub(crate) fn boot_ns() -> Option<u64> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    u64::try_from(now.as_nanos())
+        .ok()?
+        .checked_sub(since_boot_ns()?)
+}
+
+/// How long the machine has been up, sleep included, in nanoseconds. Read
+/// without a system call on Linux and Windows. What Apple calls the
+/// monotonic clock is the wall clock less the time of the boot.
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+fn since_boot_ns() -> Option<u64> {
     #[cfg(target_os = "linux")]
-    {
-        let ns = |clock: libc::clockid_t| -> Option<u64> {
-            // SAFETY: `clock_gettime` fills the timespec it is handed.
-            let mut t: libc::timespec = unsafe { std::mem::zeroed() };
-            if unsafe { libc::clock_gettime(clock, &mut t) } != 0 {
-                return None;
-            }
-            u64::try_from(t.tv_sec)
-                .ok()?
-                .checked_mul(1_000_000_000)?
-                .checked_add(u64::try_from(t.tv_nsec).ok()?)
-        };
-        ns(libc::CLOCK_REALTIME)?.checked_sub(ns(libc::CLOCK_BOOTTIME)?)
-    }
+    const UP: libc::clockid_t = libc::CLOCK_BOOTTIME;
     #[cfg(not(target_os = "linux"))]
-    {
-        None
+    const UP: libc::clockid_t = libc::CLOCK_MONOTONIC;
+    // SAFETY: `clock_gettime` fills the timespec it is handed.
+    let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+    if unsafe { libc::clock_gettime(UP, &mut t) } != 0 {
+        return None;
     }
+    u64::try_from(t.tv_sec)
+        .ok()?
+        .checked_mul(1_000_000_000)?
+        .checked_add(u64::try_from(t.tv_nsec).ok()?)
+}
+
+#[cfg(windows)]
+fn since_boot_ns() -> Option<u64> {
+    // SAFETY: it takes nothing and only reads a count of the system's.
+    let ms = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+    ms.checked_mul(1_000_000)
+}
+
+#[cfg(not(any(target_os = "linux", target_vendor = "apple", windows)))]
+fn since_boot_ns() -> Option<u64> {
+    None
+}
+
+/// Is a line that a power cut took from the end of the index found again?
+/// Where the boot can be told, the first look after it reads the index's
+/// last lines and the records of the runs they call running
+/// (`runs_index`); nothing of the index has to be flushed for that.
+pub(crate) fn finds_lost_lines() -> bool {
+    boot_ns().is_some()
 }
 
 /// A script's newest good run: when it started, and its id.

@@ -2780,7 +2780,8 @@ impl Host for $Host<'_, '_, '_> {
         // The frames of the calls in place that this one was made in are gone
         // with it: the host stands at the body's own.
         let own = self.body_at(floor.saturating_sub(1));
-        self.m.frames.set_innermost(own);
+        let is_there = self.m.frames.set_innermost(own);
+        debug_assert!(is_there, "the body has its record");
         self.stand_at(own);
         self.m.leave_nothing_from(above);
         // After an error too: the body returns, and whoever called it looks for
