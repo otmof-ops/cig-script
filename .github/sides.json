@@ -1,9 +1,26 @@
 [
-    {
-        "name": "calls-n3",
-        "repository": "cig-compile",
-        "commit": "723f8cb04cf7d789333766aee8d0d1bd1caf80d5",
-        "bins": "cigcompile cig-runtime cig-cherry",
-        "trained": false
+  {
+    "name": "cig-half2f",
+    "repository": "cig-script",
+    "commit": "5f336cd0b5382aa07c319586c4c5370c649bda4c",
+    "bins": "cig",
+    "trained": true,
+    "layouts": {
+      "plain": [],
+      "n32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5"
+      ],
+      "l64": [
+        "-Cllvm-args=-align-loops=64"
+      ],
+      "n16-l32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=4",
+        "-Cllvm-args=-align-loops=32"
+      ],
+      "n32-l64": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5",
+        "-Cllvm-args=-align-loops=64"
+      ]
     }
+  }
 ]
