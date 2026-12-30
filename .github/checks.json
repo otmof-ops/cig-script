@@ -1,18 +1,10 @@
 [
   {
-    "name": "arm-generator",
-    "repository": "cig-compile",
-    "commit": "194f2472538f3d37843a4bf62af96b556a0573e4",
+    "name": "arm-cig",
+    "repository": "cig-script",
+    "commit": "0db153a4ccf27fb32089f8a89347bf6f69c191bf",
     "os": "ubuntu-24.04-arm",
-    "minutes": 70,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo test --locked --release --no-fail-fast -p cig-codegen"
-  },
-  {
-    "name": "arm-walk",
-    "repository": "cig-compile",
-    "commit": "194f2472538f3d37843a4bf62af96b556a0573e4",
-    "os": "ubuntu-24.04-arm",
-    "minutes": 70,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nDIFF_AUDIT=1 DIFF_BODIES=every DIFF_PROFILE=seen,some DIFF_WARMED=0 DIFF_FILTER=corpus/walk cargo test --locked --release --test differential 2>&1 | grep -vE '^(same|left out) '"
+    "minutes": 60,
+    "run": "cargo test --locked --no-fail-fast -p cig-native\ncargo test --locked --no-fail-fast --lib vm::tests"
   }
 ]
