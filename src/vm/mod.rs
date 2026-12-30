@@ -1682,6 +1682,10 @@ struct $Host<'a, 'i, 'p> {
     /// What was last given to the body as `ctx.steps_left`: the host
     /// counts the difference since, so one mark is never counted twice.
     last_given: i64,
+    /// The count at which the body's share of steps is used up
+    /// ([`BodyEntry::given`](native::BodyEntry::given)): what it has the VM run takes
+    /// from it as well.
+    until: u64,
     /// An error the VM raised inside `run`; `Code::enter` carries only
     /// `Stop::Raised(pc)` back, so the error travels through the host.
     raised: Option<Fault>,
@@ -2092,6 +2096,10 @@ impl $Host<'_, '_, '_> {
     #[inline]
     fn refresh_ctx(&mut self, ctx: &mut NativeCtx) {
         let budget = self.body.given(native::budget_for(self.m.interp));
+        // A share given anew at each such call would last a loop for ever that makes one
+        // in every turn.
+        let left = self.until.saturating_sub(self.m.interp.steps());
+        let budget = budget.min(i64::try_from(left).unwrap_or(i64::MAX));
         ctx.steps_left = budget;
         self.last_given = budget;
         ctx.nest = self.m.frames.last().map_or(0, |f| f.nest);
@@ -4678,6 +4686,7 @@ impl Machine<'_, $Tier> {
             }
         });
         let budget = body.given(native::budget_for(self.interp));
+        let until = { self.interp.steps() }.saturating_add(budget.max(0) as u64);
         let left = self.interp.calls_left();
         let depth = i64::try_from(left).unwrap_or(i64::MAX);
         let most = (self.frames.len()).saturating_add(left.min(native::bodies_that_fit()));
@@ -4744,6 +4753,7 @@ impl Machine<'_, $Tier> {
             pair,
             patient: native.patient(),
             last_given: budget,
+            until,
             raised: None,
             quick_raised: false,
             again_raised: false,
@@ -4824,6 +4834,7 @@ impl Machine<'_, $Tier> {
         self.reaches(base.saturating_add(proto.reg_count));
         self.leave_nothing_from(first.saturating_add(takes));
         let budget = body.given(native::budget_for(self.interp));
+        let until = { self.interp.steps() }.saturating_add(budget.max(0) as u64);
         let left = self.interp.calls_left();
         let depth = i64::try_from(left).unwrap_or(i64::MAX);
         let most = (self.frames.len()).saturating_add(left.min(native::bodies_that_fit()));
@@ -4861,6 +4872,7 @@ impl Machine<'_, $Tier> {
             pair,
             patient: native.patient(),
             last_given: budget,
+            until,
             raised: None,
             quick_raised: false,
             again_raised: false,

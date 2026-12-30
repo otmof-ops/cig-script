@@ -15571,6 +15571,45 @@ fn only_these_builtins_are_not_called_a_second_time() {
 
 // ----- a run that lasts tries its functions (decision 0017) -----
 
+/// A body has so many steps at a time, and what it has the VM run in between gives it none
+/// back. Machine code that asks the VM for something in every turn of a loop would go on to
+/// the loop's end otherwise, and the run would never look whether anything is due.
+#[test]
+fn a_body_is_left_after_its_share_of_steps_whatever_it_has_the_vm_run() {
+    super::stack_starts_here(2 << 20);
+    let src = "roll t = 0\nfor i in 0..2000 {\n  t += i % 7\n}\nexhale t\n";
+    let entered_by = |share: Option<u32>| {
+        let p = script_program(src);
+        p.attach_test_bodies_for_every_pc();
+        if let Some(steps) = share {
+            p.in_slices(steps);
+        }
+        let buf = Buf::default();
+        let mut i = interp();
+        i.out = Box::new(buf.clone());
+        let before = super::native::ENTERED.get();
+        super::native::GOES_ON.set(true);
+        let ran = run_script(&mut i, &p);
+        super::native::GOES_ON.set(false);
+        ran.expect("runs");
+        assert_eq!(buf.text(), "5995\n");
+        (super::native::ENTERED.get() - before, i.steps())
+    };
+    let (entered, steps) = entered_by(None);
+    assert_eq!(entered, 1, "nothing ends it");
+    assert!((4_000..4_010).contains(&steps), "{steps}");
+    for share in [100, 250] {
+        let (entered, counted) = entered_by(Some(share));
+        assert_eq!(counted, steps, "each step counts once");
+        // The step that it had no more for is the VM's, and then it's entered again.
+        let turns = steps / (u64::from(share) + 1);
+        assert!(
+            entered.abs_diff(turns) <= 1 + turns / 50,
+            "{entered}, {turns}"
+        );
+    }
+}
+
 /// A function called 4,000 times with a loop of its own, and another beside it.
 const TRIED: &str = "pull work(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\npull rest(n) { snuff n }\nroll all = 0\nfor k in 0..4000 {\n  all += work(9) + rest(k)\n}\nexhale all\n";
 

@@ -33,6 +33,17 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A loop that hands a function to `map` gets better while it runs** (#388, decision 0017,
+  amended). A run that lasts tries whether its native code is faster than its bytecode, and
+  takes a better build when there is one. In a loop that has `map`, `filter`, `sort` or
+  another builtin call a function in every turn it never came to either, however long it
+  went on. Now it does, as any other loop.
+- **A pattern is compiled for the texts it meets** (#388, decision 0045, amended). In a
+  pattern, `\w` is any letter of the world. To compile one for all of them took up to a
+  millisecond, nearly as long as cig takes to start, and so for each pattern of a script.
+  Most texts are ASCII, and for those a pattern has a form of its own now, which takes ten
+  microseconds. A script that asks ten patterns once each takes @TEN@ of the time from its
+  start to its end.
 - **`range` at the ends of the ints** (#388). `range(-9223372036854775807, 9223372036854775807)`
   is an error now (E512, more than 10,000,000 numbers), and `range(9223372036854775806,
   9223372036854775807, 2)` has one number. Both went on without an end in every release and
