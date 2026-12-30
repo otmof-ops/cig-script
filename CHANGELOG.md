@@ -65,6 +65,11 @@ the release does not publish without one (`tests/release_corpus.rs`,
   turns texts into numbers 0.63, and a loop that catches an error in each turn 0.89 to
   0.93. A `try` with a `finally` or with a burn inside keeps its record, and so does
   every other one of its function.
+- **A `cig` that was put into another folder finds its compiler again** (#388, decision 0009,
+  amended). A home remembers where the compiler lay that it trusts. If that file was gone,
+  every run said "no compiler is there" from then on and stayed with the bytecode, though the
+  new folder had one beside `cig`. Now cig's own places are looked in then, as in a home that
+  never had a compiler.
 - **On one processor a script's first run gets its machine code, too** (#388, decision
   0015). The compiler that a run asks gives way to everything else. In a container with
   one processor, or on a small virtual machine, that meant: until the run was over. It
@@ -83,6 +88,14 @@ the release does not publish without one (`tests/release_corpus.rs`,
   Yet take 0.92 of the time in the mean, CD 0.69, List 0.76 and the others 0.93 to 1.03.
   Scripts that are over within 50 ms take what they took. The first question a home ever
   asks takes ten milliseconds less.
+- **What a script says goes out in blocks** (#388, decision 0042). Each `exhale` was a
+  system call of its own. A script that says a lot, and not to a terminal, has its lines
+  gathered now: 200,000 of them into a pipe took 136 ms and take 41, into a file 132 and
+  42. Other languages do that and lose something by it, and cig doesn't. The lines are
+  written before anything else that the script does where somebody could see it: a file, a
+  child process, a line on standard error, a question. None waits longer than 5 ms, so a
+  script that's killed has said what it said. A full disk is an error of the script as
+  before, also for the last line.
 - **Two texts are compared eight bytes at a time in every release for Linux** (#388).
   These releases are linked with musl, whose `memcmp` looks at one byte at a time, and
   every `==` and `<` of two texts, every sort of names and many a look into a map went

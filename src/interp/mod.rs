@@ -182,8 +182,8 @@ impl Interp {
             prelude,
             globals,
             kernel,
-            out: Box::new(std::io::stdout()),
-            err: Box::new(std::io::stderr()),
+            out: Box::new(crate::said::Said::new()),
+            err: Box::new(crate::said::Behind::new()),
             burn_depth: 0,
             unlit_depth: 0,
             call_depth: 0,
@@ -286,8 +286,7 @@ impl Interp {
         self.burn_open(false);
         let result = self.exec_block_in(&program.body, &scope);
         self.burn_close(false);
-        self.out.flush().ok();
-        match result {
+        match self.has_ended(result) {
             Ok(()) | Err(eval::Signal::Return(_)) => Ok(()),
             Err(eval::Signal::Error(d)) => Err(d),
             Err(eval::Signal::Break(span)) | Err(eval::Signal::Continue(span)) => Err(
@@ -675,7 +674,11 @@ impl Interp {
     }
 
     /// The ghost filesystem, when reads should consult it (dry-run).
+    ///
+    /// Every look at the disk begins here, and it may be one at the file that the script's
+    /// own lines go to.
     pub fn ghost(&self) -> Option<&crate::burn::ghost::Ghost> {
+        crate::said::write_it_out();
         self.kernel.ghost()
     }
 
@@ -701,6 +704,7 @@ impl Interp {
         if self.burn_depth == 0 {
             return Err(outside_burn(name, span));
         }
+        self.has_said_it_all()?;
         self.kernel
             .decide(op, self.unlit_depth > 0)
             .map_err(|e| e.or_at(span))
@@ -709,10 +713,11 @@ impl Interp {
     /// For a builtin that changes the world through the kernel without an
     /// op of its own (`proc.apply_layer`): the burn-block rule, and whether
     /// it runs for real (not in a dry run, not under `unlit`).
-    pub(crate) fn burning(&self, name: &str, span: Span) -> Result<bool, Diagnostic> {
+    pub(crate) fn burning(&mut self, name: &str, span: Span) -> Result<bool, Diagnostic> {
         if self.burn_depth == 0 {
             return Err(outside_burn(name, span));
         }
+        self.has_said_it_all()?;
         Ok(self.unlit_depth == 0 && self.kernel.mode != crate::burn::Mode::DryRun)
     }
 
@@ -725,8 +730,7 @@ impl Interp {
         }
         let globals = self.globals.clone();
         let result = self.exec_block_in(&program.body, &globals);
-        self.out.flush().ok();
-        match result {
+        match self.has_ended(result) {
             Ok(()) => Ok(()),
             Err(eval::Signal::Error(_)) if self.exit_requested.is_some() => Ok(()),
             Err(eval::Signal::Error(d)) => Err(d),
@@ -745,8 +749,7 @@ impl Interp {
     pub fn eval_program(&mut self, program: &Program) -> Result<Option<Value>, Diagnostic> {
         let globals = self.globals.clone();
         let result = self.eval_block_last(&program.body, &globals);
-        self.out.flush().ok();
-        match result {
+        match self.has_ended(result) {
             Ok(v) => Ok(v),
             Err(eval::Signal::Error(_)) if self.exit_requested.is_some() => Ok(None),
             Err(eval::Signal::Error(d)) => Err(d),
