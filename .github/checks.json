@@ -1,10 +1,34 @@
 [
   {
-    "name": "pattern-faults",
+    "name": "c-lints",
     "repository": "cig-script",
-    "commit": "880235e21b789a4b204a28a5f5886368599777fb",
+    "commit": "f1685499e53a61eb3e858a9b4cf7259eab27be14",
     "os": "ubuntu-latest",
-    "minutes": 120,
-    "run": "echo aW1wb3J0IHN1YnByb2Nlc3MscmUsb3MKUz0nc3JjL3N0ZGxpYi90ZXh0L3BhdHRlcm4ucnMnOyBNPSdzcmMvc3RkbGliL3RleHQucnMnCkY9WyhTLCdudW1iZXJzIG9mIGNoYXJhY3RlcnMgYXJlIHBsYWluJywiW2InXFxcXCcsIGIneCcgfCBiJ3UnIHwgYidVJyB8IGIncCcgfCBiJ1AnXSIsIltiJ1xcXFwnLCBiJ3AnIHwgYidQJ10iKSwKKFMsJ2ZsYWdzIGFyZSBub3QgbG9va2VkIGF0JywiICAgICAgICAmJiAhZmxhZ3MuaW50b19pdGVyKCkuYW55KHxmbGFnc3wgZmxhZ3MuY29udGFpbnMoJ3UnKSlcbiIsIiAgICAgICAgJiYgZmxhZ3MuaW50b19pdGVyKCkuY291bnQoKSA8IDFfMDAwXG4iKSwKKFMsJ2xldHRlcnMgb2Ygb3RoZXJzIGFyZSBwbGFpbicsIiAgICBzYXlzLmlzX2FzY2lpKClcbiAgICAgICAgJiYgIiwiICAgIHNheXMubGVuKCkgPCAxXzAwMFxuICAgICAgICAmJiAiKSwKKFMsJ3RoZSBwbGFpbiBmb3JtIGZvciBhbGwgdGV4dHMnLCIgICAgICAgIGlmIGFzY2lpIHsiLCIgICAgICAgIGlmIGFzY2lpIHx8IHNlbGYuc2F5cy5sZW4oKSA8IDFfMDAwIHsiKSwKKFMsJ3RoZSBwbGFpbiBmb3JtIGtub3dzIG9mIGFsbCBsZXR0ZXJzJywiZm9ybS51bmljb2RlKGZhbHNlKS5idWlsZCgpIiwiZm9ybS5jYXNlX2luc2Vuc2l0aXZlKHRydWUpLnVuaWNvZGUoZmFsc2UpLmJ1aWxkKCkiKSwKKFMsJ2EgZ3JvdXAgdG9vIGZldycsIkZvcm06OlBsYWluKHJlKSA9PiB7XG4gICAgICAgICAgICAgICAgbGV0IGZvdW5kID0gcmUuY2FwdHVyZXModGV4dC5hc19ieXRlcygpKT87XG4gICAgICAgICAgICAgICAgU29tZShmb3VuZC5pdGVyKCkiLCJGb3JtOjpQbGFpbihyZSkgPT4ge1xuICAgICAgICAgICAgICAgIGxldCBmb3VuZCA9IHJlLmNhcHR1cmVzKHRleHQuYXNfYnl0ZXMoKSk/O1xuICAgICAgICAgICAgICAgIFNvbWUoZm91bmQuaXRlcigpLnNraXAoMSkiKSwKKFMsJ3RoZSBmaXJzdCBncm91cCBpcyB0aGUgd2hvbGUgcGxhY2UnLCJsZXQgZ3JvdXAgPSBmb3VuZC5nZXQoMSkuYW5kX3RoZW4ofGdyb3VwfCB0ZXh0LmdldChncm91cC5yYW5nZSgpKSk7IiwibGV0IGdyb3VwID0gZm91bmQuZ2V0KDApLmFuZF90aGVuKHxncm91cHwgdGV4dC5nZXQoZ3JvdXAucmFuZ2UoKSkpOyIpLAooTSwnc3BsaXQgbGVhdmVzIG91dCB0aGUgZW5kJywiICAgIHBhcnRzLnB1c2gocGFydCh0ZXh0LCBmcm9tLi50ZXh0LmxlbigpKSk7XG4iLCIiKSwKKE0sJ3NwbGl0IGdvZXMgb24gd2hlcmUgYSBwbGFjZSBiZWdpbnMnLCIgICAgICAgIGZyb20gPSBhdC5lbmQ7XG4iLCIgICAgICAgIGZyb20gPSBhdC5zdGFydDtcbiIpLAooTSwnbm90aGluZyBmb3VuZCBpcyBhbiBlbXB0eSB0ZXh0JywiICAgICAgICBOb25lID0+IGFbMF0uY2xvbmUoKSxcbiAgICAgICAgU29tZShtYWRlKSIsIiAgICAgICAgTm9uZSA9PiBWYWx1ZTo6c3RyKFwiXCIpLFxuICAgICAgICBTb21lKG1hZGUpIiksCihNLCdhIGdyb3VwIHRoYXQgaXMgbm90IHRoZXJlIGlzIGVtcHR5JywiYXQubWFwX29yKFZhbHVlOjpOdWxsLCB8YXR8IHBhcnQodGV4dCwgYXQpKSIsImF0Lm1hcF9vcihWYWx1ZTo6c3RyKFwiXCIpLCB8YXR8IHBhcnQodGV4dCwgYXQpKSIpLF0KZW52PXsqKm9zLmVudmlyb24sJ0NBUkdPX1BST0ZJTEVfREVWX09QVF9MRVZFTCc6JzEnLCdSVVNURkxBR1MnOictQXdhcm5pbmdzJ30KZGVmIHJ1bigpOgogICAgcmV0dXJuIHN1YnByb2Nlc3MucnVuKCJjYXJnbyB0ZXN0IC0tbGliIC0tIHN0ZGxpYjo6dGV4dCAyPiYxOyBhPSQ/OyBjYXJnbyB0ZXN0IC0tdGVzdCB3YWxrZXIgLS10ZXN0IGxvd2VyX2JjIDI+JjEgfHwgYT0xOyBleGl0ICRhIixzaGVsbD1UcnVlLGNhcHR1cmVfb3V0cHV0PVRydWUsdGV4dD1UcnVlLGVudj1lbnYsdGltZW91dD0xNTAwKQpyPXJ1bigpOyBwcmludCgnY29udHJvbCcsci5yZXR1cm5jb2RlLHJlLmZpbmRhbGwocid0ZXN0IHJlc3VsdC4qJyxyLnN0ZG91dClbLTM6XSxmbHVzaD1UcnVlKTsgc2Vlbj0wCmZvciBTXyxuLGEsYiBpbiBGOgogICAgdD1vcGVuKFNfKS5yZWFkKCkKICAgIGlmIHQuY291bnQoYSkhPTE6IHByaW50KCc/Pz8/ICAnLG4sJ3N0YW5kcyB0aGVyZScsdC5jb3VudChhKSwndGltZXMnLGZsdXNoPVRydWUpOyBjb250aW51ZQogICAgb3BlbihTXywndycpLndyaXRlKHQucmVwbGFjZShhLGIpKTsgcj1ydW4oKTsgZmFpbGVkPXJlLmZpbmRhbGwocidedGVzdCAoXFMrKSBcLlwuXC4gRkFJTEVEJyxyLnN0ZG91dCxyZS5NKTsgb3BlbihTXywndycpLndyaXRlKHQpCiAgICBpZiByLnJldHVybmNvZGUgYW5kICd0ZXN0IHJlc3VsdCcgbm90IGluIHIuc3Rkb3V0OiBwcmludCgnTk9DT01QJyxuLHJlLmZpbmRhbGwocideZXJyb3IuKicsci5zdGRvdXQscmUuTSlbOjJdLGZsdXNoPVRydWUpOyBjb250aW51ZQogICAgb2s9ci5yZXR1cm5jb2RlIT0wOyBzZWVuKz1vazsgcHJpbnQoJ1NFRU4gICcgaWYgb2sgZWxzZSAnTUlTU0VEJyxuLFt4LnNwbGl0KCc6OicpWy0xXSBmb3IgeCBpbiBmYWlsZWRdWzozXSxmbHVzaD1UcnVlKQpwcmludChzZWVuLCdvZicsbGVuKEYpKQo= | base64 -d > /tmp/f.py && python3 /tmp/f.py"
+    "minutes": 100,
+    "run": "cargo fmt --all --check\ncargo clippy --locked --workspace --all-targets -- -D warnings"
+  },
+  {
+    "name": "c-units",
+    "repository": "cig-script",
+    "commit": "f1685499e53a61eb3e858a9b4cf7259eab27be14",
+    "os": "ubuntu-latest",
+    "minutes": 100,
+    "run": "CARGO_PROFILE_DEV_OPT_LEVEL=1 cargo test --locked --no-fail-fast --workspace --lib --bins"
+  },
+  {
+    "name": "c-files",
+    "repository": "cig-script",
+    "commit": "f1685499e53a61eb3e858a9b4cf7259eab27be14",
+    "os": "ubuntu-latest",
+    "minutes": 100,
+    "run": "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true\ncargo test --locked --no-fail-fast --workspace --test '*'"
+  },
+  {
+    "name": "c-miri",
+    "repository": "cig-script",
+    "commit": "f1685499e53a61eb3e858a9b4cf7259eab27be14",
+    "os": "ubuntu-latest",
+    "minutes": 100,
+    "run": "rustup toolchain install nightly --profile minimal --component miri,rust-src\ncargo +nightly miri setup\nMIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri test --locked -p cig-native --lib -- text::\nMIRIFLAGS=\"-Zmiri-disable-isolation -Zmiri-tree-borrows\" cargo +nightly miri test --locked -p cig-native --lib -- text::"
   }
 ]
