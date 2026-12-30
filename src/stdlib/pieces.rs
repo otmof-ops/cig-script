@@ -93,6 +93,28 @@ pub(super) fn split(text: &Text, by: &str) -> Value {
     })
 }
 
+/// The lines of `text`, without what ends them, as `str::lines` has them.
+pub(super) fn lines(text: &Text) -> Value {
+    let bytes = text.as_bytes();
+    let is_open = !matches!(bytes.last(), None | Some(b'\n'));
+    let many = memchr_iter(b'\n', bytes).count() + usize::from(is_open);
+    Value::list_with(many, |to| {
+        let mut from = 0;
+        for at in memchr_iter(b'\n', bytes) {
+            // One that ends in `\r\n` has neither.
+            let end = match bytes.get(from..at) {
+                Some([.., b'\r']) => at - 1,
+                _ => at,
+            };
+            to.push(piece(text, from, end));
+            from = at + 1;
+        }
+        if is_open {
+            to.push(piece(text, from, bytes.len()));
+        }
+    })
+}
+
 /// `text` with `with` in each place of `what`, which isn't empty.
 pub(super) fn replace(text: &Text, what: &str, with: &str) -> Value {
     if first(text.as_bytes(), what.as_bytes()).is_none() {
@@ -163,6 +185,24 @@ fn has(text: &str, is: impl Fn(&u8) -> bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_texts_lines_are_those_of_a_str() {
+        let mut x = 11_u64;
+        let mut below = |limit: u64| {
+            x = x * 16_807 % 2_147_483_647;
+            x % limit
+        };
+        let of = ["\n", "\r", "\r\n", "a", "é", "a longer piece of a line", ""];
+        for _ in 0..5_000 {
+            let says: String = (0..below(9)).map(|_| of[below(7) as usize]).collect();
+            let Value::List(got) = lines(&Text::new(&says)) else {
+                panic!("a list")
+            };
+            let got: Vec<String> = got.borrow().iter().map(Value::display).collect();
+            assert_eq!(got, says.lines().collect::<Vec<_>>(), "{says:?}");
+        }
+    }
 
     #[test]
     fn a_list_is_joined_as_each_item_is_shown() {

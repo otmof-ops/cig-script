@@ -8,7 +8,6 @@ use crate::diagnostics::{runtime, type_error, Diagnostic, Kind};
 use crate::interp::Interp;
 use crate::syntax::span::Span;
 use crate::value::{expect_int, expect_map, Builtin, Effect, Text, Value};
-use std::io::Read;
 
 pub static GLOBALS: &[Builtin] = &[
     b("len", Effect::Pure, 1, Some(1), len),
@@ -239,11 +238,31 @@ fn stdin(i: &mut Interp, _: &[Value], span: Span) -> Result<Value, Diagnostic> {
         )
         .at(span));
     }
-    let mut buf = String::new();
-    std::io::stdin()
-        .read_to_string(&mut buf)
-        .map_err(|e| runtime(format!("stdin: {e}")).at(span))?;
-    Ok(Value::str(buf))
+    super::fs::text_from(std::io::stdin().lock(), left_of_stdin())
+        .map(Value::Str)
+        .map_err(|e| runtime(format!("stdin: {e}")).at(span))
+}
+
+/// How many bytes standard input still has, if it's a file. 0 where nobody knows: a pipe, a
+/// terminal.
+fn left_of_stdin() -> u64 {
+    #[cfg(unix)]
+    {
+        use std::io::Seek;
+        use std::os::fd::AsFd;
+        let own = std::io::stdin().as_fd().try_clone_to_owned();
+        let Ok(mut file) = own.map(std::fs::File::from) else {
+            return 0;
+        };
+        let at = file.stream_position().unwrap_or(0);
+        let len = file.metadata().map_or(0, |m| match m.is_file() {
+            true => m.len(),
+            false => 0,
+        });
+        len.saturating_sub(at)
+    }
+    #[cfg(not(unix))]
+    0
 }
 
 #[cfg(test)]
