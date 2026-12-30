@@ -1080,11 +1080,12 @@ pub fn trust(
 }
 
 /// [`trust`], for a process nobody asked for (decision 0009): it records
-/// the compiler where none is trusted yet, and where the trusted one
-/// lies at this same `path` (a newer file there is that compiler
-/// updated). Where the record names a compiler at another path, nothing
-/// is written and this is an error: moving the trust from one path to
-/// another is a person's act, which `cig cherry warm` is.
+/// the compiler where none is trusted yet, where the trusted one lies at
+/// this same `path` (a newer file there is that compiler updated), and
+/// where nothing lies at the trusted one's path any more (cig was put
+/// into another folder). Where a compiler does lie at another path that
+/// the record names, nothing is written and this is an error: moving the
+/// trust away from it is a person's act, which `cig cherry warm` is.
 ///
 /// The record is read and then written, as [`trust`] does it: a `warm`
 /// by hand that trusts another path between the two is written over.
@@ -1100,8 +1101,8 @@ pub fn trust_unasked(
 
 /// [`trust`], with what the compiler's file hashed to and answered
 /// (`stored`, kept beside the maker: [`Stored`]); with `same_path`, as
-/// [`trust_unasked`] does it, only where no compiler is trusted or the
-/// trusted one lies at `path`.
+/// [`trust_unasked`] does it, only where no compiler is trusted, or the
+/// trusted one lies at `path` or nowhere any more.
 ///
 /// **The marks.** Where the record already trusts this maker at this
 /// path, `mark` becomes its last mark and the one before it is kept
@@ -1148,7 +1149,9 @@ pub fn trust_as(
     if record.trusted.as_ref() == Some(&said) {
         return Ok(None);
     }
-    if same_path && record.trusted.as_ref().is_some_and(|now| now.path != path) {
+    let lies_elsewhere =
+        |now: &Trusted| now.path != path && unasked_mark(&now.path) != Err(Unstarted::NotThere);
+    if same_path && record.trusted.as_ref().is_some_and(lies_elsewhere) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "this cig trusts a compiler at another path, and only cig cherry warm moves that",
@@ -5381,15 +5384,21 @@ mod tests {
     }
 
     /// The trust a process nobody asked for may record: from no compiler
-    /// to one, and a newer file at the trusted path. Never another path.
+    /// to one, and a newer file at the trusted path. Another path only
+    /// where nothing lies at the trusted one any more.
+    #[cfg(unix)]
     #[test]
-    fn an_unasked_trust_never_moves_from_one_path_to_another() {
+    fn an_unasked_trust_moves_only_away_from_a_path_where_nothing_is_left() {
+        use std::os::unix::fs::PermissionsExt;
         let home = Home::new();
         let dir = home.tmp.path().join("bin");
         fs::create_dir_all(&dir).unwrap();
         let (here, there) = (dir.join("cig-cherry"), dir.join("another"));
         fs::write(&here, b"a compiler").unwrap();
         fs::write(&there, b"another compiler").unwrap();
+        for program in [&here, &there] {
+            fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let mark = Mark::of(&here).unwrap();
         // None is trusted: this one is, from here on.
         assert_eq!(trust_unasked(&[1; 32], mark, &here).unwrap(), None);
@@ -5423,6 +5432,13 @@ mod tests {
         // And from then on the first path is the other one.
         let error = trust_unasked(&[2; 32], newer, &here).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        // Nothing lies at the trusted path any more: then it's the other's.
+        fs::remove_file(&there).unwrap();
+        assert_eq!(
+            trust_unasked(&[2; 32], newer, &here).unwrap(),
+            Some([3; 32])
+        );
+        assert_eq!(trusted().map(|t| t.path), Some(here.clone()));
     }
 
     #[test]
