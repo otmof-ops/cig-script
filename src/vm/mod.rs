@@ -87,7 +87,7 @@ use crate::interp::{
 use crate::shape::{self, Entries};
 use crate::syntax::ast::BinOp;
 use crate::syntax::span::Span;
-use crate::value::{Builtin, FnBody, Function, Text, Value};
+use crate::value::{takes_items, text_of, Builtin, FnBody, Function, Text, Value};
 use cig_bytecode::opcode::{note, Fmt};
 use cig_bytecode::{
     decode_table, verify_function, verify_upvalues, CalleeHead, Constant, DecodedInstr, FuncKind,
@@ -104,6 +104,7 @@ mod native;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) mod trying;
+mod walks;
 mod ways;
 
 pub(crate) use native::SLICE;
@@ -113,7 +114,7 @@ pub use native::{stack_starts_here, Native, Unit, Worked};
 use cig_native::frames::{Frame, Frames, Functions, BUILD, HERE, IN_PLACE, NEW, NO_UPVALUES};
 use cig_native::layout::{self, field_cell, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED};
 use cig_native::{Compare as NativeCompare, Context as NativeCtx, Host};
-use cig_native::{Item as NativeItem, Stop as NativeStop};
+use cig_native::{Item as NativeItem, Record, Stop as NativeStop};
 
 /// `CIG_VM_STATS=1`: instructions executed and time by opcode, written to
 /// the run's error stream when a script ends. Built only with the
@@ -353,7 +354,8 @@ struct Proto {
     /// position its key last had, believed in a map that has no shape. At a `callm`,
     /// the method cache: the receiver's type and the builtin method it
     /// resolved to ([`crate::stdlib::method_slot`]; 0 before the first
-    /// call).
+    /// call). At an `iterprep`: whether its loop walks the list itself
+    /// ([`walks`]).
     hints: Vec<std::cell::Cell<u32>>,
     /// Per pc, what a `getfield` or `setfield` there last found of a map
     /// that has a shape: the shape, how far the field's value lies from
@@ -370,6 +372,10 @@ struct Proto {
     record: OnceCell<feedback::Record>,
     reg_count: usize,
     arity: usize,
+    /// The first `ret` there is: its pc, and the register it gives back. A body that
+    /// was called on a frame of the VM's comes back with the result, and the VM
+    /// returns with it there.
+    ret: Option<(u32, u32)>,
     /// The decoded instruction at each first-word pc; `None` at the second
     /// word of a `WIDE` pair, which nothing may jump to. A `callf`'s `c`
     /// is the index of the function it calls in [`Program::funcs`], not
@@ -1124,6 +1130,15 @@ impl Program {
         self.held().map(Native::marks).unwrap_or_default()
     }
 
+    /// Whether function `index` is quiet (`cig_bytecode::quiet`), so that this VM keeps
+    /// no record of its tries: what a compiler that leaves `try.enter` and `try.leave`
+    /// out of the function's machine code is held to. The function is loaded for the
+    /// answer. `None` where the program has no such function, or it doesn't load.
+    pub fn is_quiet(&self, index: usize) -> Option<bool> {
+        self.ready(index, Span::default()).ok()?;
+        Some(self.funcs.get(index)?.quiet.is_some())
+    }
+
     /// Whether the program holds native code: offered, asked for and
     /// loaded. One look at a cell, for a run that says what its native
     /// code did ([`Self::native_worked`]) only where it had some.
@@ -1637,9 +1652,14 @@ struct $Host<'a, 'i, 'p> {
     /// context: the steps the body counted up to the instruction are
     /// still in it when the body returns.
     quick_raised: bool,
+    /// The error was raised by `again`, which has counted it.
+    again_raised: bool,
     /// The body's own function and registers, while the host stands in a call
     /// in place ([`Host::step_in`]), and how many frames were made for that.
     own: Option<((&'p Proto, usize), usize)>,
+    /// The record that the VM entered, as it made it, where the body took it for the
+    /// one of a call of its own and may have written over it.
+    made: Option<Frame>,
 }
 
 impl $Host<'_, '_, '_> {
@@ -1690,6 +1710,19 @@ impl $Host<'_, '_, '_> {
     /// The function whose body is running: that of the call the host stands at.
     fn function(&self) -> usize {
         self.m.frames.get(self.number).map_or(0, |f| f.func as usize)
+    }
+
+    /// The frame that the VM entered has its record again, if the body that runs on it
+    /// wrote there what a body does that is called. How many loops it is in is its own
+    /// to say.
+    fn has_its_record(&mut self) {
+        let Some(made) = self.made.take() else {
+            return;
+        };
+        if let Some(frame) = self.m.frames.get_mut(self.entry.number) {
+            let nest = frame.nest;
+            *frame = Frame { nest, ..made };
+        }
     }
 
     /// The record of the call whose body runs the frame at record `number`: that
@@ -1882,6 +1915,7 @@ impl $Host<'_, '_, '_> {
                 if let Some(f) = self.m.frames.last_mut() {
                     f.pc = pc as usize;
                 }
+                self.an_error_ended_it(pc, inside);
                 Err(self.raised.take().unwrap_or_else(|| {
                     Box::new(
                         internal(format!(
@@ -1897,6 +1931,29 @@ impl $Host<'_, '_, '_> {
                 ))
                 .at(span_at(self.proto, pc)),
             )),
+        }
+    }
+
+    /// An error ended the body at `pc`: of its own function or, where that's `inside`, of
+    /// one that it has a call of in place. It's counted as a guess that failed
+    /// ([`Native::missed`]) where it can come again in each turn of a loop: a `try` of the
+    /// function takes it, or a function that the body called let it out. The body is left
+    /// for it then and entered again behind the catch, which costs more than such a guess
+    /// does. Any other error ends the call.
+    #[inline(never)]
+    fn an_error_ended_it(&mut self, pc: u32, inside: bool) {
+        // `again` has counted what it ran.
+        if std::mem::take(&mut self.again_raised) || self.patient {
+            return;
+        }
+        let calls = |d: &DecodedInstr| {
+            matches!(d.op, Op::CALL | Op::CALLF | Op::CALLM | Op::CALLM_L)
+        };
+        let at = self.proto.code.get(pc as usize);
+        let is_a_call = inside || at.is_some_and(|d| d.as_ref().is_some_and(calls));
+        if is_a_call || self.m.catches(self.proto, pc as usize) {
+            let func = self.function();
+            self.native.missed(&self.program.functions, func, self.body, self.at);
         }
     }
 
@@ -2610,6 +2667,12 @@ impl Host for $Host<'_, '_, '_> {
         let Some(number) = self.m.frames.number_of(ctx.top) else {
             return;
         };
+        if self.made.is_some() {
+            self.has_its_record();
+            if number == self.number {
+                return;
+            }
+        }
         let known = self.m.frames.len();
         if !self.m.frames.set_innermost(number) {
             return;
@@ -2725,7 +2788,9 @@ impl Host for $Host<'_, '_, '_> {
                 return NativeStop::At(pc);
             }
         }
-        self.run(ctx, pc, pc.saturating_add(d.width))
+        let stop = self.run(ctx, pc, pc.saturating_add(d.width));
+        self.again_raised = matches!(stop, NativeStop::Raised(_));
+        stop
     }
 
     fn list(&mut self, ctx: &mut NativeCtx, reg: u32) -> bool {
@@ -3195,7 +3260,7 @@ fn build(
             label,
         });
     }
-    let (mut celled, mut loops) = (Vec::new(), false);
+    let (mut celled, mut loops, mut ret) = (Vec::new(), false, None);
     for d in code.iter().flatten() {
         match d.op {
             Op::CALLB | Op::CALLB_L if d.b_u as usize >= known.builtins => {
@@ -3227,6 +3292,7 @@ fn build(
             }
             Op::CELLNEW => celled.push(d.a),
             Op::STEPS => loops |= d.a != 0,
+            Op::RET if ret.is_none() => ret = Some((d.pc, d.a)),
             _ => {}
         }
     }
@@ -3261,6 +3327,7 @@ fn build(
         record: OnceCell::new(),
         reg_count: f.reg_count as usize,
         arity: f.arity as usize,
+        ret,
         spans: Spans::new(&f.span_base, &f.lines, f.instrs.len()),
         words,
         paired,
@@ -3281,7 +3348,12 @@ fn constant(c: &Constant) -> Value {
         Constant::Bool(b) => Value::bool(*b),
         Constant::Int(i) => Value::Int(*i),
         Constant::Float(f) => Value::float(*f),
-        Constant::Str(s) => Value::str(s),
+        Constant::Str(s) => {
+            let text = Text::new(s);
+            // Asked here, once: a text that's put together from it knows it then, too.
+            Text::is_one_byte(&text);
+            Value::Str(text)
+        }
     }
 }
 
@@ -4116,6 +4188,30 @@ fn frame_r0(stack: &mut [Value], base: usize) -> Option<*mut u8> {
     stack.get_mut(base).map(|v| (v as *mut Value).cast::<u8>())
 }
 
+/// So many registers from `first` on change places with the first of `others`.
+#[inline(always)]
+fn swap_registers(stack: &mut [Value], (first, takes): (usize, usize), others: &mut Lent) {
+    let registers = stack.get_mut(first..).unwrap_or_default();
+    for (reg, other) in registers.iter_mut().zip(others).take(takes) {
+        std::mem::swap(reg, other);
+    }
+}
+
+/// The first arguments of a function whose body is called: they are lent it, and lie in
+/// none of its registers. Null where it takes fewer.
+type Lent = [Value; layout::ARGUMENTS];
+const NOTHING_LENT: Lent = [const { Value::Null }; layout::ARGUMENTS];
+
+/// The call is over, and so is the loan, which was of so many values. Most own nothing: it
+/// takes one look at each, where the array's own drop would call a function for all four.
+#[inline(always)]
+fn is_over(lent: Lent, takes: usize) {
+    let mut lent = std::mem::ManuallyDrop::new(lent);
+    for v in lent.iter_mut().take(takes) {
+        release(std::mem::replace(v, Value::Null));
+    }
+}
+
 impl Machine<'_, Bodied> {
     /// A recording, carried (decision 0003, section 2): this machine's frames
     /// run on the general path, with the observer in front of every
@@ -4453,9 +4549,9 @@ impl Machine<'_, $Tier> {
     }
 
     /// The frames of a body's calls in place can be made whenever somebody has
-    /// to see one: so many calls may still nest, and the register stack
-    /// reaches as far as the functions' registers do; with a window for each,
-    /// as a frame of it would have on this machine.
+    /// to see one: so many calls may still nest, there is room for their records,
+    /// and the register stack reaches as far as the functions' registers do; with a
+    /// window for each, as a frame of it would have on this machine.
     #[inline(never)]
     fn has_room_in_place(&mut self, calls: &native::Calls, base: usize) -> bool {
         let end = base.saturating_add(calls.regs);
@@ -4463,6 +4559,7 @@ impl Machine<'_, $Tier> {
             return false;
         }
         self.make_window(base.saturating_add(calls.last));
+        self.frames.has_room_for(calls.deep);
         true
     }
 
@@ -4528,6 +4625,7 @@ impl Machine<'_, $Tier> {
         frame.marks = HERE;
         frame.set_depth(calls_now, loops.saturating_sub(frame.loops()));
         let (func, nest) = (frame.func as usize, frame.nest);
+        let made = *frame;
         let number = self.frames.len() - 1;
         let Some(frame_ptr) = frame_r0(&mut self.stack, base) else {
             return Err(Box::new(broken(
@@ -4581,17 +4679,47 @@ impl Machine<'_, $Tier> {
             last_given: budget,
             raised: None,
             quick_raised: false,
+            again_raised: false,
             own: None,
+            made: None,
         };
         host.show_room(&mut ctx);
+        // The body of a function that machine code can call begins as one that is
+        // called: it is lent the arguments, and comes back with the result.
+        if pc == 0 && func != 0 && proto.can_be_called() {
+            host.made = Some(made);
+            let (mut args, mut gives) = (NOTHING_LENT, Value::Null);
+            let own = (base, proto.arity);
+            swap_registers(&mut host.m.stack, own, &mut args);
+            let closure = host.m.closures.get(made.up as usize);
+            let on = Record::Ours(closure.map(cig_native::block::address_of));
+            let lends = (&args, &mut gives);
+            let called = native.call_body(body, on, lends, &mut ctx, &mut host);
+            host.has_its_record();
+            let stop = if layout::returned(called).is_some() {
+                // The VM returns from the frame, with that.
+                let (pc, r) = proto.ret.unwrap_or_default();
+                if let Some(to) = host.m.stack.get_mut(base.saturating_add(r as usize)) {
+                    overwrite(to, gives);
+                }
+                NativeStop::At(pc)
+            } else if called == layout::REFUSED {
+                swap_registers(&mut host.m.stack, own, &mut args);
+                native.$enter(body, at, &mut ctx, &mut host)
+            } else {
+                NativeStop::from_bits(called).unwrap_or(NativeStop::Defect(0))
+            };
+            is_over(args, proto.arity);
+            return host.stopped(&mut ctx, stop);
+        }
         let stop = native.$enter(body, at, &mut ctx, &mut host);
         host.stopped(&mut ctx, stop)
     }
 
     /// The call `d` of the frame on top, made as machine code makes one
     /// ([`cig_native::frames`]): where the function's row is open its body is
-    /// entered with the arguments where they lie, and there is no frame for it
-    /// until the runtime has to look, which is seldom.
+    /// entered and lent the arguments, and there is no frame for it until the
+    /// runtime has to look, which is seldom.
     ///
     /// The host stands at the caller's frame, which has no body, or is not in
     /// it: it runs the bytecode. So what is counted there is the called body's.
@@ -4625,14 +4753,15 @@ impl Machine<'_, $Tier> {
         }
         // The function's arguments are all it finds, whatever the caller had there.
         let takes = program.funcs.get(func).map_or(0, |f| f.arity);
+        let first = reg.saturating_add(1);
         self.reaches(base.saturating_add(proto.reg_count));
-        self.leave_nothing_from(reg.saturating_add(1).saturating_add(takes));
+        self.leave_nothing_from(first.saturating_add(takes));
         let budget = body.given(native::budget_for(self.interp));
         let left = self.interp.calls_left();
         let depth = i64::try_from(left).unwrap_or(i64::MAX);
         let most = (self.frames.len()).saturating_add(left.min(native::bodies_that_fit()));
         let (calls_now, loops) = self.interp.depth();
-        let Some(r0) = frame_r0(&mut self.stack, reg.saturating_add(1)) else {
+        let Some(r0) = frame_r0(&mut self.stack, first) else {
             return Ok(Called::Not);
         };
         let Some(frame) = self.frames.last_mut() else {
@@ -4646,6 +4775,8 @@ impl Machine<'_, $Tier> {
         ctx.functions = program.functions.first();
         ctx.ways = program.ways.start();
         ctx.letters = program.letters.get();
+        let (mut args, mut gives) = (NOTHING_LENT, Value::Null);
+        swap_registers(&mut self.stack, (first, takes), &mut args);
         let mut host = $Host {
             m: self,
             program,
@@ -4665,28 +4796,37 @@ impl Machine<'_, $Tier> {
             last_given: budget,
             raised: None,
             quick_raised: false,
+            again_raised: false,
             own: None,
+            made: None,
         };
         host.show_room(&mut ctx);
-        let called = native.call_body(body, NEW | d.pc, &mut ctx, &mut host);
+        let lends = (&args, &mut gives);
+        let on = Record::Its(NEW | d.pc);
+        let called = native.call_body(body, on, lends, &mut ctx, &mut host);
         // The VM goes on with the frame that made the call.
         host.m.reaches(base.saturating_add(proto.reg_count));
         match called {
-            layout::RETURNED => {
+            _ if layout::returned(called).is_some() => {
                 host.count_down_to(ctx.steps_left);
                 if matches!(d.op, Op::CALLM | Op::CALLM_L) {
-                    // The result lies above the caller's registers.
-                    let v = self.stack.get_mut(reg);
-                    let v = v.map(|slot| std::mem::replace(slot, Value::Null));
-                    let to = self.stack.get_mut(base.saturating_add(d.a as usize));
-                    if let (Some(v), Some(to)) = (v, to) {
-                        overwrite(to, v);
+                    // The function's value lies above the caller's registers.
+                    if let Some(its) = self.stack.get_mut(reg) {
+                        overwrite(its, Value::Null);
                     }
                 }
+                if let Some(to) = self.stack.get_mut(base.saturating_add(d.a as usize)) {
+                    overwrite(to, gives);
+                }
+                is_over(args, takes);
                 Ok(Called::Returned)
             }
-            layout::REFUSED => Ok(Called::Not),
+            layout::REFUSED => {
+                swap_registers(&mut self.stack, (first, takes), &mut args);
+                Ok(Called::Not)
+            }
             bits => {
+                is_over(args, takes);
                 let stop = NativeStop::from_bits(bits).unwrap_or(NativeStop::Defect(0));
                 host.stopped(&mut ctx, stop)?;
                 Ok(Called::Stopped)
@@ -4955,6 +5095,15 @@ impl<T: Tier> Machine<'_, T> {
         self.tries.len().saturating_sub(from)
     }
 
+    /// Whether a `try` of the current frame's function, which is `proto`, takes what is
+    /// raised at `pc`.
+    fn catches(&self, proto: &Proto, pc: usize) -> bool {
+        match &proto.quiet {
+            Some(quiet) => quiet.at(pc).is_some(),
+            None => self.frame_tries() != 0,
+        }
+    }
+
     /// The burns open in the current frame.
     fn frame_burns(&self) -> usize {
         let from = self.frames.last().map_or(0, |f| f.burns as usize);
@@ -5002,6 +5151,24 @@ impl<T: Tier> Machine<'_, T> {
             .ok_or_else(|| broken("a register past its frame", span))?;
         *slot = v;
         Ok(())
+    }
+
+    /// Whether `R(r)`, or the cell it carries, was a string or a list that nobody else
+    /// holds and is longer by `more` now ([`Text::push`], [`takes_items`]). Nothing is
+    /// changed where it wasn't.
+    #[inline(never)]
+    fn grows_by(&mut self, base: usize, r: u32, more: &Value) -> bool {
+        let push = |place: &mut Value| match (place, more) {
+            (Value::Str(text), Value::Str(more)) => Text::push_text(text, more),
+            (Value::List(list), Value::List(more)) => takes_items(list, more),
+            _ => false,
+        };
+        let i = base.saturating_add(r as usize);
+        match (self.cells.get(i), self.stack.get_mut(i)) {
+            (Some(Some(cell)), _) => push(&mut cell.borrow_mut()),
+            (_, Some(place)) => push(place),
+            _ => false,
+        }
     }
 
     /// `R(r) = v` as a plain register: a cell it carried stays with the
@@ -5831,7 +5998,8 @@ impl<T: Tier> Machine<'_, T> {
                 self.cell_op(d, base, span)
             }
             Op::EXHALE | Op::INTERP => self.text_op(d, base, span),
-            Op::FORPREP | Op::FORLOOP | Op::ITERPREP | Op::ITERNEXT => self.loop_op(d, base, span),
+            Op::ITERPREP => self.iterprep(program, proto, d, base, span),
+            Op::FORPREP | Op::FORLOOP | Op::ITERNEXT => self.loop_op(d, base, span),
             Op::NEWLIST
             | Op::NEWMAP
             | Op::APPENDLIST
@@ -5900,14 +6068,20 @@ impl<T: Tier> Machine<'_, T> {
 
             // ----- arithmetic, comparison, logic ------------------------------
             Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD | Op::EQ | Op::LT | Op::LE => {
-                let l = self.get(base, d.b_u, span)?;
                 let r = self.get(base, d.c, span)?;
+                if d.op == Op::ADD && d.a == d.b_u && self.grows_by(base, d.a, &r) {
+                    return Ok(Flow::Next(d.pc as usize + d.width as usize));
+                }
+                let l = self.get(base, d.b_u, span)?;
                 let v = operate(op_of(d.op), l, r, span)?;
                 self.set(base, d.a, v, span)?;
             }
             Op::ADDK | Op::SUBK | Op::MULK | Op::DIVK | Op::MODK | Op::EQK | Op::LTK | Op::LEK => {
-                let l = self.get(base, d.b_u, span)?;
                 let r = konst(proto, d.c, span)?;
+                if d.op == Op::ADDK && d.a == d.b_u && self.grows_by(base, d.a, &r) {
+                    return Ok(Flow::Next(d.pc as usize + d.width as usize));
+                }
+                let l = self.get(base, d.b_u, span)?;
                 let v = operate(op_of(d.op), l, r, span)?;
                 self.set(base, d.a, v, span)?;
             }
@@ -6155,11 +6329,15 @@ impl<T: Tier> Machine<'_, T> {
             Op::INTERP => {
                 let first = base.saturating_add(d.b_u as usize);
                 let n = (d.c as usize).saturating_add(1);
-                let s = match in_place(&self.stack, &self.cells, first, n) {
-                    Some(parts) => interpolate(parts),
-                    None => interpolate(&self.window(base, d.b_u, d.c.saturating_add(1), span)?),
+                let made = match in_place(&self.stack, &self.cells, first, n) {
+                    Some(parts) => text_of(parts.iter().map(Some)),
+                    None => {
+                        let parts = self.window(base, d.b_u, d.c.saturating_add(1), span)?;
+                        text_of(parts.iter().map(Some))
+                    }
                 };
-                self.set(base, d.a, s, span)?;
+                let made = made.ok_or_else(|| broken("a part that is not there", span))?;
+                self.set(base, d.a, made, span)?;
             }
 
             _ => return Err(broken("an instruction sent to the wrong group", span).into()),
@@ -6249,12 +6427,6 @@ impl<T: Tier> Machine<'_, T> {
                     return Ok(Flow::Next(jump(pc, d.b_s, span)?));
                 }
             }
-            Op::ITERPREP => {
-                let source = self.get(base, d.a, span)?;
-                let items = self.interp.iterate(source, span)?;
-                self.put(base, d.a + 1, Value::list(items), span)?;
-                self.put(base, d.a + 2, Value::Int(0), span)?;
-            }
             Op::ITERNEXT => {
                 let Value::List(items) = self.get(base, d.a + 1, span)? else {
                     return Err(
@@ -6281,6 +6453,37 @@ impl<T: Tier> Machine<'_, T> {
             _ => return Err(broken("an instruction sent to the wrong group", span).into()),
         }
         Ok(Flow::Next(next))
+    }
+
+    /// `iterprep`. The first time its loop begins over a list, whether it may walk that
+    /// list itself is asked here ([`walks`]).
+    #[inline(never)]
+    fn iterprep(
+        &mut self,
+        program: &Program,
+        proto: &Proto,
+        d: &DecodedInstr,
+        base: usize,
+        span: Span,
+    ) -> Result<Flow, Fault> {
+        let source = self.get(base, d.a, span)?;
+        let known = proto.hints.get(d.pc as usize);
+        let unasked = known.filter(|known| known.get() == walks::UNASKED);
+        if let (Value::List(_), Some(unasked)) = (&source, unasked) {
+            unasked.set(walks::asks(program, proto, d));
+        }
+        let holds = known.is_some_and(|known| known.get() == walks::HOLDS);
+        let state = match source {
+            Value::List(_) if holds => {
+                #[cfg(test)]
+                WALKED_ITSELF.with(|n| n.set(n.get() + 1));
+                source
+            }
+            _ => Value::list(self.interp.iterate(source, span)?),
+        };
+        self.put(base, d.a + 1, state, span)?;
+        self.put(base, d.a + 2, Value::Int(0), span)?;
+        Ok(Flow::Next(d.pc as usize + d.width as usize))
     }
 
     /// Lists and maps.
@@ -7693,19 +7896,6 @@ fn in_place<'s>(
     stack.get(start..end)
 }
 
-/// `interp`'s string: every part written into one buffer in place, a
-/// literal piece and a string's text copied once, an int without
-/// `core::fmt`, and the value made from the buffer with one copy.
-#[inline]
-fn interpolate(parts: &[Value]) -> Value {
-    crate::value::build_str(|out| {
-        out.reserve(parts.iter().map(Value::display_len_hint).sum());
-        for v in parts {
-            v.write_display(out);
-        }
-    })
-}
-
 /// The positions of the `n` parts of the instruction ending at `next`
 /// (`pack`'s roots, `chain.make`'s steps): part `i` takes the line row of
 /// the `i`-th `nop` right after the instruction, when the run of `nop`s
@@ -8211,6 +8401,8 @@ thread_local! {
     /// `for` ([`fast`]'s `iternext`): a test that compares such a loop
     /// with the general path's reads it to know which of the two ran.
     pub(crate) static LIST_ITEMS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The loops that walked a list itself, and no copy of it ([`walks`]).
+    pub(crate) static WALKED_ITSELF: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Writes of a captured variable this thread's fast loops made
     /// ([`fast_setup`]): the general path makes them as well, and leaves
     /// the same.
@@ -9443,7 +9635,7 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
         // instructions. Their work is out of line so this function's own
         // frame stays what it was. A loop's next item is the first
         // tier's, and nothing here for what it leaves.
-        Op::ITERPREP => fast_iterprep(regs, d.a, next).map(Ok),
+        Op::ITERPREP => fast_iterprep(regs, d.a, proto.hints.get(pc)?.get(), next).map(Ok),
         Op::FORPREP => fast_forprep(regs, d.a, fast_jump(pc, d.b_s)?, next).map(Ok),
         Op::CALLB => {
             let b = *crate::stdlib::builtin_catalogue().get(d.b_u as usize)?;
@@ -9500,27 +9692,12 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
             }
         }
         Op::INTERP => {
-            let made = interpolate(regs.regs(d.b_u, (d.c as usize).saturating_add(1))?);
+            let made = interpolate(regs, d)?;
             put_result(regs, d.a, made);
             Some(Ok(next))
         }
-        // String `+`, of two registers or of one and a constant: the
-        // operator's own result, made in one block.
-        Op::ADD | Op::ADDK => {
-            let right = match d.op {
-                Op::ADD => regs.reg(d.c)?,
-                _ => proto.consts.get(d.c as usize)?,
-            };
-            let (Value::Str(l), Value::Str(rv)) = (regs.reg(d.b_u)?, right) else {
-                // Two lists, behind a call that is marked cold
-                // ([`far_tier`]'s reason): the string arm is weighed as
-                // it was.
-                return fast_join(regs, proto, d);
-            };
-            let made = Value::Str(Text::joined(l, rv));
-            put_result(regs, d.a, made);
-            Some(Ok(next))
-        }
+        // String `+`, and two lists.
+        Op::ADD | Op::ADDK => fast_add(regs, proto, d),
         // `-x`; the least integer is the general path's, which raises.
         Op::NEG => {
             let made = match regs.reg(d.b_u)? {
@@ -9770,15 +9947,60 @@ fn far_tier<R: FrameRegs + ?Sized>(
     }
 }
 
+/// `interp A, B, C`'s string, of the parts side by side in a window. A function
+/// of its own, as [`fast_add`] is.
+#[inline(never)]
+fn interpolate<R: FrameRegs + ?Sized>(regs: &R, d: &DecodedInstr) -> Option<Value> {
+    let parts = regs.regs(d.b_u, (d.c as usize).saturating_add(1))?;
+    text_of(parts.iter().map(Some))
+}
+
+/// `R(A) = R(B) + R(C)` for two strings in the fast loop's second tier, or for one
+/// and a constant: the operator's own result, made in one block. `t = t + x` makes
+/// `t`'s text longer where it lies, if nobody else holds that ([`Text::push`]). Two
+/// lists are [`fast_join`]'s.
+///
+/// A function of its own, so that the instructions beside it don't save the
+/// registers it needs.
+#[inline(never)]
+fn fast_add<R: FrameRegs + ?Sized>(
+    regs: &mut R,
+    proto: &Proto,
+    d: &DecodedInstr,
+) -> Option<Result<usize, Fault>> {
+    let next = d.pc as usize + d.width as usize;
+    if d.a == d.b_u {
+        let both = match d.op {
+            Op::ADD => regs.pair(d.a, d.c),
+            _ => regs.reg_mut(d.a).zip(proto.consts.get(d.c as usize)),
+        };
+        if let Some((Value::Str(text), Value::Str(more))) = both {
+            if Text::push_text(text, more) {
+                return Some(Ok(next));
+            }
+        }
+    }
+    let right = match d.op {
+        Op::ADD => regs.reg(d.c)?,
+        _ => proto.consts.get(d.c as usize)?,
+    };
+    let (Value::Str(l), Value::Str(r)) = (regs.reg(d.b_u)?, right) else {
+        return fast_join(regs, proto, d);
+    };
+    let made = Value::Str(Text::joined(l, r));
+    put_result(regs, d.a, made);
+    Some(Ok(next))
+}
+
 /// `R(A) = R(B) + R(C)` for two lists in the fast loop's second tier:
 /// a new list of the left one's items and then the right one's, as
-/// `binary` makes it, in a buffer of exactly their number. `None`, with
-/// nothing written, for any other pair, and for a list that is being
-/// changed at this moment.
+/// `binary` makes it, in a buffer of exactly their number. Where the left
+/// one is A's own and nobody else holds it, it takes the others in
+/// ([`takes_items`]). `None`, with nothing written, for any other pair, and
+/// for a list that is being changed at this moment.
 ///
-/// Marked cold, which it is not, and never part of [`fast_call`]: that
-/// function's `add` arm is the string arm it was, with this behind the
-/// way out of it that led nowhere.
+/// Marked cold, which it is not, so that the way to it is behind that of two
+/// strings ([`fast_add`]).
 #[cold]
 #[inline(never)]
 fn fast_join<R: FrameRegs + ?Sized>(
@@ -9786,6 +10008,14 @@ fn fast_join<R: FrameRegs + ?Sized>(
     proto: &Proto,
     d: &DecodedInstr,
 ) -> Option<Result<usize, Fault>> {
+    let next = d.pc as usize + d.width as usize;
+    if d.a == d.b_u && d.op == Op::ADD {
+        if let Some((Value::List(list), Value::List(more))) = regs.pair(d.a, d.c) {
+            if takes_items(list, more) {
+                return Some(Ok(next));
+            }
+        }
+    }
     let right = match d.op {
         Op::ADD => regs.reg(d.c)?,
         _ => proto.consts.get(d.c as usize)?,
@@ -9803,7 +10033,7 @@ fn fast_join<R: FrameRegs + ?Sized>(
         })
     };
     put_result(regs, d.a, made);
-    Some(Ok(d.pc as usize + d.width as usize))
+    Some(Ok(next))
 }
 
 /// `callb.l A, B, L` in the fast loop's second tier: a builtin that
@@ -9920,9 +10150,41 @@ fn fast_interp_l<R: FrameRegs + ?Sized>(
     d: &DecodedInstr,
 ) -> Option<Result<usize, Fault>> {
     let list = proto.lists.get(d.b_u as usize)?;
+    let next = d.pc as usize + d.width as usize;
+    // `t = "${t}..."` makes `t`'s text longer where it lies, if nobody else holds that.
+    if let Some((Operand::Reg(first), rest)) = list.split_first() {
+        let is_its_own = u32::from(*first) == d.a && !rest.contains(&Operand::Reg(*first));
+        if is_its_own && takes_in(regs, &proto.consts, d.a, rest)? {
+            return Some(Ok(next));
+        }
+    }
     let made = interpolate_list(regs, &proto.consts, list)?;
     put_result(regs, d.a, made);
-    Some(Ok(d.pc as usize + d.width as usize))
+    Some(Ok(next))
+}
+
+/// Whether the text in `R(a)` was made longer by `rest`, none of which is that register
+/// ([`Text::push`]). Nothing is changed where it wasn't.
+#[inline]
+fn takes_in<R: FrameRegs + ?Sized>(
+    regs: &mut R,
+    consts: &[Value],
+    a: u32,
+    rest: &[Operand],
+) -> Option<bool> {
+    let place = regs.reg_mut(a)?;
+    if !matches!(place, Value::Str(text) if Text::is_alone(text)) {
+        return Some(false);
+    }
+    // Taken out, so that the others can be read meanwhile.
+    let mut taken = std::mem::replace(place, Value::Null);
+    let parts = rest.iter().map(|o| operand(regs, consts, *o));
+    let grown = match &mut taken {
+        Value::Str(text) => Text::push(text, parts.map(crate::value::part_of)),
+        _ => false,
+    };
+    *regs.reg_mut(a)? = taken;
+    Some(grown)
 }
 
 /// `listof A, L` in the fast loop's second tier.
@@ -9954,27 +10216,15 @@ fn fast_mapof<R: FrameRegs + ?Sized>(
     Some(Ok(pc + d.width as usize))
 }
 
-/// `interp.l`'s string: every part read in place and written into one
-/// buffer, as [`interpolate`] writes a window's.
+/// `interp.l`'s string: every part read in place, and none written before
+/// all are there.
 #[inline(always)]
 fn interpolate_list<R: FrameRegs + ?Sized>(
     regs: &R,
     consts: &[Value],
     list: &[Operand],
 ) -> Option<Value> {
-    // Every part is there before anything is written.
-    let mut room = 0usize;
-    for o in list {
-        room += operand(regs, consts, *o)?.display_len_hint();
-    }
-    Some(crate::value::build_str(|out| {
-        out.reserve(room);
-        for o in list {
-            if let Some(v) = operand(regs, consts, *o) {
-                v.write_display(out);
-            }
-        }
-    }))
+    text_of(list.iter().map(|o| operand(regs, consts, *o)))
 }
 
 /// `listof`'s list: each operand copied into the list it makes.
@@ -10131,7 +10381,11 @@ fn put_result<R: FrameRegs + ?Sized>(regs: &mut R, a: u32, v: Value) {
 /// this moment, returns `None` before anything is written, and the
 /// general path runs the instruction.
 ///
-/// The snapshot is a list of the loop's own in `R(A+1)`. A loop that
+/// `known` is what is known of the loop. Where nothing in it writes to a list
+/// ([`walks::HOLDS`]), the list is its own snapshot, and `R(A+1)` holds the list
+/// itself. Before anybody asked, a list is the general path's too, which asks.
+///
+/// Any other snapshot is a list of the loop's own in `R(A+1)`. A loop that
 /// runs again finds the list of its last run there, and where nothing
 /// else holds that list (nothing a script writes can), its two blocks
 /// serve again: the items are written over the old ones in place, and
@@ -10139,15 +10393,28 @@ fn put_result<R: FrameRegs + ?Sized>(regs: &mut R, a: u32, v: Value) {
 /// longer than this one ([`ROOM_KEPT`]). The list is as long as the
 /// source when it has been filled, whatever it held.
 #[inline(never)]
-fn fast_iterprep<R: FrameRegs + ?Sized>(regs: &mut R, a: u32, next: usize) -> Option<usize> {
+fn fast_iterprep<R: FrameRegs + ?Sized>(
+    regs: &mut R,
+    a: u32,
+    known: u32,
+    next: usize,
+) -> Option<usize> {
     let [source, state, at, _] = regs.loop_window(a)?;
     let source = &*source;
     // Whether the source can be read now, before anything is written.
     match source {
+        Value::List(_) if known == walks::UNASKED => return None,
         Value::List(list) => drop(list.try_borrow().ok()?),
         Value::Map(map) => drop(map.try_borrow().ok()?),
         Value::Str(_) => {}
         _ => return None,
+    }
+    if let (Value::List(list), walks::HOLDS) = (source, known) {
+        #[cfg(test)]
+        WALKED_ITSELF.with(|n| n.set(n.get() + 1));
+        overwrite(state, Value::List(Rc::clone(list)));
+        overwrite(at, Value::Int(0));
+        return Some(next);
     }
     let kept = match state {
         Value::List(list) => Rc::get_mut(list).map(RefCell::get_mut),

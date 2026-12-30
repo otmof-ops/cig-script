@@ -40,8 +40,8 @@ use cig_native::frames::NEW;
 use cig_native::frames::{signature, Functions};
 use cig_native::layout;
 use cig_native::{
-    op, Code, Context, Exit, Host, Placed, Rule, Site, Stop, Tables, Ty, MAX_ARGS, MAX_BODY_FRAME,
-    MAX_FRAME,
+    op, Code, Context, Exit, Host, Placed, Record, Rule, Site, Stop, Tables, Ty, MAX_ARGS,
+    MAX_BODY_FRAME, MAX_FRAME,
 };
 use std::cell::{Cell, OnceCell, Ref, RefCell};
 use std::rc::Rc;
@@ -1705,38 +1705,49 @@ impl Native {
     }
 
     /// [`Native::enter_body`] as machine code enters the body of a function it
-    /// calls ([`Code::enter_called`]): `body`'s own row is open.
+    /// calls ([`Code::enter_called`]): `body`'s own row is open. The `args` are lent
+    /// for as long as that takes, null where the function takes fewer, and `result`
+    /// gets what it gives.
     #[inline(always)]
     pub(super) fn call_body<H: Host<Value = Value>>(
         &self,
         body: &BodyEntry,
-        marks: u32,
+        on: Record,
+        (args, result): (&[Value; layout::ARGUMENTS], &mut Value),
         ctx: &mut Context,
         host: &mut H,
     ) -> u64 {
         #[cfg(test)]
         if let Some(calling) = CALLING.with(|c| c.borrow().clone()) {
             let r0 = ctx.frame;
-            let bits = calling.called(body.code_index, (r0, marks), ctx, host);
+            let lent = by_hand::lends(args);
+            let marks = on.begins(ctx);
+            let (bits, gives) = calling.called(body.code_index, (r0, marks), lent, ctx, host);
+            on.is_over(ctx, bits);
             by_hand::asks(ctx, host);
             let way = match bits {
-                layout::RETURNED => 0,
+                _ if layout::returned(bits).is_some() => {
+                    by_hand::becomes(result, gives);
+                    0
+                }
                 layout::REFUSED => 2,
                 _ => 1,
             };
-            BY_THE_LOOP.with(|c| {
-                let mut counts = c.get();
-                counts[way] += 1;
-                c.set(counts);
-            });
+            if let Record::Its(_) = on {
+                BY_THE_LOOP.with(|c| {
+                    let mut counts = c.get();
+                    counts[way] += 1;
+                    c.set(counts);
+                });
+            }
             return bits;
         }
         let bits = match &self.code {
-            Some(code) => code.enter_called(body.code_index, marks, ctx, host),
+            Some(code) => code.enter_called(body.code_index, on, (args, result), ctx, host),
             // A body of an entry of the native cache is alone in its code.
             None => {
                 let own = self.own.get(body.code_index).and_then(OnceCell::get);
-                own.and_then(|own| own.enter_called(0, marks, ctx, host))
+                own.and_then(|own| own.enter_called(0, on, (args, result), ctx, host))
             }
         };
         bits.unwrap_or(layout::REFUSED)
@@ -2225,16 +2236,17 @@ impl Calling {
         let own = ctx.frame;
         let its = own.wrapping_add(above * cig_native::value::SIZE);
         let callee = self.callee(d, its)?;
-        let first = above + d.a as usize + 1;
-        by_hand::lets_go(ctx, host, first + d.b_u as usize..regs);
-        let own = ctx.frame;
-        let first = first * cig_native::value::SIZE;
-        let r0 = own.wrapping_add(first);
+        let (below, takes) = (above + d.a as usize, d.b_u as usize);
+        let first = below + 1;
+        by_hand::lets_go(ctx, host, first + takes..regs);
+        let far = first * cig_native::value::SIZE;
+        let r0 = ctx.frame.wrapping_add(far);
         let nest = by_hand::calls(ctx, has_loops);
         if !by_hand::goes_inside(ctx, around) {
             ctx.nest = nest;
             return None;
         }
+        let args = by_hand::hands_over(ctx, first, takes);
         let count = |n: usize| {
             CALLED.with(|c| {
                 let mut counts = c.get();
@@ -2242,13 +2254,17 @@ impl Calling {
                 c.set(counts);
             });
         };
-        match self.called(callee, (r0, NEW | pc), ctx, host) {
-            layout::RETURNED => {
+        let (what, gives) = self.called(callee, (r0, NEW | pc), args, ctx, host);
+        match what {
+            _ if layout::returned(what).is_some() => {
                 count(0);
                 by_hand::comes_out(ctx, around.len());
                 // The registers may lie elsewhere than before the call.
-                ctx.frame = ctx.frame.wrapping_sub(first);
+                ctx.frame = ctx.frame.wrapping_sub(far);
                 ctx.nest = nest;
+                by_hand::holds_again(ctx, first, takes, &args);
+                by_hand::lets_go(ctx, host, first..first + takes);
+                by_hand::gets(ctx, host, below, gives);
                 if !around.is_empty() {
                     INSIDE.with(|n| n.set(n.get() + 1));
                     // The rest of that body asks its host with no look at who it
@@ -2261,58 +2277,67 @@ impl Calling {
                 count(2);
                 by_hand::comes_out(ctx, around.len());
                 ctx.nest = nest;
+                by_hand::holds_again(ctx, first, takes, &args);
                 None
             }
             bits => {
                 count(1);
                 let stop = Stop::from_bits(bits).expect("a stop");
                 by_hand::asks(ctx, host);
-                Some(host.carry(ctx, stop))
+                let on = host.carry(ctx, stop);
+                // The call is over, whatever became of it, and so is the loan.
+                by_hand::holds_again(ctx, first, takes, &args);
+                by_hand::lets_go(ctx, host, first..first + takes);
+                Some(on)
             }
         }
     }
 
-    /// The body of `func`, entered by another one's machine code with its
-    /// arguments from `r0` on.
+    /// The body of `func`, whose `R(0)` is at `r0`, entered by another one's machine
+    /// code. These are its first arguments.
     fn called<H: Host>(
         &self,
         func: usize,
         (r0, marks): (*mut u8, u32),
+        args: by_hand::Arguments,
         ctx: &mut Context,
         host: &mut H,
-    ) -> u64 {
+    ) -> (u64, by_hand::Handed) {
+        let none = (cig_native::value::NULL, 0);
         let of = self.program().funcs.get(func);
         let of = of.expect("a function that was entered");
         let functions = &self.program().functions;
         if !by_hand::enters(ctx, functions, func, (r0, of.reg_count), marks) {
-            return layout::REFUSED;
+            return (layout::REFUSED, none);
         }
-        for reg in of.arity..of.reg_count {
-            let is_empty = by_hand::is_null_now(r0, reg);
+        for reg in (0..args.len()).chain(of.arity..of.reg_count) {
+            let is_empty = reg >= of.reg_count || by_hand::is_null_now(r0, reg);
             assert!(is_empty, "something is left in R{reg} of fn {func}");
         }
+        by_hand::finds(ctx, &args, of.arity);
+        let ours = ctx.slots[0] as *const u8;
         let (mut pc, mut done) = (0, 0);
         loop {
             let Some(d) = self.instr(func, pc) else {
-                return Stop::At(pc).bits();
+                return (Stop::At(pc).bits(), none);
             };
             if self.stops_after == Some(done) {
                 if self.on_a_guess {
                     ctx.flags |= Context::LEFT_ON_A_GUESS;
                 }
-                return Stop::At(pc).bits();
+                return (Stop::At(pc).bits(), none);
             }
             done += 1;
             match d.op {
                 Op::RET => {
-                    by_hand::returns(ctx, host, d.a as usize, of.reg_count);
-                    return layout::RETURNED;
+                    let gives = by_hand::returns(ctx, host, d.a as usize, of.reg_count);
+                    return (layout::RETURNED + u64::from(gives.0), gives);
                 }
                 // Machine code counts its own.
                 Op::STEPS => {
                     let left = ctx.steps_left - i64::from(d.b_u);
                     if left < 0 {
-                        return Stop::At(pc).bits();
+                        return (Stop::At(pc).bits(), none);
                     }
                     (ctx.steps_left, ctx.nest) = (left, d.a);
                     pc += d.width;
@@ -2321,7 +2346,11 @@ impl Calling {
                 // And reads what its closure captured where that lies.
                 Op::GETUP => {
                     let ups = of.upvalues(self.program(), func);
-                    if by_hand::getup(ctx, d.a as usize, (d.b_u as usize, ups)) {
+                    let closure = match marks {
+                        0 => ours,
+                        _ => by_hand::closure_below(ctx),
+                    };
+                    if by_hand::getup(ctx, closure, d.a as usize, (d.b_u as usize, ups)) {
                         pc += d.width;
                         continue;
                     }
@@ -2338,7 +2367,7 @@ impl Calling {
             match stop {
                 Stop::At(next) if next != pc => pc = next,
                 // Nothing goes on here: the VM has the frame.
-                stop => return stop.bits(),
+                stop => return (stop.bits(), none),
             }
         }
     }

@@ -11,6 +11,7 @@ use crate::interp::env::Env;
 use crate::interp::Interp;
 use crate::syntax::ast::{Block, Expr};
 use crate::syntax::span::Span;
+use cig_native::text::Part;
 pub use cig_native::text::Text;
 use indexmap::IndexMap;
 use std::cell::RefCell;
@@ -19,6 +20,21 @@ use std::rc::Rc;
 
 pub type List = Rc<RefCell<Items>>;
 pub type Map = Rc<RefCell<crate::shape::Entries>>;
+
+/// Puts `more`'s items behind those of `list`, where it lies, for `list = list +
+/// more`. Only the one holder of a list can do that: nobody can tell then that it
+/// isn't a new one. So a list that grows by a little each time is copied a few times
+/// in all, and not each time.
+///
+/// `false`, and nothing is changed, where somebody else holds the list too. `more`
+/// is another list then: two registers would hold it if it were the same.
+pub(crate) fn takes_items(list: &mut List, more: &List) -> bool {
+    let (Some(list), Ok(more)) = (Rc::get_mut(list), more.try_borrow()) else {
+        return false;
+    };
+    list.get_mut().extend(more.iter().map(Value::copy));
+    true
+}
 
 /// A list's items. It reads and is changed as the `Vec` it holds (it
 /// derefs to it); what it adds is its drop, which is no deeper on the
@@ -840,18 +856,6 @@ impl Value {
         }
     }
 
-    /// About how many bytes [`Value::write_display`] writes: exact for a
-    /// string, the most an int can take, and a guess for the rest. A
-    /// buffer sized by it is grown at most once for a scalar.
-    #[inline]
-    pub fn display_len_hint(&self) -> usize {
-        match self {
-            Value::Str(s) => s.len(),
-            Value::Int(_) => 20,
-            _ => 8,
-        }
-    }
-
     /// The literal form of a value, round-trippable for data types.
     pub fn repr(&self) -> String {
         let mut out = String::new();
@@ -873,7 +877,7 @@ impl Value {
             Value::Null => out.push_str("null"),
             Value::Bool(b) => out.push_str(if b.get() { "true" } else { "false" }),
             Value::Int(i) => push_int(out, *i),
-            Value::Float(f) => out.push_str(&format_float(f.get())),
+            Value::Float(f) => push_float(out, f.get()),
             Value::Str(s) => write_quoted(out, s),
             Value::List(l) => {
                 out.push('[');
@@ -925,24 +929,7 @@ impl Value {
 /// without going through `core::fmt`.
 #[inline]
 pub fn push_int(out: &mut String, i: i64) {
-    let mut digits = [0u8; 20];
-    let mut at = digits.len();
-    let mut n = i.unsigned_abs();
-    loop {
-        at -= 1;
-        // `n % 10` is below 10, so the digit is ASCII.
-        digits[at] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    if i < 0 {
-        out.push('-');
-    }
-    for &d in &digits[at..] {
-        out.push(char::from(d));
-    }
+    out.push_str(int_text(i, &mut [0u8; 20]));
 }
 
 /// `i` in decimal, written into `digits` from its end, sign first where
@@ -966,6 +953,50 @@ pub fn int_text(i: i64, digits: &mut [u8; 20]) -> &str {
     }
     // Digits and a sign are ASCII.
     std::str::from_utf8(&digits[at..]).unwrap_or_default()
+}
+
+/// The text of these values one after another, each as [`Value::write_display`] writes it.
+/// `None` where one of them isn't there.
+///
+/// Texts and ints say how long they are, and are written once, into the block they stay in.
+#[inline(always)]
+pub fn text_of<'a>(parts: impl Iterator<Item = Option<&'a Value>> + Clone) -> Option<Value> {
+    match Text::of(parts.clone().map(part_of)) {
+        Some(text) => Some(Value::Str(text)),
+        None => buffered(parts),
+    }
+}
+
+/// This value as a part of a text, where it says how long it is. `None` for any other, and
+/// where there is none.
+#[inline]
+pub fn part_of(v: Option<&Value>) -> Option<Part<'_>> {
+    match v? {
+        Value::Str(text) => Some(Part::Text(text)),
+        Value::Int(i) => Some(Part::Int(*i)),
+        Value::Bool(b) => Some(Part::Word(if b.get() { "true" } else { "false" })),
+        Value::Null => Some(Part::Word("null")),
+        _ => None,
+    }
+}
+
+/// The text of this one value.
+#[inline]
+pub fn shown(v: &Value) -> Value {
+    text_of(std::iter::once(Some(v))).unwrap_or_else(|| Value::str(v.display()))
+}
+
+/// [`text_of`] what has another part: how long that is is known when it's written. So all
+/// are written into the buffer, and the value is made from that.
+#[inline(never)]
+fn buffered<'a>(parts: impl Iterator<Item = Option<&'a Value>>) -> Option<Value> {
+    let made = try_build_str(|out| {
+        for part in parts {
+            part.ok_or(())?.write_display(out);
+        }
+        Ok::<(), ()>(())
+    });
+    made.ok()
 }
 
 thread_local! {
@@ -1027,8 +1058,9 @@ thread_local! {
 #[cold]
 #[inline(never)]
 fn one_byte_strs() -> Box<[Text]> {
-    (0u8..128)
-        .map(|byte| Text::new(char::from(byte).encode_utf8(&mut [0; 4])))
+    let texts = (0u8..128).map(|byte| Text::new(char::from(byte).encode_utf8(&mut [0; 4])));
+    texts
+        .inspect(|text| assert!(Text::is_one_byte(text)))
         .collect()
 }
 
@@ -1115,19 +1147,28 @@ pub(crate) fn one_byte_strs_made() -> bool {
 }
 
 pub fn format_float(f: f64) -> String {
-    if f.is_nan() {
-        "nan".to_string()
+    let mut out = String::new();
+    push_float(&mut out, f);
+    out
+}
+
+/// `f` as a script sees it, appended to `out`.
+fn push_float(out: &mut String, f: f64) {
+    use std::fmt::Write;
+    // Writing to a `String` can't fail.
+    let _ = if f.is_nan() {
+        out.write_str("nan")
     } else if f.is_infinite() {
-        if f > 0.0 { "inf" } else { "-inf" }.to_string()
+        out.write_str(if f > 0.0 { "inf" } else { "-inf" })
     } else if f.abs() >= 1e16 {
         // Past sixteen digits Display prints a bare integer that reads as
         // an int; Debug keeps the exponent form, which is still a float.
-        format!("{f:?}")
+        write!(out, "{f:?}")
     } else if f.fract() == 0.0 {
-        format!("{f:.1}")
+        write!(out, "{f:.1}")
     } else {
-        format!("{f}")
-    }
+        write!(out, "{f}")
+    };
 }
 
 fn is_plain_ident(s: &str) -> bool {

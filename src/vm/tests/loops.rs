@@ -500,9 +500,10 @@ fn a_step_budget_ends_a_walk_at_the_step_the_tree_walker_ends_it() {
 // ----- what starts a loop: `iterprep` and `forprep` in the second tier ---------------
 
 /// `iterprep R0` with the loop it starts after it: the program and the
-/// instruction.
+/// instruction. The loop has a copy of its list, as one that may write to it
+/// has.
 fn start_walk() -> (Rc<Program>, DecodedInstr) {
-    fast_instr(
+    let (prog, d) = fast_instr(
         5,
         abc(Op::ITERPREP, 0, 0, 0),
         vec![
@@ -511,7 +512,10 @@ fn start_walk() -> (Rc<Program>, DecodedInstr) {
             Instr::asbx(Op::LOOP, 0, -3),
             ret(0),
         ],
-    )
+    );
+    let hints = &prog.funcs.get(0).expect("loaded").hints;
+    hints[0].set(super::super::walks::COPIES);
+    (prog, d)
 }
 
 /// The list `v` is, as the handle that holds it.
