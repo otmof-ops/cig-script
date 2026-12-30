@@ -78,6 +78,10 @@ This bound is needed as soon as a held guess exists. It is part of slice 3 of #2
 
 **What it does not do.** A guard that fails inside the loop that pays, no more than once in 16 of that loop's steps, is kept as before: the steps are that point's own. And a function keeps its body when its points close; whether a body should go with its last open point is counted again before it is decided ([exits-and-demotion.md](../research/exits-and-demotion.md)).
 
+**An error counts as well, where it can come again in each turn (amended 2026-12-30).** One that a `try` of the function takes ends the body, which is entered again at the catch. One that a called function lets out costs more: the frame that machine code had left out is made, and both bodies are left. Neither is a guess of the body's. For a while only what `again` raised was counted, and a loop whose every turn called a function that divides by zero took 1.65 of what its bytecode takes, for as long as it ran. Now there is one rule. Whoever raised it, the body, the runtime for it, or a function that it called, in place or not: an error that ended the body is one failure at the point the body was entered at. A loop that reads past a list's end in each turn is the bytecode's after some 130 turns, and one that counts 16 steps for each such error keeps its machine code. An error of the body's own that no `try` of the function takes ends the call, and isn't counted: nobody enters the body again for it.
+
+**With its last way in closed a function has no body any more (2026-12-30),** until another build comes. Before, the driver looked for the body each time it started again, and ran the loop that stops at ways in. That cost some 21 instructions for each step of such a function, and 55 for each error. A function that keeps one way open, for another loop, goes on in that loop.
+
 ### 5. The mark is a bit of the context's flags
 
 The runtime has to tell a guess's leave from a body that stopped at a call, at a return or at anything it has no code for. Only the first is a miss.

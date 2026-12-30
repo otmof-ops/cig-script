@@ -170,44 +170,15 @@ exhale h
     assert_eq!(run(src, false), want);
 }
 
-mod counting {
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::cell::Cell;
-
-    thread_local! {
-        pub static ALLOCS: Cell<u64> = const { Cell::new(0) };
-    }
-
-    pub struct Counting;
-
-    // SAFETY: every call is passed straight to the system allocator.
-    unsafe impl GlobalAlloc for Counting {
-        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-            let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-            System.alloc(l)
-        }
-        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-            System.dealloc(p, l)
-        }
-        unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-            let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-            System.realloc(p, l, n)
-        }
-    }
-}
-
-#[global_allocator]
-static COUNTING: counting::Counting = counting::Counting;
-
 fn allocs_for(src: &str) -> u64 {
     let program = crate::syntax::parse(src).expect("parses");
     assert!(crate::check::check(&program, &[]).ok());
     let mut interp = Interp::new(Kernel::ephemeral(Mode::Run));
     interp.out = Box::new(Sink::default());
     interp.set_max_steps(0);
-    let before = counting::ALLOCS.with(|c| c.get());
+    let before = crate::test_heap::ALLOCS.with(|c| c.get());
     interp.run_program(&program).expect("runs");
-    counting::ALLOCS.with(|c| c.get()) - before
+    crate::test_heap::ALLOCS.with(|c| c.get()) - before
 }
 
 /// A call and a loop turn take their scope from the free list and the
@@ -443,9 +414,9 @@ fn vm_allocs_for(src: &str) -> u64 {
     let mut interp = Interp::new(Kernel::ephemeral(Mode::Run));
     interp.out = Box::new(Sink::default());
     interp.set_max_steps(0);
-    let before = counting::ALLOCS.with(|c| c.get());
+    let before = crate::test_heap::ALLOCS.with(|c| c.get());
     crate::vm::run(&mut interp, &opened).expect("runs");
-    counting::ALLOCS.with(|c| c.get()) - before
+    crate::test_heap::ALLOCS.with(|c| c.get()) - before
 }
 
 /// How many blocks one turn of a loop with `body` takes, on the
@@ -460,12 +431,13 @@ fn blocks_a_turn(setup: &str, body: &str) -> [f64; 2] {
     [a_turn(allocs_for), a_turn(vm_allocs_for)]
 }
 
-/// cig-script#243: a record is two blocks, the map and its row of
-/// values, and a key is the string the script holds, never a copy. A map
-/// that has no shape takes two more, for the keys it has to keep itself.
-/// Held by counts of allocations, each the same on both engines.
+/// cig-script#243: a record is one block, the map with its row of values in
+/// it, and a key is the string the script holds, never a copy. A map that got
+/// its entries one after another has them in a block of their own, and one that
+/// has no shape takes two more, for the keys it has to keep itself. Held by
+/// counts of allocations, each the same on both engines.
 #[test]
-fn a_record_is_two_blocks_and_no_key_is_copied() {
+fn a_record_is_one_block_and_no_key_is_copied() {
     let setup = "roll a = \"ab\"\nroll b = \"cd\"\nroll c = \"ef\"\nroll d = \"gh\"\nroll kp = \"p\"\nroll kq = \"q\"\nroll kr = \"r\"\nroll k7 = \"k7\"\nroll m3 = {p: 1, q: 2, r: 3}\nroll m8 = {p: 1, q: 2, r: 3, s: 4, u: 5, v: 6, w: 7, x: 8}\nroll big = {}\nfor n in 0..40 {\n  big[\"k${n}\"] = n\n}";
     // To the nearest block: a run's own lists grow a few times in two
     // thousand turns, which is a hundredth of a block a turn.
@@ -474,47 +446,54 @@ fn a_record_is_two_blocks_and_no_key_is_copied() {
         let near = got.iter().all(|g| (want..want + 0.03).contains(g));
         assert!(near, "{body:?}: {got:?} blocks a turn, not {want}");
     };
-    // A literal: the map and a row of its size. It took six: the map,
+    // A literal: the map with a row of its size. It took six: the map,
     // its entries, its table, a regrown table, and a `String` a key.
-    both("  t = {k: i, w: 2}", 2.0);
-    both("  t = {k: i, w: 2, x: i, y: i, z: i}", 2.0);
-    // An empty map takes its row with its first key, and where no shape has
-    // that key a list of its keys and what holds it; three keys more, each a
-    // string the script holds, take nothing.
+    both("  t = {k: i, w: 2}", 1.0);
+    both("  t = {k: i, w: 2, x: i, y: i, z: i}", 1.0);
+    both("  t = [i, 2, i]", 1.0);
+    // An empty map has room for four, and where no shape has its first key it
+    // takes a list of its keys and what holds that; three keys more, each a
+    // string the script holds, take nothing. The fifth takes a block for the
+    // values, where they all are from then on.
     both("  t = {}", 1.0);
-    both("  t = {}\n  t[a] = i", 4.0);
+    both("  t = {}\n  t[a] = i", 3.0);
     both(
         "  t = {}\n  t[a] = i\n  t[b] = i\n  t[c] = i\n  t[d] = i",
-        4.0,
+        3.0,
+    );
+    both(
+        "  t = {}\n  t.p = i\n  t.q = i\n  t.r = i\n  t.s = i\n  t.u = i",
+        2.0,
     );
     // Where a literal went before, the shape has the keys a script computes.
-    both("  t = {}\n  t[kp] = i\n  t[kq] = i", 2.0);
-    // A key that is an int is made once, from no `String`: the map, its
+    both("  t = {}\n  t[kp] = i\n  t[kq] = i", 1.0);
+    // A key that is an int is made once, from no `String`: the map with its
     // row, its list and the key. On the tree-walker; the VM's general path,
     // which puts a computed key of a literal, takes blocks of its own.
     let [tree, _] = blocks_a_turn(setup, "  t = {[i]: 1}");
-    assert!((5.0..5.03).contains(&tree), "{tree} blocks for an int key");
+    assert!((4.0..4.03).contains(&tree), "{tree} blocks for an int key");
     // Fields by name: the keys are the shape's.
-    both("  t = {}\n  t.x = i\n  t.y = i\n  t.z = i", 2.0);
+    both("  t = {}\n  t.x = i\n  t.y = i\n  t.z = i", 1.0);
     // `set` keeps the string it is given.
-    both("  t = {}\n  t.set(a, i)\n  t.set(b, i)", 4.0);
+    both("  t = {}\n  t.set(a, i)\n  t.set(b, i)", 3.0);
     // A key put where it already is, by each way: nothing.
     both(
         "  m3[a] = i\n  m3.p = i\n  m3.set(kq, i)\n  m3[kr] = i",
         0.0,
     );
     both("  big[k7] = i\n  big.k9 = i", 0.0);
-    // A copy and a merge share the keys: the map and its row, whatever
+    // A copy and a merge share the keys: the map with its row, whatever
     // the keys are; a table past a row is the map, the table's box, its
     // entries and its slots.
-    both("  t = m3.copy()", 2.0);
-    both("  t = m8.copy()", 2.0);
-    both("  t = m3.merge(m3)", 2.0);
+    both("  t = m3.copy()", 1.0);
+    both("  t = m8.copy()", 1.0);
+    both("  t = m3.merge(m3)", 1.0);
     both("  t = big.copy()", 4.0);
     // Keys read out are the map's own strings: a list of three and a
-    // list of eight are each the list and its items.
-    both("  t = m3.keys()", 2.0);
-    both("  t = m8.keys()", 2.0);
+    // list of eight are each one block, and one of forty has its items in a
+    // second.
+    both("  t = m3.keys()", 1.0);
+    both("  t = m8.keys()", 1.0);
     both("  t = big.keys()", 2.0);
     // The builtin and a walk of the keys take the same for three keys
     // as for eight, whatever the call around them takes.
@@ -528,13 +507,13 @@ fn a_record_is_two_blocks_and_no_key_is_copied() {
 
 /// cig-script#243: `json.parse` and `csv.read` make a repeated key once.
 /// Every object of an array after the first, and every row after the
-/// header, is the map and its row, and the values that are strings.
+/// header, is the map with its row, and the values that are strings.
 #[test]
 fn rows_read_from_data_share_their_keys() {
     let blocks = |work: &dyn Fn()| {
-        let before = counting::ALLOCS.with(|c| c.get());
+        let before = crate::test_heap::ALLOCS.with(|c| c.get());
         work();
-        counting::ALLOCS.with(|c| c.get()) - before
+        crate::test_heap::ALLOCS.with(|c| c.get()) - before
     };
     let json = |n: usize| {
         let rows: Vec<String> = (0..n)
@@ -546,10 +525,10 @@ fn rows_read_from_data_share_their_keys() {
     let read = |text: &str| blocks(&|| drop(crate::stdlib::json::read(text).expect("json")));
     // The first text makes the shapes, and what this thread's reader keeps for the next.
     read(&small);
-    // An object and the object inside it: two maps, two rows.
+    // An object and the object inside it: two maps, each with its row.
     let an_object = (read(&large) as f64 - read(&small) as f64) / 2000.0;
     assert!(
-        (4.0..4.005).contains(&an_object),
+        (2.0..2.005).contains(&an_object),
         "{an_object} blocks an object of an array"
     );
     // The keys are the first object's own strings.
@@ -574,7 +553,7 @@ fn rows_read_from_data_share_their_keys() {
             );
         }
     }
-    // Rows of a table: the map, its row and one string a field.
+    // Rows of a table: the map with its row, and one string a field.
     let csv = |n: usize| -> Vec<Vec<String>> {
         let mut rows = vec![vec!["series".to_string(), "value".to_string()]];
         rows.extend((0..n).map(|i| vec![format!("s{i}"), format!("{i}.5")]));
@@ -592,5 +571,5 @@ fn rows_read_from_data_share_their_keys() {
     let a_row = (rows_read(2100) as f64 - rows_read(100) as f64) / 2000.0;
     // Giving back each row's two `String`s and its `Vec` allocates
     // nothing; the list of rows is sized once.
-    assert_eq!(a_row, 4.0, "blocks a row of a table");
+    assert_eq!(a_row, 3.0, "blocks a row of a table");
 }

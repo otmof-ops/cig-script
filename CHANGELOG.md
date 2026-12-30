@@ -33,13 +33,50 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Machine code begins a loop over a map or a text without a frame** (#388). For each
+  loop that it begins over anything but a list which nobody writes to in it, a call's
+  frame was stood up and taken down again. The runtime does it where the body stands now,
+  as it does a builtin's call.
+- **Six more things that took time by the square of their length don't any more** (#388).
+  They were found by asking of each thing that a script does all day how long it takes for
+  four times as much.
+  - `a = a + [x]` and `a += [x]` copied the whole list each time. If nobody else holds the
+    list, it's made longer where it lies (decision 0033): 80,000 times took 3.5 seconds and
+    takes 0.004.
+  - `m.out = m.out + x`, `xs[i] = xs[i] + x`, and `out = out + x` in a function that shares
+    `out` copied the text or the list each time as well. It's made longer in its place now
+    (decision 0033): two characters 80,000 times took 124 ms and take 6, and an
+    item put behind a list 32,000 times 530 and 3.
+  - `t = "${t}${x}"` with a float, a list or a map as `x` wrote all of the text anew, since
+    such a part says only when it's written how long it is. Now that part alone is written
+    first (decision 0033): a float behind a text 80,000 times took 7.1 seconds and takes
+    0.02.
+  - `xs.unique()` compared each item with all that it had kept. It asks by a hash from the
+    seventeenth kept item on, and says the same: 16,000 records took 1.7 seconds and take
+    0.002. A long list that's in there a thousand times is read once.
+  - `t[i]`, `t.len()` and `t.slice(i, j)` walked a text that isn't one byte a character from
+    an end, each time, and one `é` is enough for that. A long text that's asked again
+    remembers where its characters lie (decision 0040): reading 40,000 of them one after
+    another took 46 ms and takes 1.3, and 40,000 slices of five took a second and take
+    0.002.
+  - `xs.remove(0)` still moves the other items down by one place, and does it twenty times
+    faster in the releases for Linux on x86-64. They have a `memmove` of their own, which
+    used the processor's string instruction for it. That one goes byte by byte where a block
+    moves by less than 64 bytes. To empty a list of 20,000 items from the front took a
+    second and takes 0.055.
+- **A `for` copies its list only where somebody may write to one** (#388, decision 0039).
+  A loop sees each item as it was when the loop began, so it walked a copy: a block, and a
+  holder more for every item. Where nothing in the loop writes to a list, nor any function
+  that it calls by name, it walks the list itself now. None of the 124 programs that cig is
+  measured with ever needed the copy. Compiled, Bounce of Are We Fast Yet takes 0.65 of the
+  cycles it took, `nbody` 0.86, and walks of a few items 0.76 to 0.95. Interpreted, programs
+  that walk lists take 0.96 in the mean.
 - **A text that grows in a loop is no longer copied each time** (#388, decision 0033).
   `t = t + x`, `t += x` and `t = "${t}..."` made a new text with the old one in it, so
   building one took time by the square of its length. If nobody else holds the text, it's
   made longer where it lies now. A script that appends two characters 200,000 times took
   855 ms and takes 9, and one that puts a number and a comma behind the rest as often took
-  11.6 seconds and takes 0.01. A field (`m.out = m.out + x`) and a variable that a function
-  shares are copied as before.
+  11.6 seconds and takes 0.01.
 - **A text that's put together from parts is written once** (#388, decision 0033).
   `"item-${i}"` went into a buffer and was copied from there into its own memory. Texts,
   whole numbers, `true`, `false` and `null` say how long they are, so the text is made
@@ -49,6 +86,29 @@ the release does not publish without one (`tests/release_corpus.rs`,
   part whose kind isn't known is no text of its own first, unless what stands behind it
   could change it. Sixteen programs that do little else take 0.87 of the cycles in the
   mean: `"${a} ${b} ${c}"` in a function 0.70, a float in a text 0.88, `"item-${i}"` 0.98.
+- **A loop that raises in each turn goes on as bytecode** (#388, decision 0008, amended).
+  An error that ends machine code and is caught beside it costs the way out and a way in
+  again. After 64 of them in a loop that does little else, the loop is the bytecode's.
+  Only an error that machine code raised by one of its ways counted for that. Now each
+  does: whoever raised it, and out of a function that machine code called too. And a
+  function whose machine code was given up altogether runs as one that never had any. It
+  went on in the loop that stops where machine code can be entered, which took 7 to 11%
+  more instructions in such a loop.
+- **Machine code opens and closes no `try`** (#388, decision 0038). It asked the VM for
+  both ends of each one. An error that leaves machine code says where it was raised, and
+  by that the VM finds the `try` that takes it. `cig-native`'s interface is 16, so machine
+  code that was made for an older one is made again.
+- **A body is called with values, not with registers** (#388, decision 0041). Machine
+  code hands a function its first four arguments in registers of the machine's and
+  lends them, and gets the result in one. The VM calls bodies in the same way.
+  `cig-native`'s interface is 16, so machine code that was made for an older one is made
+  again.
+- **What programs run lies together in cig's file, too** (#388, decision 0014). What a
+  start runs was put side by side before. What a script comes to that runs on, the second
+  tier and what it counts, lay in 30 more places, and a system maps 64 KB around each. A
+  release runs the programs of `bench/compute` while it's linked now, and puts what they
+  come to behind that. At their peak everyday scripts of the repository hold 4.6 MB where
+  they held 5.7, and programs that make things 3.8 for 4.7. They take the cycles they took.
 - **A run outlives its compiler** (#388, decision 0015). A run asks a compiler for machine
   code while it goes on, and that one takes as much memory as a small script, or more. In a
   container with little memory the kernel ended one of the two, which could be the script:
@@ -89,6 +149,16 @@ the release does not publish without one (`tests/release_corpus.rs`,
   through it. `cig-copy` has one that reads eight at once now. `==` and `<` on names of
   47 characters take 0.40 of the cycles they took, sorting 4,000 names 0.51, and
   programs of short texts what they took.
+- **A list and a map are one block** (#388, decision 0036). Each was two: a counted
+  cell of Rust's library, and a vector's memory with the values. Now cig has a
+  counted pointer of its own, and up to 32 values lie behind the head. So what a
+  script makes is taken from the allocator once and given back once. In the interpreter
+  programs that make things take 0.92 of the cycles they took, the twelve of Are We Fast
+  Yet 0.94. Machine code gains more: the word that has a map's shape says by a bit
+  whether the values lie in its block, so whoever knows the shape asks nothing more.
+  Compiled by a CigCompile that goes by that, seven of the twelve take 0.87. One item
+  pushed to a list is no call any more. Native code that was made for an earlier build
+  is made again (`cig-native`'s interface is 16).
 - **Machine code finds a character by itself, and makes a list longer where it lies**
   (#388). Its context says where the texts of one character are (`letters`), and the
   runtime repeats the list of `[null].repeat(n)` in place (`repeated`). Nothing in cig

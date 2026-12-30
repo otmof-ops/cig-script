@@ -568,6 +568,48 @@ fn a_catch_is_in_as_many_loops_as_its_try_from_its_first_instruction_on() {
     }
 }
 
+/// An error in each turn of a loop, caught beside it. The body is left for it and entered
+/// again in the next turn. That is no guess that failed, and costs more than one: so it is
+/// counted as one, whoever raised it, and the way in is given up where the body has little to
+/// do between two of them.
+#[test]
+fn a_way_in_behind_an_error_in_each_turn_is_given_up() {
+    let entries = |raises: &str, last: &str, func: usize, steps: i64, impatient: bool| {
+        let turn =
+            format!("  try {{\n    t += {raises}\n  }} ashtray {{\n    t += 1\n  }}{last}\n");
+        let before = "pull f(x, y) { snuff x / y }\nstick none = []\nroll t = 0\n";
+        let src = format!("{before}for i in 0..500 {{\n{turn}  t += 1\n}}\nexhale t\n");
+        let m = lowered(&src);
+        // The body has the frame from the first instruction of the `try` on, and `f` whole.
+        let at = [m.main.handlers[0].pc_start, 0][func];
+        leaving(None, Some((at, steps, false)), impatient, || {
+            let before = entered();
+            let p = program_resuming_at(&m, func, &[at]);
+            let (out, r) = vm_run_bare(&p, Vec::new());
+            r.expect("ran");
+            assert_eq!(out, "1000\n");
+            let times = entered() - before;
+            // With its one way in closed the function has no body any more.
+            let proto = p.funcs.get(func).expect("it was loaded");
+            assert_eq!(proto.native.get().body(), times == 500, "{raises}");
+            times
+        })
+    };
+    // Out of a function that it called, and of its own. With a `finally` the VM keeps a
+    // record of the `try`.
+    let finally = " finally {\n    t += 0\n  }";
+    for (raises, last) in [("f(i, 0)", ""), ("none[i]", ""), ("none[i]", finally)] {
+        let entries = |steps, impatient| entries(raises, last, 0, steps, impatient);
+        // A body that is there to be tested is entered whatever it's left for.
+        assert_eq!(entries(0, false), 500, "{raises}");
+        // Two steps of its own for each error, and sixteen.
+        assert_eq!(entries(2, true), 64, "{raises}");
+        assert_eq!(entries(16, true), 500, "{raises}");
+    }
+    // An error that nobody takes in its own function ends the call, and is no turn of a loop.
+    assert_eq!(entries("f(i, 0)", "", 1, 2, true), 500);
+}
+
 /// `f(x)`: where `x` is true the `try` is opened, and either way the code goes on to
 /// its body. The run's own way says whether its error is caught, so no table can.
 #[test]
