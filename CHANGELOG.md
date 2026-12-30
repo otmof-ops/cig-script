@@ -65,6 +65,11 @@ the release does not publish without one (`tests/release_corpus.rs`,
   turns texts into numbers 0.63, and a loop that catches an error in each turn 0.89 to
   0.93. A `try` with a `finally` or with a burn inside keeps its record, and so does
   every other one of its function.
+- **A `cig` that was put into another folder finds its compiler again** (#388, decision 0009,
+  amended). A home remembers where the compiler lay that it trusts. If that file was gone,
+  every run said "no compiler is there" from then on and stayed with the bytecode, though the
+  new folder had one beside `cig`. Now cig's own places are looked in then, as in a home that
+  never had a compiler.
 - **On one processor a script's first run gets its machine code, too** (#388, decision
   0015). The compiler that a run asks gives way to everything else. In a container with
   one processor, or on a small virtual machine, that meant: until the run was over. It

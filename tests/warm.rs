@@ -770,22 +770,27 @@ fn a_compiler_that_only_path_names_is_never_started_unasked() {
     // And the run after it knows the mark: no process.
     place.run_of("s.cig", too, &[("CIG_WARM", "wait")]);
     assert_eq!(place.processes(), 2);
-    // The trusted compiler is gone: nothing is started, though cig's own
-    // folder holds one, and the trust stays where a person put it.
+    // The trusted compiler is gone, as it is when somebody puts cig into
+    // another folder. The one in cig's own folder is asked then, as in a
+    // home that never trusted any, and the trust is that one's.
     fs::remove_file(&trusted).expect("removes");
     place.rewrite_kept(HOT_TOO, |kept| {
         let sum = kept.functions.iter_mut().find(|f| f.index == 1);
         sum.expect("sum").bucket = cig_native::profile::Bucket::Samples(9);
     });
-    let record = fs::read(place.tin.dir.path().join("keys").join("native.key")).expect("the key");
     place.run_of("s.cig", too, &[("CIG_WARM", "wait")]);
-    place.run_of("s.cig", too, &[("CIG_WARM", "wait")]);
-    assert_eq!(place.processes(), 2, "{:?}", place.ended());
-    assert_eq!(place.started(), Vec::<String>::new());
+    assert_eq!(place.processes(), 3, "{:?}", place.ended());
     assert_eq!(
-        fs::read(place.tin.dir.path().join("keys").join("native.key")).expect("the key"),
-        record
+        place.started().first().map(String::as_str),
+        Some("--versions")
     );
+    let (_, now) = place.trusted().expect("a compiler is trusted");
+    assert_eq!(now, place.own_bin().join("cig-cherry"));
+    let starts = place.started().len();
+    place.run_of("s.cig", too, &[("CIG_WARM", "wait")]);
+    assert_eq!(place.processes(), 3, "asked once: {:?}", place.ended());
+    assert_eq!(place.started().len(), starts);
+    assert_eq!(place.doctor(), Vec::<String>::new());
 }
 
 /// Where a run finds a compiler by itself, a person who types `cig cherry
