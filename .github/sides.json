@@ -1,8 +1,8 @@
 [
   {
-    "name": "cig-sort",
+    "name": "cig-next1",
     "repository": "cig-script",
-    "commit": "9e0f5a01fff23df195a2fd5f737eac1af1277461",
+    "commit": "1d274972b54f9cbe852ae827ae7557c33e90cb36",
     "bins": "cig",
     "trained": true,
     "layouts": {
