@@ -1,34 +1,10 @@
 [
   {
-    "name": "p-lints",
+    "name": "o-tests",
     "repository": "cig-compile",
-    "commit": "c4aba54cb9636a72e2308f5891474d6a50cca9e9",
-    "os": "ubuntu-latest",
-    "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo fmt --all --check\ncargo clippy --locked --workspace --all-targets -- -D warnings\n(cd fuzz && cargo check --locked)"
-  },
-  {
-    "name": "p-tests",
-    "repository": "cig-compile",
-    "commit": "c4aba54cb9636a72e2308f5891474d6a50cca9e9",
-    "os": "ubuntu-latest",
-    "minutes": 90,
+    "commit": "726b2e71a33aebc515df9d9ad831ccbe1f62b758",
+    "os": "macos-latest",
+    "minutes": 60,
     "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\ncargo test --locked --release --workspace --no-fail-fast -- --skip differential"
-  },
-  {
-    "name": "p-steps",
-    "repository": "cig-compile",
-    "commit": "c4aba54cb9636a72e2308f5891474d6a50cca9e9",
-    "os": "ubuntu-latest",
-    "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\ncargo test --locked --release --test steps"
-  },
-  {
-    "name": "p-cigar",
-    "repository": "cig-compile",
-    "commit": "c4aba54cb9636a72e2308f5891474d6a50cca9e9",
-    "os": "ubuntu-latest",
-    "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nR=$(sed -nE 's/^cigarscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml); git clone -q https://github.com/otmof-ops/cigar-script cigarscript-src && git -C cigarscript-src checkout -q $R\n(cd cigarscript-src && cargo build --release --locked --bin cigar)\nCIGARSCRIPT_SRC=\"$PWD/cigarscript-src\" cargo test --release --locked --test cigar_corpus -- --nocapture"
   }
 ]
