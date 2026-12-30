@@ -1,1 +1,9 @@
-[]
+[
+    {
+        "name": "tries-new",
+        "repository": "cig-compile",
+        "commit": "d267334b2ac5c24d32b6f0d6efc1ecf20e6de2e7",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
+    }
+]
