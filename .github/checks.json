@@ -1,26 +1,34 @@
 [
   {
-    "name": "arm-generator",
-    "repository": "cig-compile",
-    "commit": "97bc7173e2f8abc635e0341dad6a6ac8b74b6c00",
-    "os": "ubuntu-24.04-arm",
-    "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo test --release --no-fail-fast -p cig-codegen"
+    "name": "c-units",
+    "repository": "cig-script",
+    "commit": "068fa6bda2f5bab4d4ace0f38a6ac270d51c3230",
+    "os": "ubuntu-latest",
+    "minutes": 100,
+    "run": "CARGO_PROFILE_DEV_OPT_LEVEL=1 cargo test --locked --no-fail-fast --workspace --lib --bins"
   },
   {
-    "name": "arm-walk",
-    "repository": "cig-compile",
-    "commit": "97bc7173e2f8abc635e0341dad6a6ac8b74b6c00",
-    "os": "ubuntu-24.04-arm",
-    "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nDIFF_AUDIT=1 DIFF_BODIES=loops,every DIFF_PROFILE=seen DIFF_WARMED=0 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=corpus/walk cargo test --release --features count-values --test differential"
+    "name": "c-files",
+    "repository": "cig-script",
+    "commit": "068fa6bda2f5bab4d4ace0f38a6ac270d51c3230",
+    "os": "ubuntu-latest",
+    "minutes": 100,
+    "run": "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true\ncargo test --locked --no-fail-fast --workspace --test '*'"
   },
   {
-    "name": "arm-grids",
-    "repository": "cig-compile",
-    "commit": "97bc7173e2f8abc635e0341dad6a6ac8b74b6c00",
-    "os": "ubuntu-24.04-arm",
-    "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nDIFF_AUDIT=1 DIFF_BODIES=loops,every DIFF_WARMED=0 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=random/ DIFF_GRIDS_RANDOM=7570000:700 cargo test --release --features count-values --test differential"
+    "name": "c-miri",
+    "repository": "cig-script",
+    "commit": "068fa6bda2f5bab4d4ace0f38a6ac270d51c3230",
+    "os": "ubuntu-latest",
+    "minutes": 100,
+    "run": "rustup toolchain install nightly --profile minimal --component miri,rust-src\ncargo +nightly miri setup\nMIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri test --locked -p cig-native --lib -- text::\nMIRIFLAGS=\"-Zmiri-disable-isolation -Zmiri-tree-borrows\" cargo +nightly miri test --locked -p cig-native --lib -- text::"
+  },
+  {
+    "name": "c-zero",
+    "repository": "cig-script",
+    "commit": "068fa6bda2f5bab4d4ace0f38a6ac270d51c3230",
+    "os": "ubuntu-latest",
+    "minutes": 100,
+    "run": "sed -i \"s/^const LONG_TEXT: usize = [0-9]*;/const LONG_TEXT: usize = 0;/; s/^const LONG_LIST: usize = [0-9]*;/const LONG_LIST: usize = 0;/\" src/vm/mod.rs\ngit diff --stat; [ \"$(git diff --numstat | cut -f1)\" = 2 ]\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\ncargo test --locked --no-fail-fast --release --lib -- vm:: value:: stdlib::\ncargo test --locked --no-fail-fast --release --test programs --test engines --test native_programs --test differential --test cli"
   }
 ]
