@@ -62,7 +62,7 @@ pub const VERSION: u32 = 4;
 /// ([`mod@block`](crate::block)), and the count every block begins with.
 /// Interface 11 has the records of the calls and a row for each function
 /// ([`mod@frames`](crate::frames)), a body that is entered by another one
-/// ([`layout::CALLED`](crate::layout::CALLED)), and
+/// ([`layout::ARGUMENTS`](crate::layout::ARGUMENTS)), and
 /// [`Helpers::carry`](crate::Helpers::carry). It has the layout of a function
 /// value's block ([`block::ROW`](crate::block::ROW)) and of a text's
 /// ([`text::SAID`](crate::text::SAID)). A body's site cells are in its
@@ -91,8 +91,10 @@ pub const VERSION: u32 = 4;
 /// ([`Helpers::compares`](crate::Helpers::compares)). And in it a function that
 /// returns leaves nothing in its registers, and nothing is left above a body's when
 /// it is entered or a helper comes back ([`mod@frames`](crate::frames)): before that
-/// whoever was called there next let go of what it found.
-pub const INTERFACE: u32 = 15;
+/// whoever was called there next let go of what it found. In interface 16 a call's
+/// first arguments and its result come in registers of the machine's, and the
+/// arguments are lent ([`layout::ARGUMENTS`](crate::layout::ARGUMENTS)).
+pub const INTERFACE: u32 = 16;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64
