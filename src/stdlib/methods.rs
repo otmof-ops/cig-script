@@ -14,6 +14,7 @@ use crate::value::{
     expect_func, expect_int, expect_key, expect_list, expect_map, expect_str, expect_text, Builtin,
     Effect, List, Text, Value,
 };
+use crate::vm::{Items, Makes, Walk};
 
 pub static STR: &[Builtin] = &[
     b("string.len", Effect::Pure, 1, Some(1), s_len),
@@ -503,97 +504,77 @@ fn l_index_of(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic>
             .unwrap_or(-1),
     ))
 }
-fn l_map(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let items = expect_list(a, 0, "map", s)?.borrow().to_vec();
-    let f = expect_func(a, 1, "map", s)?;
-    let mut calls = i.calls(&f, items.len(), s);
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        out.push(calls.call([item])?);
+/// `f` called for one item of the list after another, and `makes` what becomes of it.
+///
+/// The function may write to the list. It sees that, and the walk doesn't: it goes over the
+/// items as they were when it began. So it goes over a copy.
+fn walk(
+    i: &mut Interp,
+    a: &[Value],
+    name: &str,
+    s: Span,
+    makes: impl FnOnce(usize) -> Makes,
+) -> Result<Makes, Diagnostic> {
+    let items = expect_list(a, 0, name, s)?.borrow().to_vec();
+    let f = expect_func(a, 1, name, s)?;
+    let makes = makes(items.len());
+    i.walk(&f, Walk::new(Items::Copied(items.into_iter()), makes), s)
+}
+/// The list that `makes` has put together.
+fn list_of(makes: Makes) -> Value {
+    match makes {
+        Makes::All(list) => Value::List(list.into()),
+        Makes::Those(items) => Value::list(items),
+        _ => Value::Null,
     }
-    Ok(Value::list(out))
+}
+/// The item that `makes` stopped at.
+fn found(makes: Makes) -> Option<Value> {
+    match makes {
+        Makes::First(_, found) => found,
+        _ => None,
+    }
+}
+fn l_map(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+    walk(i, a, "map", s, Makes::all).map(list_of)
 }
 fn l_filter(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let items = expect_list(a, 0, "filter", s)?.borrow().to_vec();
-    let f = expect_func(a, 1, "filter", s)?;
-    let mut calls = i.calls(&f, items.len(), s);
-    let mut out = Vec::new();
-    for item in items {
-        if calls.call([item.clone()])?.truthy() {
-            out.push(item);
-        }
-    }
-    Ok(Value::list(out))
+    walk(i, a, "filter", s, |_| Makes::Those(Vec::new())).map(list_of)
 }
 fn l_reduce(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let items = expect_list(a, 0, "reduce", s)?.borrow().to_vec();
-    let f = expect_func(a, 1, "reduce", s)?;
-    let mut calls = i.calls(&f, items.len(), s);
-    let mut acc = a[2].clone();
-    for item in items {
-        acc = calls.call([acc, item])?;
+    match walk(i, a, "reduce", s, |_| Makes::One(a[2].clone()))? {
+        Makes::One(v) => Ok(v),
+        _ => Ok(Value::Null),
     }
-    Ok(acc)
 }
 fn l_each(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let items = expect_list(a, 0, "each", s)?.borrow().to_vec();
-    let f = expect_func(a, 1, "each", s)?;
-    let mut calls = i.calls(&f, items.len(), s);
-    for item in items {
-        calls.call([item])?;
-    }
-    Ok(Value::Null)
+    walk(i, a, "each", s, |_| Makes::Nothing).map(|_| Value::Null)
 }
 fn l_any(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let items = expect_list(a, 0, "any", s)?.borrow().to_vec();
-    let f = expect_func(a, 1, "any", s)?;
-    let mut calls = i.calls(&f, items.len(), s);
-    for item in items {
-        if calls.call([item])?.truthy() {
-            return Ok(Value::bool(true));
-        }
-    }
-    Ok(Value::bool(false))
+    let any = walk(i, a, "any", s, |_| Makes::First(true, None)).map(found)?;
+    Ok(Value::bool(any.is_some()))
 }
 fn l_all(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let items = expect_list(a, 0, "all", s)?.borrow().to_vec();
-    let f = expect_func(a, 1, "all", s)?;
-    let mut calls = i.calls(&f, items.len(), s);
-    for item in items {
-        if !calls.call([item])?.truthy() {
-            return Ok(Value::bool(false));
-        }
-    }
-    Ok(Value::bool(true))
+    let other = walk(i, a, "all", s, |_| Makes::First(false, None)).map(found)?;
+    Ok(Value::bool(other.is_none()))
 }
 fn l_find(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let items = expect_list(a, 0, "find", s)?.borrow().to_vec();
-    let f = expect_func(a, 1, "find", s)?;
-    let mut calls = i.calls(&f, items.len(), s);
-    for item in items {
-        if calls.call([item.clone()])?.truthy() {
-            return Ok(item);
-        }
-    }
-    Ok(Value::Null)
+    let found = walk(i, a, "find", s, |_| Makes::First(true, None)).map(found)?;
+    Ok(found.unwrap_or(Value::Null))
 }
 
 fn l_sort(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let mut items = expect_list(a, 0, "sort", s)?.borrow().to_vec();
-    items.sort_by(compare);
-    Ok(Value::list(items))
+    let items = expect_list(a, 0, "sort", s)?.borrow();
+    Ok(Value::list(super::sorting::sorted(&items)))
 }
 fn l_sort_by(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "sort_by", s)?.borrow().to_vec();
     let f = expect_func(a, 1, "sort_by", s)?;
-    let mut calls = i.calls(&f, items.len(), s);
-    let mut keyed = Vec::with_capacity(items.len());
-    for item in items {
-        let key = calls.call([item.clone()])?;
-        keyed.push((key, item));
+    let keys = Makes::Keys(Vec::with_capacity(items.len()));
+    match i.walk(&f, Walk::new(Items::Kept(items.iter()), keys), s)? {
+        Makes::Keys(keys) => Ok(Value::list(super::sorting::sorted_by(keys, items))),
+        _ => Ok(Value::list(items)),
     }
-    keyed.sort_by(|x, y| compare(&x.0, &y.0));
-    Ok(Value::list(keyed.into_iter().map(|(_, v)| v).collect()))
 }
 fn l_reverse(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let mut items = expect_list(a, 0, "reverse", s)?.borrow().to_vec();

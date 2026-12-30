@@ -40,7 +40,7 @@ use cig_native::frames::NEW;
 use cig_native::frames::{signature, Functions};
 use cig_native::layout;
 use cig_native::{
-    op, Code, Context, Exit, Host, Placed, Record, Rule, Site, Stop, Tables, Ty, MAX_ARGS,
+    op, Code, Context, Exit, Host, InTurn, Placed, Record, Rule, Site, Stop, Tables, Ty, MAX_ARGS,
     MAX_BODY_FRAME, MAX_FRAME,
 };
 use std::cell::{Cell, OnceCell, Ref, RefCell};
@@ -1780,6 +1780,50 @@ impl Native {
         bits.unwrap_or(layout::REFUSED)
     }
 
+    /// [`Native::call_body`] on a frame of the VM's, for one of the `calls` after another
+    /// ([`Code::enter_each`]): `None` where they are over, or what the last one gave back.
+    #[inline(always)]
+    pub(super) fn call_each<H: Host<Value = Value>>(
+        &self,
+        body: &BodyEntry,
+        closure: Option<*const u8>,
+        calls: &mut impl InTurn<H>,
+        ctx: &mut Context,
+        host: &mut H,
+    ) -> Option<u64> {
+        // The tests' bodies are called one at a time.
+        #[cfg(test)]
+        if CALLING.with(|c| c.borrow().is_some()) {
+            loop {
+                let mut lent = [const { Value::Null }; layout::ARGUMENTS];
+                for (arg, its) in lent.iter_mut().zip(calls.lent()) {
+                    *arg = its.clone();
+                }
+                let mut gives = Value::Null;
+                let on = Record::Ours(closure);
+                let bits = self.call_body(body, on, (&lent, &mut gives), ctx, host);
+                if layout::returned(bits).is_none() {
+                    return Some(bits);
+                }
+                if !calls.gave(gives, ctx, host) {
+                    return None;
+                }
+            }
+        }
+        let code = match &self.code {
+            Some(code) => Some((code, body.code_index)),
+            // A body of an entry of the native cache is alone in its code.
+            None => {
+                let own = self.own.get(body.code_index).and_then(OnceCell::get);
+                own.map(|own| (own, 0))
+            }
+        };
+        match code {
+            Some((code, at)) => code.enter_each(at, closure, calls, ctx, host),
+            None => Some(layout::REFUSED),
+        }
+    }
+
     /// What the section has for function `func`: neither an entry nor
     /// a body, for most, and for one the module does not have.
     #[inline(always)]
@@ -2172,6 +2216,22 @@ thread_local! {
     /// The most closures this thread's frames held at a time when a call of one
     /// was taken in.
     pub(crate) static CLOSURES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// A body is entered or called: the tests count that, and their bodies read the program.
+#[cfg(test)]
+pub(super) fn called_in_tests(program: &Rc<super::Program>) {
+    ENTERED.with(|n| n.set(n.get() + 1));
+    PLACING.with(|p| {
+        if let Some(placing) = &mut *p.borrow_mut() {
+            placing.program = Some(Rc::clone(program));
+        }
+    });
+    CALLING.with(|c| {
+        if let Some(calling) = &mut *c.borrow_mut() {
+            calling.program = Some(Rc::clone(program));
+        }
+    });
 }
 
 /// How the tests' bodies call functions by themselves: what machine code does

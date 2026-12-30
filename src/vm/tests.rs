@@ -17,6 +17,8 @@ use cig_bytecode::{
 use cig_native::tagset::TagSet;
 use indexmap::IndexMap;
 
+/// Calls that a builtin makes.
+mod again;
 /// Calls a body makes by itself.
 mod called;
 /// Everyday forms in the second tier: two lists joined, and a method
