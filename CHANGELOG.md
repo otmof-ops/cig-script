@@ -88,6 +88,13 @@ the release does not publish without one (`tests/release_corpus.rs`,
   lends them, and gets the result in one. The VM calls bodies in the same way.
   `cig-native`'s interface is 16, so machine code that was made for an older one is made
   again.
+- **What programs run lies together in cig's file, too** (#388, decision 0014). What a
+  start runs was put side by side before. What a script comes to that runs on, the second
+  tier and what it counts, lay in 30 more places, and a system maps 64 KB around each. A
+  release runs the programs of `bench/compute` while it's linked now, and puts what they
+  come to behind that. At their peak everyday scripts of the repository hold 4.4 MB where
+  they held 5.7, programs that make things 3.9 for 4.7, and a script of ten lines 2.7 for
+  3.3. They take the cycles they took.
 - **A run outlives its compiler** (#388, decision 0015). A run asks a compiler for machine
   code while it goes on, and that one takes as much memory as a small script, or more. In a
   container with little memory the kernel ended one of the two, which could be the script:
