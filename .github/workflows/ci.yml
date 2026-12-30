@@ -224,6 +224,14 @@ jobs:
         if: contains(matrix.legs, 'release-run') && matrix.os == 'ubuntu-latest'
         timeout-minutes: 10
         run: python3 bench/field/programs/awfy/on-each-engine.py target/release/cig
+      # The power goes after every call of a run and of its undoing (decision 0049): what the disk
+      # hadn't confirmed is there in part or not at all, and cig has to give the run back.
+      - name: the power goes at every point of a run
+        if: contains(matrix.legs, 'release-run') && matrix.os == 'ubuntu-latest'
+        timeout-minutes: 10
+        run: |
+          command -v strace || sudo apt-get install -y strace
+          python3 scripts/power-cut.py target/release/cig --by-lot 1:12
       # The portability probe: the kernel's promises checked on disk the way
       # a user would, one scenario each. A FAIL line fails the job.
       - name: portability probe

@@ -109,17 +109,23 @@ a copy of it. Moves cost nothing: rollback moves the file back.
 
 **When a run's record is durable.** Every real run writes its record
 (`run.json`) and its line in the run index when it starts, so `cig runs`
-lists it while it runs, and writes them again when it ends. They are flushed
-to the disk at the moment the run first has something to undo: its first
-burn flushes the record, the run's folder, the run index and the folder
-again, in that order, before it takes the op's before-state, before the
-journal's first line and before the effect. A hop that says it only reads
+lists it while it runs, and writes them again when it ends. The record is
+flushed to the disk at the moment the run first has something to undo: its
+first burn flushes the record and then the run's folder (the names of the
+record, the journal and the snapshots in it), in that order, before it takes
+the op's before-state, before the journal's first line and before the
+effect. The journal's first line, which names its format, is flushed with
+the entry behind it. A hop that says it only reads
 (`proc.run(..., {reads: true})`) is not journaled before it runs (the pack
 is watched around it, and what it changed there is journaled after), so it
 makes the same flush before the watch begins and before the child starts,
 with the run's `hops/` folder made first so the flush carries it. From then on the run is as
 durable as every run used to be from its start, and its end flushes the
-finished record as before. A run that burns nothing (a dry run never had a
+finished record as before. The run index is not flushed by a run: it is a
+cache of the run folders, and a line that a power cut takes from its end is
+found again (below, "A start reads none of the index"). So a run that burns
+once waits for the disk six times, where it was eleven, and each burn more is
+one more. A run that burns nothing (a dry run never had a
 record) flushes nothing at all: no `fsync` from start to end. What a power
 cut or an operating-system crash can do to such a run, and only to such a
 run (a killed cig is not one: the kernel keeps what it was given):
@@ -141,7 +147,8 @@ run (a killed cig is not one: the kernel keeps what it was given):
 - the run index ends mid-line: the next run cuts it back to its last whole
   line and reads the record of every run the index still calls running; a
   listing that finds it first rebuilds the index from the run folders and
-  says so once.
+  says so once. This one, and an index without its last lines, can also
+  follow a run that burned: nothing of the run itself is lost with them.
 
 A run that burned, or started a `reads: true` hop, is never in any of these
 states: its record and its folder are durable before its first effect, with
@@ -153,6 +160,13 @@ was. `cig doctor <id>` then reports it with `E706`, not as a run that
 stopped before it burned anything. What the trial reads to find
 a script's last good version is the run records, so a run that burned nothing
 and was lost to a power cut is not counted there either.
+
+**Every one of these states is tried.** `scripts/power-cut.py` records what a
+run asks of the disk, and has the power go after each of its calls, with any
+part of what was not flushed on the disk or not. In each state it asks `cig
+runs`, `cig runs --verify --deep`, `cig unburn` and the next `cig run` for
+what is promised here. CI runs it over fixed scripts and over scripts by lot,
+the undoing of each included.
 
 ### Durability, by platform
 
@@ -224,6 +238,27 @@ over the file. `CIG_SNAPSHOT_SYNC=op` flushes every snapshot as it is kept,
 as before, for a machine where that window is not acceptable.
 
 ## Rollback
+
+**A rollback that is cut short** (a kill, Ctrl-C, a power cut) is gone on with
+by the next `cig unburn` of the run, which says so. What was put back is
+marked in the journal once the disk has it: `restored` marks, at the end of
+the pass. An entry without its mark is put back again, which changes nothing
+but for one kind: a move. The journal keeps no copy of what a run moves, so
+the file itself has to come home, and what is newer than the move must not
+be put back a second time over it. So a move back is written down twice:
+before it is made, with everything newer marked, and after it, before
+anything older is touched. `cig unburn` writes a first line too, `"rollback":
+"begun"`, with the number each moved file has on its file system. `cig runs
+--verify` names a run whose unburn was cut short. `cig unburn` still refuses
+a path that is neither as the run left it nor as a rollback of it leaves it
+(E704): that is somebody's work, or a state that the journal has no word of,
+as where folders were moved into each other. `--force` finishes the unburn
+there. It never begins it again.
+
+**A move across disks** is a copy and a removal. The copy is made beside its
+place, flushed, and put in the place in one step, and only then does the
+original go. A copy that fails, as on a disk that fills up, leaves both
+places as they were, and the journal says that the move never happened.
 
 Rollback replays the journal newest entry first. For each recorded before-state:
 
@@ -810,23 +845,24 @@ line that says so, so a start beside either waits for the line and has
 nothing to bring level.
 
 Both kinds of file are written in place, in one write, and are never
-flushed: a run that burns nothing still flushes nothing, and a run that
-burned flushes what it always did. **After a power cut** the system may
-have kept the mark and lost a script's file written just before it; the
-file then names the run before, and nothing in it says so. So a mark is
-believed in full only in the boot it was written in (on Linux, where the
-boot's time is read without a system call). A mark whose file is older
-than this boot does not cover the index's last 64 KiB: the first start
-after a boot reads those lines for its script, and the first run writes
-what they say into the files and the mark anew. **What is left:** a
-script's last good run can still read as the one before it after a power
-cut (the trial then compares with an older version than it should, until
-the script next goes through) where more than 64 KiB of index, about 58
-runs, was appended in the seconds the system held the files back; where
-the clock was set ahead of the true time by more than the machine was
-off; and on macOS and Windows, where the rule is not applied. A run that
-burned has its index line flushed, so the 64 KiB always hold it unless
-58 runs followed it within those seconds.
+flushed, and neither are the index's own lines. **After a power cut** the
+system may have kept the mark and lost a script's file written just before
+it; the file then names the run before, and nothing in it says so. Or it
+has lost the index's last lines. So a mark is believed in full only in the
+boot it was written in (Linux, macOS and Windows each say when that was). A
+mark whose file is older than this boot does not cover the index's last
+64 KiB: the first start after a boot reads those lines for its script, and
+the first run writes what they say into the files and the mark anew. A run
+that those lines call running is over, since no run outlives a boot: its
+record is read, and where that says how the run ended, the index gets the
+line it lost. A run the index does not name at all is found by its folder,
+as above. **What is left:** a script's last good run can still read as the
+one before it after a power cut (the trial then compares with an older
+version than it should, until the script next goes through or `cig runs`
+lists the runs) where more than 64 KiB of index, about 58 runs, was appended
+in the seconds the system held the files back, and where the clock was set
+ahead of the true time by more than the machine was off. On a system that
+cig knows no boot time of, a run that burned flushes its index line.
 
 **A `runs-good` that cannot be written** (a file or a folder in it is
 another user's, as after one run with `sudo`, or is no plain file) is
