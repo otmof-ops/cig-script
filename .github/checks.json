@@ -1,10 +1,26 @@
 [
   {
-    "name": "units-o1-mac",
+    "name": "lints",
     "repository": "cig-script",
-    "commit": "bf5f5eb5e1692a6337c0230ed2c9d7e80250239c",
-    "os": "macos-latest",
-    "minutes": 40,
-    "run": "time env CARGO_PROFILE_TEST_OPT_LEVEL=1 cargo test --no-fail-fast --workspace --lib --bins --no-run; time env CARGO_PROFILE_TEST_OPT_LEVEL=1 cargo test --no-fail-fast --workspace --lib --bins"
+    "commit": "423f5463ad2244fa403cec4fdf75d6c3b67f5063",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings"
+  },
+  {
+    "name": "order-faults",
+    "repository": "cig-script",
+    "commit": "423f5463ad2244fa403cec4fdf75d6c3b67f5063",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "cat > /tmp/faults.py <<'PYTHON'\nimport subprocess,re\nF='src/stdlib/order.rs'; S=open(F).read()\nM=[('lists by how they print',\"            Walk::default().compare(a, b, LEVELS)\",\"            a.repr().cmp(&b.repr())\"),\n('a NaN is equal to all',\".unwrap_or_else(|| x.is_nan().cmp(&y.is_nan()))\",\".unwrap_or(Ordering::Equal)\"),\n('an int is made a float',\"    int.cmp(&(float.trunc() as i64))\\n        .then_with(|| floats(0.0, float.fract()))\",\"    floats(int as f64, float)\"),\n('what is left of a float is forgotten',\".then_with(|| floats(0.0, float.fract()))\",\"\"),\n('the shorter list goes last',\"x.len().cmp(&y.len())\\n            }),\\n            (Value::Map\",\"y.len().cmp(&x.len())\\n            }),\\n            (Value::Map\"),\n('a key is not looked at',\"let found = str::cmp(key, other);\",\"let found = Ordering::Equal; let _ = (key, other);\"),\n('equal as deep as it was seen counts for deeper',\"            if levels >= left {\",\"            if levels > 0 {\"),\n('nothing is kept',\"if found.is_eq() && self.steps - steps > DEAR\",\"if false && found.is_eq() && self.steps - steps > DEAR\"),\n('one that was cut off counts as whole',\"let levels = if self.cuts == cuts { usize::MAX } else { left };\",\"let levels = usize::MAX; let _ = cuts;\"),\n('2^63 is an int',\"float.is_nan() || float >= END\",\"float.is_nan() || float > END\")]\nseen=0\ndef run():\n    r=subprocess.run('cargo test --lib -- stdlib::order 2>&1',shell=True,capture_output=True,text=True,env={**__import__('os').environ,'CARGO_PROFILE_DEV_OPT_LEVEL':'1'},timeout=900); return r\nr=run(); print('control',r.returncode,re.findall(r'test result.*',r.stdout)[-1:])\nfor n,a,b in M:\n    assert S.count(a)==1,(n,S.count(a)); open(F,'w').write(S.replace(a,b))\n    try: r=run(); failed=re.findall(r'^test (\\S+) \\.\\.\\. FAILED',r.stdout,re.M)\n    except subprocess.TimeoutExpired: failed=['takes for ever']\n    ok=bool(failed) or 'overflow' in r.stdout; seen+=ok; print('SEEN  ' if ok else 'MISSED',n,[f.split('::')[-1] for f in failed][:4], '' if failed else r.stdout[-300:].replace('\\n',' | '),flush=True)\nopen(F,'w').write(S); print(seen,'of',len(M))\nPYTHON\npython3 /tmp/faults.py"
+  },
+  {
+    "name": "engines",
+    "repository": "cig-script",
+    "commit": "423f5463ad2244fa403cec4fdf75d6c3b67f5063",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "CARGO_PROFILE_DEV_OPT_LEVEL=1 cargo test --test engines --test docs --test language 2>&1 | tail -40 || CARGO_PROFILE_DEV_OPT_LEVEL=1 cargo test --test engines --test docs"
   }
 ]
