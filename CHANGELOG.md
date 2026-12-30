@@ -88,6 +88,14 @@ the release does not publish without one (`tests/release_corpus.rs`,
   Yet take 0.92 of the time in the mean, CD 0.69, List 0.76 and the others 0.93 to 1.03.
   Scripts that are over within 50 ms take what they took. The first question a home ever
   asks takes ten milliseconds less.
+- **What a script says goes out in blocks** (#388, decision 0042). Each `exhale` was a
+  system call of its own. A script that says a lot, and not to a terminal, has its lines
+  gathered now: 200,000 of them into a pipe took 136 ms and take 41, into a file 132 and
+  42. Other languages do that and lose something by it, and cig doesn't. The lines are
+  written before anything else that the script does where somebody could see it: a file, a
+  child process, a line on standard error, a question. None waits longer than 5 ms, so a
+  script that's killed has said what it said. A full disk is an error of the script as
+  before, also for the last line.
 - **Two texts are compared eight bytes at a time in every release for Linux** (#388).
   These releases are linked with musl, whose `memcmp` looks at one byte at a time, and
   every `==` and `<` of two texts, every sort of names and many a look into a map went

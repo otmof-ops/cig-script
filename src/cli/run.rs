@@ -3886,6 +3886,7 @@ fn run_source_inner(
                         .map_err(|d| format!("its script does not parse: {}", d.message))
                 }
             });
+            result = interp.has_ended(result);
         }
     }
     let _ = interp.out.flush();
