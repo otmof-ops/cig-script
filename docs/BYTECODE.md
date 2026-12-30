@@ -1022,8 +1022,8 @@ open. A lowering writes to them.
     general path into an array of the call's own for up to four and a
     vector past that, in the fast loop's second tier into a vector (a
     lowering writes no such call, below). `interp.l` reads each part in
-    place and writes it into one buffer; `listof` copies each operand
-    into the list it makes.
+    place, as `interp` does; `listof` copies each operand into the list
+    it makes.
   - `callm.l` keeps `callm`'s rules: the site's cache of the receiver's
     type and method, a map that holds a function under the method's
     name (called instead, on every call), a module's member. Its site
@@ -1050,11 +1050,12 @@ open. A lowering writes to them.
 - **`exhale A, B`** writes `R(A..A+B)` through the interpreter's writer
   (a space between values, a newline after, `E513` when the reader has
   gone), and `interp A, B, C` joins `R(B..B+C+1)` as string
-  interpolation shows each part. `interp` reads its parts in place and
-  writes each one straight into one buffer (a string's text copied once,
-  an int written digit by digit), and the string value is made from that
-  buffer with one copy: one allocation for the whole string. Each value is shown when the
-  instruction runs, after every part was evaluated; the tree-walker
+  interpolation shows each part. `interp` reads its parts in place. Where
+  each is a string, an int, a bool or null, the string's block is made as
+  long as they are together, and each part is written once, where it
+  stays. Any other part's length is known when it's written: then all go
+  into one buffer, and the string is made from that with one copy. Either
+  way it's one allocation. Each value is shown when the instruction runs, after every part was evaluated; the tree-walker
   shows each value as soon as it is evaluated, so a lowering whose
   later parts can change an earlier part's list or map turns each part
   to text first (a one-part `interp`).

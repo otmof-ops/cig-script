@@ -33,6 +33,27 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A text that grows in a loop is no longer copied each time** (#388, decision 0033).
+  `t = t + x`, `t += x` and `t = "${t}..."` made a new text with the old one in it, so
+  building one took time by the square of its length. If nobody else holds the text, it's
+  made longer where it lies now. 200,000 appends of two characters took 2.0 seconds and
+  take 0.015. A field (`m.out = m.out + x`) and a variable that a function shares are
+  copied as before.
+- **A text that's put together from parts is written once** (#388, decision 0033).
+  `"item-${i}"` went into a buffer and was copied from there into its own memory. Texts,
+  whole numbers, `true`, `false` and `null` say how long they are, so the text is made
+  that long at once, and each part is written where it stays. A float in a text is no
+  string of its own first. And a text made of parts that are known to be one byte a
+  character knows that too, so `len` and `s[i]` needn't read it. And in `"${a}:${b}"` a
+  part whose kind isn't known is no text of its own first, unless what stands behind it
+  could change it. FIGURES-OF-TEXTS
+- **A run outlives its compiler** (#388, decision 0015). A run asks a compiler for machine
+  code while it goes on, and that one takes as much memory as a small script, or more. In a
+  container with little memory the kernel ended one of the two, which could be the script:
+  one that ran in 16 MB with no compiler there was ended in 32 with one. The compiler is the
+  first to go now, and the script goes on by its bytecode. With less than 256 MB left it
+  makes one function at a time, and with less than 16 it isn't asked. Where a container ends
+  all of its processes together, as Kubernetes has it, 128 MB have to be left.
 - **A `try` costs nothing until something is raised** (#388, decision 0038). Each
   `try` made a record of where it is and took it away again, though hardly one ever
   sees an error. Now the VM finds the one that takes an error by where that was
