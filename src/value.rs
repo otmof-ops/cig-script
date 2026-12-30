@@ -286,7 +286,7 @@ impl Drop for Chain {
     /// A step can be a chain, so a chain's steps are dropped as a list's
     /// items are ([`crate::drops`]).
     fn drop(&mut self) {
-        let _leave = crate::drops::Leave::new();
+        let _level = crate::drops::Level::new();
         if crate::drops::enter() {
             self.steps.clear();
         } else {
@@ -499,7 +499,20 @@ impl Effect {
     }
 }
 
-pub type BuiltinFn = fn(&mut Interp, &[Value], Span) -> Result<Value, Diagnostic>;
+/// A builtin's function, by what it is given beside its arguments and the call's position.
+#[derive(Clone, Copy)]
+pub enum BuiltinFn {
+    /// The interpreter: to run a function of the script's, to change the world, or to note
+    /// what it read.
+    With(fn(&mut Interp, &[Value], Span) -> Result<Value, Diagnostic>),
+    /// Nothing. So what it does is done to its arguments alone, and it can't know who calls it:
+    /// machine code does by itself, and no frame has to stand for that
+    /// (`cig_native::Helpers::builtin`).
+    Alone(AloneFn),
+}
+
+/// The function of a builtin that is given its arguments and nothing else.
+pub type AloneFn = fn(&[Value], Span) -> Result<Value, Diagnostic>;
 
 #[derive(Clone, Copy)]
 pub struct Builtin {
@@ -519,6 +532,10 @@ pub struct Builtin {
     /// ([`crate::interp`]'s `over`). Without it: a line of standard input, a
     /// wait, a line of the log, a chain, a pass.
     pub repeats: bool,
+    /// It may change the list or the map that is its first argument: `push`, `set`. One
+    /// without it leaves every argument as it was, so whoever has read something of theirs
+    /// can go on with that. A test holds those that are [`BuiltinFn::Alone`] to it.
+    pub changes: bool,
 }
 
 impl Builtin {
@@ -536,6 +553,33 @@ impl Builtin {
             calls_back: true,
             ..self
         }
+    }
+
+    /// The same builtin, marked as one that changes what it is called on.
+    pub const fn changing(self) -> Builtin {
+        Builtin {
+            changes: true,
+            ..self
+        }
+    }
+
+    /// Call it. Whoever does has asked whether it takes so many arguments, and what it may do.
+    #[inline(always)]
+    pub fn run(
+        &self,
+        interp: &mut Interp,
+        args: &[Value],
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        match self.func {
+            BuiltinFn::With(f) => f(interp, args, span),
+            BuiltinFn::Alone(f) => f(args, span),
+        }
+    }
+
+    /// It is given its arguments and nothing else.
+    pub fn is_alone(&self) -> bool {
+        matches!(self.func, BuiltinFn::Alone(_))
     }
 
     /// `n` arguments are within the builtin's arity.
@@ -1048,7 +1092,68 @@ pub fn no_longer_needed(said: String) {
 /// The text of this one value.
 #[inline]
 pub fn shown(v: &Value) -> Value {
+    match v {
+        Value::Int(i @ 0..=255) => Value::Str(small_int(*i as u8)),
+        Value::Int(i) => int_alone(*i),
+        Value::Float(f) => float_alone(f.get()),
+        v => alone(v),
+    }
+}
+
+/// The text of a value that isn't a number.
+#[inline(never)]
+fn alone(v: &Value) -> Value {
     text_of(std::iter::once(Some(v))).unwrap_or_else(|| Value::str(v.display()))
+}
+
+/// What `part` is by itself.
+#[inline(always)]
+fn of_one(part: Part) -> Value {
+    Text::of(std::iter::once(Some(part))).map_or_else(|| Value::str(""), Value::Str)
+}
+
+/// The text of an int that isn't a small one.
+#[inline(never)]
+fn int_alone(i: i64) -> Value {
+    of_one(Part::Int(i))
+}
+
+/// The text of a float. It takes no buffer: how long it is is known when it's put together.
+#[inline(never)]
+fn float_alone(f: f64) -> Value {
+    match plain_float(f, &mut [0; FLOAT]) {
+        Some(plain) => of_one(Part::Written(plain)),
+        None => Value::str(format_float(f)),
+    }
+}
+
+thread_local! {
+    /// The texts of the ints below 256, each made when the thread asks for it the first time:
+    /// what [`small_int`] hands out. A word each lies in the thread's own storage, and a run
+    /// that never writes such a number has no more than that.
+    static SMALL: [std::cell::OnceCell<Text>; 256] =
+        const { [const { std::cell::OnceCell::new() }; 256] };
+}
+
+/// The text of a small int. It's the thread's one text for that, shared as one character's is
+/// ([`char_str`]): no block is taken for it and none is given back.
+#[inline(never)]
+fn small_int(i: u8) -> Text {
+    // No table while the thread's own storage is being torn down.
+    let shared = SMALL.try_with(|all| {
+        let text = all.get(usize::from(i))?;
+        Some(Text::clone(text.get_or_init(|| small_text(i))))
+    });
+    shared.ok().flatten().unwrap_or_else(|| small_text(i))
+}
+
+/// A text of its own for a small int.
+#[cold]
+#[inline(never)]
+fn small_text(i: u8) -> Text {
+    let text = Text::new(&i.to_string());
+    let _ = Text::is_one_byte(&text);
+    text
 }
 
 /// [`text_of`] what has another part: how long that is is known when it's written. So all
@@ -1250,8 +1355,38 @@ pub fn format_float(f: f64) -> String {
     out
 }
 
+/// More bytes than the text of a float takes that has no exponent: a sign, seventeen digits, a
+/// point, and up to four zeros in front.
+const FLOAT: usize = 32;
+
+/// `f` as a script sees it, if that is nothing special: zero, or a number that is written without
+/// an exponent.
+///
+/// The fewest digits that read back as `f`, and there the standard library and `serde_json` agree
+/// in every one. The second way takes a tenth of the first one's time.
+#[inline]
+fn plain_float(f: f64, to: &mut [u8; FLOAT]) -> Option<&str> {
+    if f != 0.0 && !(1e-4..1e16).contains(&f.abs()) {
+        return None;
+    }
+    let mut rest = to.as_mut_slice();
+    serde_json::to_writer(&mut rest, &f).ok()?;
+    let left = rest.len();
+    std::str::from_utf8(to.get(..FLOAT - left)?).ok()
+}
+
 /// `f` as a script sees it, appended to `out`.
 fn push_float(out: &mut String, f: f64) {
+    match plain_float(f, &mut [0; FLOAT]) {
+        Some(plain) => out.push_str(plain),
+        None => push_odd_float(out, f),
+    }
+}
+
+/// [`push_float`] for one that is very large, very small, or no number.
+#[cold]
+#[inline(never)]
+fn push_odd_float(out: &mut String, f: f64) {
     use std::fmt::Write;
     // Writing to a `String` can't fail.
     let _ = if f.is_nan() {
@@ -1625,9 +1760,10 @@ mod tests {
             effect: Effect::Pure,
             min_args: 0,
             max_args: Some(0),
-            func: placeholder_builtin,
+            func: BuiltinFn::With(placeholder_builtin),
             calls_back: false,
             repeats: true,
+            changes: false,
         });
         let module = Rc::new(Module {
             name: "noop",
@@ -1751,6 +1887,111 @@ mod writer_tests {
         assert_eq!(word(&"x".repeat(SCRATCH_KEEP)).len(), SCRATCH_KEEP + 2);
         assert_eq!(word("").len(), 2);
         assert!(Text::from_bytes(b"\xc3").is_err());
+    }
+
+    /// The standard library's way is the measure: `{}` gives the fewest digits that read back,
+    /// `{:.1}` a whole number with a zero behind the point.
+    #[test]
+    fn a_float_is_written_as_the_standard_library_writes_it() {
+        let want = |f: f64| match f {
+            f if f.is_nan() => "nan".to_string(),
+            f if f.is_infinite() => if f > 0.0 { "inf" } else { "-inf" }.to_string(),
+            f if f.abs() >= 1e16 => format!("{f:?}"),
+            f if f.fract() == 0.0 => format!("{f:.1}"),
+            f => format!("{f}"),
+        };
+        let mut plain = 0;
+        let mut holds = |f: f64| {
+            let want = want(f);
+            assert_eq!(format_float(f), want, "{:x}", f.to_bits());
+            assert_eq!(shown(&Value::float(f)).display(), want, "{:x}", f.to_bits());
+            plain += usize::from(plain_float(f, &mut [0; FLOAT]).is_some());
+        };
+        // Each with the floats beside it: where an exponent begins, where whole numbers are no
+        // longer all there, the smallest and the largest.
+        let hard = [
+            0.0,
+            5e-324,
+            1e-310,
+            f64::MIN_POSITIVE,
+            1e-300,
+            1e-5,
+            1e-4,
+            0.1,
+            0.3,
+            0.5,
+            1.0,
+            2.5,
+            1e15,
+            9_007_199_254_740_993.0,
+            1e16,
+            1e22,
+            1e23,
+            f64::MAX,
+        ];
+        for f in hard {
+            for bits in [f.to_bits().max(1) - 1, f.to_bits(), f.to_bits() + 1] {
+                holds(f64::from_bits(bits));
+                holds(-f64::from_bits(bits));
+            }
+        }
+        holds(f64::NAN);
+        let mut word = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            word ^= word << 13;
+            word ^= word >> 7;
+            word ^= word << 17;
+            word
+        };
+        let few = 2_000;
+        for _ in 0..few {
+            // Any bits; a number as people write them; one with all its digits in the range that
+            // both ways write alike; a whole one; one below the smallest with all its digits.
+            let bits = next();
+            holds(f64::from_bits(bits));
+            let ten = 10_f64.powi((bits % 7) as i32);
+            holds((next() % 100_000_000) as f64 / ten);
+            let exponent = 1023 - 14 + bits % 68;
+            holds(f64::from_bits(exponent << 52 | next() >> 12));
+            holds((next() >> (11 + bits % 40)) as f64);
+            holds(f64::from_bits(next() >> 12));
+        }
+        assert!(plain > 2 * few, "{plain} were written the fast way");
+    }
+
+    #[test]
+    fn a_small_int_has_one_text_for_all_who_ask() {
+        for i in [0, 1, 7, 9, 10, 99, 100, 128, 254, 255] {
+            let (Value::Str(one), Value::Str(other)) =
+                (shown(&Value::Int(i)), shown(&Value::Int(i)))
+            else {
+                panic!("two texts")
+            };
+            assert_eq!(&*one, i.to_string().as_str());
+            assert!(
+                Text::ptr_eq(&one, &other) && Text::is_known_one_byte(&one),
+                "{i}"
+            );
+        }
+        // Any other is a text of its own, and so is a number that isn't an int.
+        for v in [
+            Value::Int(256),
+            Value::Int(-1),
+            Value::Int(i64::MIN),
+            Value::float(7.0),
+        ] {
+            let (Value::Str(one), Value::Str(other)) = (shown(&v), shown(&v)) else {
+                panic!("two texts")
+            };
+            assert_eq!(&*one, v.display().as_str());
+            assert!(!Text::ptr_eq(&one, &other), "{}", v.repr());
+        }
+        // Who makes it longer has another one.
+        let Value::Str(mut mine) = shown(&Value::Int(42)) else {
+            panic!("a text")
+        };
+        assert!(!grows(&mut mine, std::iter::once(Some(&Value::Int(7)))));
+        assert_eq!(shown(&Value::Int(42)).display(), "42");
     }
 
     #[test]

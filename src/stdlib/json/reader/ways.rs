@@ -22,7 +22,7 @@
 
 use super::{fit, FEW};
 use crate::held::New;
-use crate::shape::{takes, DataKeys, Key};
+use crate::shape::{self, takes, DataKeys, Key};
 use crate::value::{AList, Value};
 
 /// Where every way begins, which is no key. It is the first in [`Ways::all`].
@@ -68,6 +68,8 @@ pub(super) struct Ways {
     /// There is one whose maps got no shape when they were asked. The next text's may get one,
     /// since a script can make it in between.
     is_odd: bool,
+    /// What [`shape::grown`] said when the ways were asked for it ([`Way::more`]).
+    grown: u32,
 }
 
 pub(super) struct Way {
@@ -82,6 +84,10 @@ pub(super) struct Way {
     /// map: [`ROOM`] at the most.
     pub(super) items: u8,
     pub(super) values: u8,
+    /// So many of that map's room are for keys that it hasn't got yet.
+    pub(super) spare: u8,
+    /// So many keys the maps that came this way got afterwards ([`DataKeys::more`]).
+    more: u8,
     /// A list in here had something else than scalars behind a scalar.
     pub(super) is_mixed: bool,
     /// What a map has that came this way and nobody asked for its shape, and one that was asked.
@@ -165,6 +171,8 @@ impl Way {
             keys,
             items: FEW as u8,
             values: FEW as u8,
+            spare: 0,
+            more: 0,
             is_mixed: false,
             unasked: None,
             asked: None,
@@ -182,6 +190,7 @@ impl Default for Ways {
             index: vec![FREE; 64],
             bytes: 0,
             is_odd: false,
+            grown: 0,
         };
         ways.push(Way::new(Key::new(""), START, 0));
         ways
@@ -210,6 +219,25 @@ impl Ways {
         if let Some(block) = self.all.last_mut() {
             block.push(way);
             self.many += 1;
+        }
+    }
+
+    /// A text begins. Maps of the ones before may have got keys meanwhile that they had no
+    /// room for. The next ones that come the same way have it from the start.
+    #[inline(always)]
+    pub(super) fn begin(&mut self) {
+        let grown = shape::grown();
+        if grown != self.grown {
+            self.grown = grown;
+            self.look_for_more();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn look_for_more(&mut self) {
+        for way in self.all.iter_mut().flatten() {
+            way.more = way.asked.as_ref().map_or(0, DataKeys::more) as u8;
         }
     }
 
@@ -412,16 +440,20 @@ impl Ways {
         }
     }
 
-    /// The map at `place` is whole. It may have as much room as it would have if it had grown
-    /// value by value.
+    /// The map at `place` is whole, and came the way `way`. It may have as much room as it would
+    /// have if it had grown value by value, and it has some for the keys that maps like it got
+    /// afterwards.
     #[inline(always)]
-    pub(super) fn fit_map(&mut self, values: &mut New<AList>, place: u32) {
-        if values.len() != values.capacity() {
-            if let Some(way) = self.get_mut(place) {
-                way.values = values.len().min(ROOM) as u8;
+    pub(super) fn fit_map(&mut self, values: &mut New<AList>, place: u32, way: u32) {
+        let more = self.get(way).map_or(0, |way| way.more);
+        let room = values.len() + usize::from(more);
+        if room != values.capacity() {
+            if let Some(there) = self.get_mut(place) {
+                there.values = room.min(ROOM) as u8;
+                there.spare = more;
             }
-            if values.capacity() > values.len().next_power_of_two().max(FEW) {
-                fit(values, values.len());
+            if values.capacity() > room.next_power_of_two().max(FEW) {
+                fit(values, room);
             }
         }
     }

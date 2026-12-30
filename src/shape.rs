@@ -156,6 +156,9 @@ struct Node {
     /// far, while there are at most [`SCAN`]; past that, the one number
     /// that names their table ([`TABLE`]).
     kids: Vec<u32>,
+    /// The shape that a map of this one went on to when it had no room for one more key: the
+    /// first that did. [`NONE`] where none was full.
+    grew_to: u32,
 }
 
 impl Node {
@@ -164,6 +167,7 @@ impl Node {
             parent,
             key,
             kids: Vec::new(),
+            grew_to: NONE,
         }
     }
 }
@@ -438,6 +442,47 @@ thread_local! {
     /// has no destructor: whoever wants a key looks here, and that is two checks
     /// and nothing to borrow.
     static LISTS: Cell<&'static [Cell<&'static [Key]>]> = const { Cell::new(&[]) };
+    /// How many shapes say what a full map of theirs went on to ([`grown`]).
+    static GROWN: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The most keys that room is left for behind those that a map comes with.
+const MORE: usize = 8;
+
+/// A map of shape `from` had no room for one more key, and goes on as one of `to`.
+#[cold]
+#[inline(never)]
+fn was_full(from: u32, to: u32) {
+    let _ = SHAPES.try_with(|tree| {
+        let mut tree = tree.try_borrow_mut().ok()?;
+        let node = tree.nodes.get_mut(from as usize)?;
+        if node.grew_to == NONE {
+            node.grew_to = to;
+            GROWN.set(GROWN.get().wrapping_add(1));
+        }
+        Some(())
+    });
+}
+
+/// Another number than before if some shape's maps were full since then that never were.
+#[inline(always)]
+pub(crate) fn grown() -> u32 {
+    GROWN.get()
+}
+
+/// How many keys maps of `shape` got after they were full, one behind the other.
+fn more_behind(shape: u32) -> usize {
+    let more = SHAPES.try_with(|tree| {
+        let tree = tree.try_borrow().ok()?;
+        let mut at = tree.nodes.get(shape as usize)?.grew_to;
+        let mut many = 0;
+        while at != NONE && many < MORE {
+            many += 1;
+            at = tree.nodes.get(at as usize)?.grew_to;
+        }
+        Some(many)
+    });
+    more.ok().flatten().unwrap_or(0)
 }
 
 /// The keys of `shape`, first to last; none of [`NONE`] and [`EMPTY`].
@@ -1131,6 +1176,15 @@ impl DataKeys {
         matches!(self.0, Has::Shape(_))
     }
 
+    /// How many keys the maps that came with these got afterwards, when they had no room for
+    /// them. It's known of those with a shape.
+    pub fn more(&self) -> usize {
+        match self.0 {
+            Has::Shape(shape) => more_behind(shape),
+            _ => 0,
+        }
+    }
+
     /// The same keys for maps that were asked ([`Entries::read_by_name`]).
     pub fn asked(&self) -> DataKeys {
         DataKeys(self.beside().asked())
@@ -1401,6 +1455,19 @@ impl Entries {
         debug_assert!(self.shape() == to && self.holds());
     }
 
+    /// The map gets one more key, the last of `to`, and `value` under it. If there is no room
+    /// for it, its shape says so from here on: whoever makes more maps of that shape can leave
+    /// some ([`DataKeys::more`]). An empty map never had any.
+    #[inline(always)]
+    fn goes_on_with(&mut self, value: Value, to: u32) {
+        let row = self.row();
+        if row.len() == row.capacity() && !row.is_empty() {
+            was_full(self.shape(), to);
+        }
+        self.push_value(value);
+        self.goes_on_as(to);
+    }
+
     /// How many entries.
     #[inline(always)]
     pub fn len(&self) -> usize {
@@ -1633,8 +1700,7 @@ impl Entries {
         debug_assert!(self.find_field(name.text()).is_none());
         let shaped = matches!(self.beside(), Beside::Shape { .. });
         if shaped && takes(self.row().len(), name.text().len()) {
-            self.push_value(value);
-            self.goes_on_as(to);
+            self.goes_on_with(value, to);
         } else {
             self.push_new(key_of(name.text(), name.held()), value);
         }
@@ -1731,8 +1797,7 @@ impl Entries {
             }
             Given::New(NONE) => (self.push_new(key_of(name, held), value), None),
             Given::New(to) => {
-                self.push_value(value);
-                self.goes_on_as(to);
+                self.goes_on_with(value, to);
                 (len, None)
             }
         }
