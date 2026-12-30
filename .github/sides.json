@@ -1,3 +1,9 @@
 [
-  {"name": "cc-189", "repository": "cig-compile", "commit": "5ae53895062a99b83846749866e56155e95df7ea", "bins": "cigcompile cig-runtime cig-cherry", "trained": false}
+  {
+    "name": "blocks-whole",
+    "repository": "cig-script",
+    "commit": "078fa84e9033a258abc772f274531c7b8459bb38",
+    "bins": "cig",
+    "trained": true
+  }
 ]
