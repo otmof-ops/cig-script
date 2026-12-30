@@ -286,7 +286,7 @@ impl Drop for Chain {
     /// A step can be a chain, so a chain's steps are dropped as a list's
     /// items are ([`crate::drops`]).
     fn drop(&mut self) {
-        let _leave = crate::drops::Leave::new();
+        let _level = crate::drops::Level::new();
         if crate::drops::enter() {
             self.steps.clear();
         } else {
@@ -499,7 +499,20 @@ impl Effect {
     }
 }
 
-pub type BuiltinFn = fn(&mut Interp, &[Value], Span) -> Result<Value, Diagnostic>;
+/// A builtin's function, by what it is given beside its arguments and the call's position.
+#[derive(Clone, Copy)]
+pub enum BuiltinFn {
+    /// The interpreter: to run a function of the script's, to change the world, or to note
+    /// what it read.
+    With(fn(&mut Interp, &[Value], Span) -> Result<Value, Diagnostic>),
+    /// Nothing. So what it does is done to its arguments alone, and it can't know who calls it:
+    /// machine code does by itself, and no frame has to stand for that
+    /// (`cig_native::Helpers::builtin`).
+    Alone(AloneFn),
+}
+
+/// The function of a builtin that is given its arguments and nothing else.
+pub type AloneFn = fn(&[Value], Span) -> Result<Value, Diagnostic>;
 
 #[derive(Clone, Copy)]
 pub struct Builtin {
@@ -519,6 +532,10 @@ pub struct Builtin {
     /// ([`crate::interp`]'s `over`). Without it: a line of standard input, a
     /// wait, a line of the log, a chain, a pass.
     pub repeats: bool,
+    /// It may change the list or the map that is its first argument: `push`, `set`. One
+    /// without it leaves every argument as it was, so whoever has read something of theirs
+    /// can go on with that. A test holds those that are [`BuiltinFn::Alone`] to it.
+    pub changes: bool,
 }
 
 impl Builtin {
@@ -536,6 +553,33 @@ impl Builtin {
             calls_back: true,
             ..self
         }
+    }
+
+    /// The same builtin, marked as one that changes what it is called on.
+    pub const fn changing(self) -> Builtin {
+        Builtin {
+            changes: true,
+            ..self
+        }
+    }
+
+    /// Call it. Whoever does has asked whether it takes so many arguments, and what it may do.
+    #[inline(always)]
+    pub fn run(
+        &self,
+        interp: &mut Interp,
+        args: &[Value],
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        match self.func {
+            BuiltinFn::With(f) => f(interp, args, span),
+            BuiltinFn::Alone(f) => f(args, span),
+        }
+    }
+
+    /// It is given its arguments and nothing else.
+    pub fn is_alone(&self) -> bool {
+        matches!(self.func, BuiltinFn::Alone(_))
     }
 
     /// `n` arguments are within the builtin's arity.
@@ -1625,9 +1669,10 @@ mod tests {
             effect: Effect::Pure,
             min_args: 0,
             max_args: Some(0),
-            func: placeholder_builtin,
+            func: BuiltinFn::With(placeholder_builtin),
             calls_back: false,
             repeats: true,
+            changes: false,
         });
         let module = Rc::new(Module {
             name: "noop",

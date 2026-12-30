@@ -3136,7 +3136,16 @@ pub(crate) enum Looked {
 ///
 /// `running` is what the run that asked has a frame of, where it is not over
 /// ([`How::running`]).
-pub(crate) fn warm_unasked(script: &Path, running: &[u32]) -> Looked {
+///
+/// With `again` the run that starts it has ended and asked before, and the process of that
+/// question may be at work still. This one waits for it to end, and then looks at the profile
+/// as the run left it (decision 0015, section 5).
+pub(crate) fn warm_unasked(script: &Path, running: &[u32], again: bool) -> Looked {
+    if again && !nativecache::wait_until_free() {
+        return Looked::NotAsked("another is at work");
+    }
+    // What is left of the memory is looked at behind that: a compiler that ended gave its own
+    // back.
     warm_unasked_as(script, crate::program::privileged(), room(), running)
 }
 
