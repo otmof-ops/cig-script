@@ -515,6 +515,28 @@ mod tests {
         assert_eq!(byte_of(&text, 3 * LONG - 1), Some(said.len() - 3));
     }
 
+    /// A part that was written for the text says itself whether it's one byte a character:
+    /// what was known of the text before is known of all of it only then.
+    #[test]
+    fn a_written_part_is_read_for_what_is_known_of_the_whole() {
+        for start in ["", "ab", &"xyz".repeat(LONG)] {
+            for (more, one_byte) in [("1.5", true), ("[1, 2]", true), ("[\"é\"]", false)] {
+                let mut text = Text::new(start);
+                assert!(Text::is_one_byte(&text));
+                assert!(Text::is_known_one_byte(&text));
+                assert!(Text::push(
+                    &mut text,
+                    [Some(Part::Written(more))].into_iter()
+                ));
+                let said = format!("{start}{more}");
+                assert_eq!(&*text, said.as_str());
+                assert_eq!(Text::is_known_one_byte(&text), one_byte);
+                assert_eq!(Text::is_one_byte(&text), one_byte);
+                assert_eq!(characters(&text), said.chars().count());
+            }
+        }
+    }
+
     /// As many characters as a block can have, and none.
     #[test]
     fn a_block_is_counted_in_a_byte() {
