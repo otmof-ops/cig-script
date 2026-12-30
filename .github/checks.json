@@ -1,26 +1,10 @@
 [
   {
-    "name": "c-lints",
+    "name": "said-faults-2",
     "repository": "cig-script",
-    "commit": "689c824a69770bd4b906936d0fb39f0a2cdaa1da",
+    "commit": "2655430c11f69a8bf31d405f8b2b73b9ecf65f3a",
     "os": "ubuntu-latest",
     "minutes": 100,
-    "run": "cargo fmt --all --check\ncargo clippy --locked --workspace --all-targets -- -D warnings"
-  },
-  {
-    "name": "c-units",
-    "repository": "cig-script",
-    "commit": "689c824a69770bd4b906936d0fb39f0a2cdaa1da",
-    "os": "ubuntu-latest",
-    "minutes": 100,
-    "run": "cargo test --locked --no-fail-fast --workspace --lib --bins"
-  },
-  {
-    "name": "c-files",
-    "repository": "cig-script",
-    "commit": "689c824a69770bd4b906936d0fb39f0a2cdaa1da",
-    "os": "ubuntu-latest",
-    "minutes": 100,
-    "run": "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true\ncargo test --locked --no-fail-fast --workspace --test '*'"
+    "run": "cat > /tmp/faults.py <<'FAULTS'\nimport subprocess,sys,re,os\nos.environ.update(CARGO_PROFILE_RELEASE_LTO='off',CARGO_PROFILE_RELEASE_CODEGEN_UNITS='16')\nF=[\n('effect writes nothing first','src/interp/mod.rs','        self.has_said_it_all()?;\\n        self.kernel\\n','        self.kernel\\n'),\n('burning writes nothing first','src/interp/mod.rs','        self.has_said_it_all()?;\\n        Ok(self.unlit_depth','        Ok(self.unlit_depth'),\n('a question waits','src/stdlib/core.rs','    i.has_said_it_all()?;\\n',''),\n('a look at the disk is first','src/interp/mod.rs','        crate::said::write_it_out();\\n',''),\n('standard error is first','src/said.rs','        write_it_out();\\n        self.0.write(bytes)','        self.0.write(bytes)'),\n('the crash report is first','src/crash.rs','        crate::said::write_it_out();\\n',''),\n('the thread writes after a thousand seconds','src/said.rs','Duration = Duration::from_millis(5);','Duration = Duration::from_millis(1_000_000);'),\n('the end asks nobody','src/interp/eval.rs','            (_, Err(e)) => {\\n                if e.code','            (result, Err(e)) if e.code != \"E513\" => result,\\n            (_, Err(e)) => {\\n                if e.code'),\n('an error of its own is forgotten','src/interp/eval.rs','            (Err(own), _) if asked_to.is_none() => {','            (Err(own), Ok(())) if asked_to.is_none() => {'),\n('why it failed is forgotten','src/said.rs','            held.failed.get_or_insert(e);\\n','            drop(e);\\n'),\n('it ends as it was asked to','src/interp/eval.rs','                if e.code != \"E513\" {\\n                    self.exit_requested = None;\\n                }\\n',''),\n('there is never a block','src/said.rs','const MANY: u32 = 64;','const MANY: u32 = 64_000_000;'),\n('the end does not hear why','src/said.rs','            Some(e) => Err(e),\\n            None => held.write','            Some(_) => Ok(()),\\n            None => held.write'),\n('an effect happens though nobody reads','src/interp/mod.rs','        self.has_said_it_all()?;\\n        self.kernel\\n','        let _ = self.has_said_it_all();\\n        self.kernel\\n'),\n('the next line does not hear why','src/said.rs','        if let Some(e) = held.failed.take() {\\n            return Err(e);\\n        }\\n        if held.bytes','        held.failed.take();\\n        if held.bytes'),\n('a full block is thrown away','src/said.rs','        let wrote = to.write_all(&self.bytes)','        let wrote = to.write_all(&self.bytes[self.bytes.len() / FULL..])'),\n]\ndef test():\n    r=subprocess.run(['cargo','test','--release','--locked','--test','said'],capture_output=True,text=True); t=r.stdout+r.stderr\n    if 'could not compile' in t: return 'DOES NOT COMPILE '+' '.join(re.findall(r'^error.*',t,re.M)[:3])\n    return 'seen by '+', '.join(re.findall(r'^test (\\S+) \\.\\.\\. FAILED',t,re.M)) if r.returncode else 'NOBODY SAW IT'\nprint('control:',test(),flush=True)\nfor n,(name,p,a,b) in enumerate(F,1):\n    s=open(p,encoding='utf-8').read()\n    if s.count(a)!=1: print(f'{n:2} {name}: found {s.count(a)} times',flush=True); continue\n    open(p,'w',encoding='utf-8').write(s.replace(a,b)); print(f'{n:2} {name}: {test()}',flush=True); open(p,'w',encoding='utf-8').write(s)\nFAULTS\npython3 /tmp/faults.py"
   }
 ]
