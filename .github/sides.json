@@ -1,8 +1,8 @@
 [
     {
-        "name": "finally-new",
+        "name": "finally-place",
         "repository": "cig-compile",
-        "commit": "eaf0cacdcba37037a6362ceb3aec0bb733e34ad8",
+        "commit": "99dc495adba5bf1202dbb07ae7e8838b2cfed7fc",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
