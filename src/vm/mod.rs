@@ -3319,12 +3319,10 @@ pub fn run(interp: &mut Interp, program: &Rc<Program>) -> Result<Value, Diagnost
 /// answers the same at either stage. A top level that returns anything
 /// else declares nothing.
 pub fn run_script(interp: &mut Interp, program: &Rc<Program>) -> Result<(), Diagnostic> {
-    use std::io::Write as _;
     let result = run(interp, program);
     #[cfg(feature = "bench-stats")]
     stats::report(interp);
-    interp.out.flush().ok();
-    match result {
+    match interp.has_ended(result) {
         Ok(Value::Map(names)) => {
             for (name, value) in names.borrow().iter() {
                 interp.globals.declare(name, value.clone(), false);

@@ -531,11 +531,13 @@ impl Unasked {
 ///    process tells the same bytes under another mark (the same
 ///    compiler), a compiler updated in one of cig's own places (taken),
 ///    and a changed file anywhere else (not started) apart
-///    ([`known_unasked`]). Where nothing lies there, there is none: the
-///    trust is never moved from one path to another without a person.
-/// 2. **Where none is trusted,** `cig-cherry` in the folder of the
-///    running `cig` executable, then in `$CIGSCRIPT_HOME/bin`, then in
-///    `~/.cigscript/bin`: cig's own places, where the installer puts it.
+///    ([`known_unasked`]).
+/// 2. **Where none is trusted, or nothing lies at its path any more,**
+///    `cig-cherry` in the folder of the running `cig` executable, then in
+///    `$CIGSCRIPT_HOME/bin`, then in `~/.cigscript/bin`: cig's own
+///    places, where the installer puts it. Somebody who puts cig into
+///    another folder takes its compiler along, and a home that never
+///    trusted any would start that one.
 /// 3. **Never one that only `PATH` names.** `cig cherry warm` looks
 ///    there ([`compiler`]): a person typed it. What a folder on `PATH`
 ///    holds starts nothing by itself.
@@ -626,17 +628,19 @@ fn unasked_from(
     use nativecache::Unstarted;
     if let Some(trusted) = trusted {
         // The trusted compiler's own path and no other, whatever cig's
-        // own places hold.
-        return match nativecache::unasked_mark(&trusted.path) {
-            Ok((mark, start)) => Ok(Unasked {
-                maker: trusted.knows(&mark).then_some(trusted.maker),
-                path: trusted.path,
-                start,
-                mark,
-            }),
-            Err(Unstarted::Others(why)) => Err(Some((trusted.path, why))),
-            Err(Unstarted::NotThere) => Err(None),
-        };
+        // own places hold, for as long as one is there.
+        match nativecache::unasked_mark(&trusted.path) {
+            Ok((mark, start)) => {
+                return Ok(Unasked {
+                    maker: trusted.knows(&mark).then_some(trusted.maker),
+                    path: trusted.path,
+                    start,
+                    mark,
+                })
+            }
+            Err(Unstarted::Others(why)) => return Err(Some((trusted.path, why))),
+            Err(Unstarted::NotThere) => {}
+        }
     }
     let mut passed = None;
     for place in places {
@@ -6709,7 +6713,7 @@ mod tests {
     }
 
     /// The rule for a compiler nobody asked for, place by place: the
-    /// trusted compiler's path and no other where one is trusted, cig's
+    /// trusted compiler's path and no other where one is there, cig's
     /// own places in their order where none is.
     #[cfg(unix)]
     #[test]
@@ -6784,12 +6788,17 @@ mod tests {
         };
         let known = unasked_from(Some(both), places.clone()).expect("taken");
         assert_eq!((known.mark, known.maker), (newer, Some([7; 32])));
-        // The trusted compiler is gone: there is none, though each of
-        // cig's own places holds one. The trust is never moved from one
-        // path to another without a person.
+        // The trusted compiler is gone, as it is when somebody puts cig
+        // into another folder: cig's own places are looked in as if none
+        // were trusted, and what lies there is hashed before it's known.
         fs::remove_file(&trusted_exe).expect("removes");
+        for exe in wanted.iter().rev() {
+            let got = unasked_from(Some(trusted.clone()), places.clone());
+            let got = got.expect("one of cig's own");
+            assert_eq!((&got.path, got.maker), (exe, None));
+            fs::remove_file(exe).expect("removes");
+        }
         assert_eq!(unasked_from(Some(trusted), places.clone()), Err(None));
-        assert!(wanted.iter().all(|exe| exe.is_file()));
     }
 
     /// A compiler another user could replace is passed over, and said.

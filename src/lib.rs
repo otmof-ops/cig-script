@@ -41,6 +41,7 @@ pub mod program;
 pub(crate) mod ranks;
 pub mod repro;
 mod room;
+pub mod said;
 pub mod script;
 pub mod shape;
 pub mod since;

@@ -268,6 +268,7 @@ pub fn last_report() -> Option<PathBuf> {
 pub fn install_hook() {
     LAST.get_or_init(|| Mutex::new(None));
     std::panic::set_hook(Box::new(|info| {
+        crate::said::write_it_out();
         let message = match info.payload().downcast_ref::<&str>() {
             Some(s) => s.to_string(),
             None => match info.payload().downcast_ref::<String>() {
