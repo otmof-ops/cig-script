@@ -802,9 +802,14 @@ struct FnLower<'c, 'm> {
     /// `pack` statements whose roots run script code.
     pack_runs_code: HashSet<ir::InstrId>,
     /// Where a `snuff` inside a try puts its value before the finallys it
-    /// crosses run: a register from `fresh`, which no other value is ever
-    /// given, so no finally writes it.
-    ret_reg: Option<u32>,
+    /// crosses run: registers from `fresh`, which no other value is ever
+    /// given, so no finally writes them. A `snuff` in one of those finallys
+    /// has another ([`FnLower::ret_reg`]).
+    ret_regs: Vec<u32>,
+    /// The one that a `snuff` takes here, by its place among them.
+    ret_reg: usize,
+    /// So many of them the code around has taken, from that place on.
+    ret_taken: usize,
     span: Span,
     /// The fused compare-and-jump sites lowered so far, and the ones to
     /// lower in the long form (too far for a signed 8-bit offset).
@@ -888,7 +893,9 @@ impl<'c, 'm> FnLower<'c, 'm> {
             check_after: HashMap::new(),
             part_to: HashMap::new(),
             pack_runs_code: HashSet::new(),
-            ret_reg: None,
+            ret_regs: Vec::new(),
+            ret_reg: 0,
+            ret_taken: 0,
             span: f.span,
             fused_sites: 0,
             far,
@@ -3036,14 +3043,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 if self.open.iter().any(|o| matches!(o, OpenCx::Try { .. })) {
                     // The finallys the `snuff` crosses run before the
                     // `ret`: the value waits where none of them writes.
-                    let r = match self.ret_reg {
-                        Some(r) => r,
-                        None => {
-                            let r = self.fresh(1);
-                            self.ret_reg = Some(r);
-                            r
-                        }
-                    };
+                    let r = self.ret_reg();
                     self.abc(Op::MOV, r, x, 0)?;
                     for k in (0..self.open.len()).rev() {
                         if let OpenCx::Try { in_finally } = self.open[k] {
@@ -3996,6 +3996,23 @@ impl<'c, 'm> FnLower<'c, 'm> {
         Ok(())
     }
 
+    /// The register in which a `snuff`'s value waits while the finallys that it
+    /// crosses run.
+    ///
+    /// None of these may write there. A `snuff` in one of them may be dropped: a
+    /// `break` in a finally further in does that, or an error that is caught in
+    /// there, and then the first one goes on. So the ones in a finally take the
+    /// registers behind all that were taken in its `try` and its catch
+    /// ([`FnLower::try_stmt`]).
+    fn ret_reg(&mut self) -> u32 {
+        while self.ret_regs.len() <= self.ret_reg {
+            let r = self.fresh(1);
+            self.ret_regs.push(r);
+        }
+        self.ret_taken = self.ret_taken.max(self.ret_reg + 1);
+        self.ret_regs[self.ret_reg]
+    }
+
     /// `try`/`ashtray`/`finally` as `docs/BYTECODE.md` lays it out:
     /// `try.enter H`; the body, which is the handler's range and ends with
     /// its `try.leave 0`; a jump past the rest; the catch, ending with
@@ -4032,6 +4049,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
         let pc_start = self.code.len() as u32;
         let end = self.label();
         self.open.push(OpenCx::Try { in_finally: false });
+        let taken_before = std::mem::replace(&mut self.ret_taken, self.ret_reg);
         self.block(body)?;
         let open = !ends(body);
         if open {
@@ -4064,12 +4082,15 @@ impl<'c, 'm> FnLower<'c, 'm> {
             if let Some(OpenCx::Try { in_finally }) = self.open.last_mut() {
                 *in_finally = true;
             }
+            let around = std::mem::replace(&mut self.ret_reg, self.ret_taken);
             self.block(fb)?;
+            self.ret_reg = around;
             if !ends(fb) {
                 self.span = i.span;
                 self.abc(Op::TRY_LEAVE, 0, 0, 0)?;
             }
         }
+        self.ret_taken = self.ret_taken.max(taken_before);
         self.open.pop();
         self.place(end);
         self.handlers[h] = HandlerEntry {

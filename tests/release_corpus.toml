@@ -66,3 +66,13 @@ differs = "record"
 because = "#382"
 heading = "Fixes that change what a script did"
 release = "1.27.0"
+
+# A `snuff` in a `finally`, dropped again in there, was what the function gave.
+[[meant]]
+script = "tests/scripts/08-finally.cig"
+differs = "output"
+old = "dropped 1 dropped 1"
+new = "1 two"
+because = "A `snuff` that a `finally` drops leaves the first one alone"
+heading = "Fixes that change what a script did"
+release = "1.27.0"
