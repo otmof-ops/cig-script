@@ -5005,6 +5005,17 @@ impl<T: Tier> Machine<'_, T> {
         );
     }
 
+    /// A `call` or a method's call goes to a function that runs in registers of its own, or to
+    /// a builtin. What the last frames above this one had is still there, and nobody would
+    /// write over it for as long as the call takes. (Machine code that has the runtime make
+    /// such a call knows that nothing is left there: [`lies_from`].)
+    #[inline(always)]
+    fn leave_nothing_above(&mut self, proto: &Proto, base: usize) {
+        if T::BODIED {
+            self.leave_nothing_from(base.saturating_add(proto.reg_count));
+        }
+    }
+
     /// Most registers have nothing. So they are read four at a time, and only the ones that
     /// have something are written to.
     #[inline(never)]
@@ -6375,6 +6386,7 @@ impl<T: Tier> Machine<'_, T> {
                 }
                 let callee = self.get(base, d.a, span)?;
                 let args = self.window(base, d.a + 1, d.b_u, span)?;
+                self.leave_nothing_above(proto, base);
                 let v = self.interp.call(&callee, args, span)?;
                 let reg = base.saturating_add(d.a as usize);
                 if !self.write_result(reg, d.c, v) {
@@ -6424,6 +6436,7 @@ impl<T: Tier> Machine<'_, T> {
                 return Ok(Flow::Return(v));
             }
             Op::CALLM => {
+                self.leave_nothing_above(proto, base);
                 let name = name(proto, d.b_u, span)?;
                 // The receiver and its arguments, `R(A)` onwards: the
                 // layout a method takes, read in place when no register
@@ -6571,6 +6584,9 @@ impl<T: Tier> Machine<'_, T> {
         };
         // What such a register has lies in its cell, and in its place anything.
         let one_carries = !proto.plain && list.iter().any(carries);
+        if d.op == Op::CALLM_L {
+            self.leave_nothing_above(proto, base);
+        }
         if d.op == Op::INTERP_L && !one_carries && is_its_own(d, list) {
             let rest = list.get(1..).unwrap_or_default();
             if self.grows_where_it_goes(proto, d, base, More::Parts(rest)) {

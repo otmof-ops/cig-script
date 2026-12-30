@@ -1,0 +1,110 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# Lists that lose their first items: queues of every length, with whatever else is done to a list
+# in between.
+
+pull sum(xs) {
+  roll s = 0
+  for i in 0..xs.len() { s = (s * 31 + xs[i]) % 1000003 }
+  snuff s
+}
+
+# A long one until it's empty.
+roll all = []
+for i in 0..5000 { all.push(i) }
+roll seen = 0
+while all.len() > 0 { seen = (seen * 7 + all.remove(0)) % 1000003 }
+exhale "emptied ${seen} ${all.len()} ${all}"
+all.push(1)
+all.insert(0, 0)
+exhale all
+
+# As much in as out, at every length from none to past what lies in one block.
+for length in [1, 2, 31, 32, 33, 34, 64, 65, 200] {
+  roll q = []
+  for i in 0..length { q.push(i) }
+  roll out = 0
+  for i in 0..500 {
+    q.push(i * 3)
+    out = (out * 31 + q.remove(0)) % 1000003
+  }
+  exhale "${length}: ${out} ${sum(q)} ${q.len()} ${q[0]} ${q[-1]}"
+}
+
+# A walk through a graph, breadth first.
+roll graph = {}
+for i in 0..300 { graph["n${i}"] = ["n${(i * 2 + 1) % 300}", "n${(i * 7 + 3) % 300}", "n${(i + 1) % 300}"] }
+roll queue = ["n0"]
+roll depth = {n0: 0}
+roll order = 0
+while queue.len() > 0 {
+  stick at = queue.remove(0)
+  order = (order * 31 + int(at.slice(1)) + depth[at]) % 1000003
+  for next in graph[at] {
+    if depth.get(next) == null {
+      depth[next] = depth[at] + 1
+      queue.push(next)
+    }
+  }
+}
+exhale "graph ${order} ${depth.len()}"
+
+# Everything else that a list does, after some were taken out in front.
+pull queue_of(n, gone) {
+  roll xs = []
+  for i in 0..n + gone { xs.push(i - gone) }
+  for i in 0..gone { xs.remove(0) }
+  snuff xs
+}
+for n in [3, 40, 90] {
+  for gone in [1, 20, 45] {
+    roll xs = queue_of(n, gone)
+    stick before = sum(xs)
+    stick held = {both: xs}
+    stick copy = xs.slice(0)
+    xs.push(1000)
+    xs.insert(0, -5)
+    xs.insert(1, -6)
+    xs.insert(2, -7)
+    stick third = xs.remove(2)
+    xs.remove(1)
+    xs = xs + [7, 8]
+    xs.extend([9, 10, 11])
+    exhale "${n} ${gone}: ${before == sum(copy)} ${third} ${xs.len()} ${sum(xs)} ${held.both.len()} ${sum(held.both)}"
+    xs.sort()
+    xs.reverse()
+    stick last = xs.pop()
+    exhale "  ${last} ${xs[0]} ${xs.first()} ${xs.last()} ${xs.contains(39)} ${xs.index_of(2)} ${sum(xs.map(pack(x) => x + 1))}"
+    while xs.len() > 0 { xs.pop() }
+    for i in 0..n { xs.push(i) }
+    exhale "  ${sum(xs)} ${xs == copy} ${json.stringify(xs.slice(0, 3))}"
+  }
+}
+
+# Whoever walks a list sees it as it was when the loop began.
+roll walked = queue_of(50, 10)
+roll visits = 0
+for x in walked {
+  if walked.len() > 5 { walked.remove(0) }
+  visits = visits + x
+}
+exhale "walked ${visits} ${walked}"
+
+# Things that own memory, held by others too.
+roll things = []
+for i in 0..120 { things.push({id: i, tags: ["t${i}"]}) }
+roll kept = []
+while things.len() > 0 {
+  stick t = things.remove(0)
+  if t.id % 40 == 0 { kept.push(t) }
+  if t.id % 3 == 0 { things.push({id: t.id + 1000, tags: t.tags}) }
+  if t.id > 1000 { things = things.slice(0, things.len() - 1) }
+}
+exhale "kept ${kept}"
+
+# No place.
+roll few = queue_of(40, 9)
+for at in [40, 41, -41, 1000] {
+  try { few.remove(at) } ashtray e { exhale "${at}: ${e.message}" }
+}
+exhale "${few.len()} ${few.remove(-1)} ${few.remove(-39)} ${few.len()}"
