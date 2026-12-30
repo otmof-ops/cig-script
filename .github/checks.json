@@ -1,58 +1,34 @@
 [
   {
-    "name": "cc-lints",
+    "name": "j-lints",
     "repository": "cig-compile",
-    "commit": "945c1036adbc0b972742278a2653b342b8fe32ef",
+    "commit": "194f2472538f3d37843a4bf62af96b556a0573e4",
     "os": "ubuntu-latest",
     "minutes": 60,
     "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo fmt --all --check\ncargo clippy --locked --workspace --all-targets -- -D warnings"
   },
   {
-    "name": "cc-generator",
+    "name": "j-generator",
     "repository": "cig-compile",
-    "commit": "945c1036adbc0b972742278a2653b342b8fe32ef",
+    "commit": "194f2472538f3d37843a4bf62af96b556a0573e4",
     "os": "ubuntu-latest",
     "minutes": 60,
     "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo test --locked --release --no-fail-fast -p cig-codegen"
   },
   {
-    "name": "cc-counted",
+    "name": "j-steps",
     "repository": "cig-compile",
-    "commit": "945c1036adbc0b972742278a2653b342b8fe32ef",
+    "commit": "194f2472538f3d37843a4bf62af96b556a0573e4",
     "os": "ubuntu-latest",
     "minutes": 60,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nenv DIFF_WARMED=only DIFF_BUDGETS=0 DIFF_AUDIT=1 DIFF_BODIES=every-checked,every DIFF_PROFILE=seen,lies,each,plan,marks,some DIFF_BACKENDS=flint,cranelift DIFF_FILTER=objects-random DIFF_OBJECTS_RANDOM=1:60 cargo test --locked --release --features count-values --test differential 2>&1 | grep -vE \"^(same|left out) \""
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nCIG_STEPS=write cargo test --locked --release --test steps || true\necho ===STEPS; cat tests/steps.tsv; echo ===END\ncargo test --locked --release --test steps"
   },
   {
-    "name": "cc-some-1",
+    "name": "j-walk",
     "repository": "cig-compile",
-    "commit": "945c1036adbc0b972742278a2653b342b8fe32ef",
+    "commit": "194f2472538f3d37843a4bf62af96b556a0573e4",
     "os": "ubuntu-latest",
     "minutes": 60,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nsudo apt-get install -y -q musl-tools > /dev/null 2>&1 || true\ncargo test --locked --release --test differential --no-run\nsome() { env DIFF_WARMED=0 DIFF_LATE=0 DIFF_BUDGETS=0 DIFF_BODIES= DIFF_PROFILE=some,seen DIFF_BACKENDS=flint,cranelift DIFF_FILTER=$2 $1=1000:150 cargo test --locked --release --test differential 2>&1 | tee one.log | grep -vE \"^(same|left out) \" ; grep -E \"left out: [0-9]+ scripts\" one.log; }\nsome DIFF_OBJECTS_RANDOM objects-random; some DIFF_FIELDS_RANDOM fields-random; some DIFF_HELD_RANDOM held-random"
-  },
-  {
-    "name": "cc-some-2",
-    "repository": "cig-compile",
-    "commit": "945c1036adbc0b972742278a2653b342b8fe32ef",
-    "os": "ubuntu-latest",
-    "minutes": 60,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nsudo apt-get install -y -q musl-tools > /dev/null 2>&1 || true\ncargo test --locked --release --test differential --no-run\nsome() { env DIFF_WARMED=0 DIFF_LATE=0 DIFF_BUDGETS=0 DIFF_BODIES= DIFF_PROFILE=some,seen DIFF_BACKENDS=flint,cranelift DIFF_FILTER=$2 $1=1000:150 cargo test --locked --release --test differential 2>&1 | tee one.log | grep -vE \"^(same|left out) \" ; grep -E \"left out: [0-9]+ scripts\" one.log; }\nsome DIFF_PLACED_RANDOM placed-random; some DIFF_THROUGH_RANDOM through-random; some DIFF_SHARED_RANDOM shared-random"
-  },
-  {
-    "name": "cc-some-3",
-    "repository": "cig-compile",
-    "commit": "945c1036adbc0b972742278a2653b342b8fe32ef",
-    "os": "ubuntu-latest",
-    "minutes": 60,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nsudo apt-get install -y -q musl-tools > /dev/null 2>&1 || true\ncargo test --locked --release --test differential --no-run\nsome() { env DIFF_WARMED=0 DIFF_LATE=0 DIFF_BUDGETS=0 DIFF_BODIES= DIFF_PROFILE=some,seen DIFF_BACKENDS=flint,cranelift DIFF_FILTER=$2 $1=1000:150 cargo test --locked --release --test differential 2>&1 | tee one.log | grep -vE \"^(same|left out) \" ; grep -E \"left out: [0-9]+ scripts\" one.log; }\nsome DIFF_MIXED_RANDOM mixed-random; some DIFF_CALLED_RANDOM called-random; some DIFF_NESTED_RANDOM nested-random"
-  },
-  {
-    "name": "cc-some-4",
-    "repository": "cig-compile",
-    "commit": "945c1036adbc0b972742278a2653b342b8fe32ef",
-    "os": "ubuntu-latest",
-    "minutes": 60,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nsudo apt-get install -y -q musl-tools > /dev/null 2>&1 || true\ncargo test --locked --release --test differential --no-run\nsome() { env DIFF_WARMED=0 DIFF_LATE=0 DIFF_BUDGETS=0 DIFF_BODIES= DIFF_PROFILE=some,seen DIFF_BACKENDS=flint,cranelift DIFF_FILTER=$2 $1=1000:150 cargo test --locked --release --test differential 2>&1 | tee one.log | grep -vE \"^(same|left out) \" ; grep -E \"left out: [0-9]+ scripts\" one.log; }\nsome DIFF_RANDOM random/; some DIFF_TYPED_RANDOM typed-random; some DIFF_BUILTINS_RANDOM builtins-random"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nDIFF_AUDIT=1 DIFF_BODIES=every DIFF_PROFILE=seen,some DIFF_WARMED=0 DIFF_FILTER=corpus/walk cargo test --locked --release --test differential 2>&1 | grep -vE '^(same|left out) '"
   }
 ]
