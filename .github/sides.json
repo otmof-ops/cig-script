@@ -1,8 +1,8 @@
 [
     {
-        "name": "pair-13-texts",
+        "name": "pair-13-keys",
         "repository": "cig-compile",
-        "commit": "e61fdd3429ec582023e2d70ab1c97d6a0ebc7c75",
+        "commit": "d9aece3278866632c0f517d9feb394bf0b997c47",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
