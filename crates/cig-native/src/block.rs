@@ -133,7 +133,8 @@ pub const SHARED_VALUE: usize = 24;
 
 /// The first word of `held`'s block, which is its count when a counted
 /// pointer lies as [`COUNT`] says.
-fn address_of<T>(held: &Rc<T>) -> *const u8 {
+#[inline(always)]
+pub fn address_of<T>(held: &Rc<T>) -> *const u8 {
     const { assert!(size_of::<Rc<T>>() == size_of::<*const u8>()) }
     // SAFETY: a counted pointer to a sized value is one pointer wide
     // (asserted above for this `T`), and its bytes are read as a pointer.

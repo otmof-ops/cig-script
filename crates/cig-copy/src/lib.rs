@@ -86,6 +86,11 @@ mod x86_64 {
     /// From this size a forward copy uses the string instruction, where
     /// it is fast.
     const STRING_FROM: usize = 2048;
+    /// Where a source lies less than this above its destination, the string
+    /// instruction goes byte by byte: 300 ns for a KB on a processor of 2025,
+    /// where the loop takes 10 to 20. A list that loses its first item moves
+    /// by 16 bytes.
+    const APART: usize = 64;
 
     /// Sixteen bytes at `p`, at any alignment.
     ///
@@ -183,13 +188,16 @@ mod x86_64 {
     }
 
     /// `n` bytes from `s` to `d`, upward, `n > SMALL`. The ranges do not
-    /// overlap, or `d` is below `s`.
+    /// overlap, or `d` is below `s`. `apart` says that it's by [`APART`] at
+    /// the least, or that they do not overlap.
     ///
     /// # Safety
     /// `s` is valid for a read of `n` bytes and `d` for a write of `n`.
     #[inline(always)]
-    unsafe fn forward(d: *mut u8, s: *const u8, n: usize) {
-        if n >= STRING_FROM && string_is_fast() {
+    unsafe fn forward(d: *mut u8, s: *const u8, n: usize, apart: bool) {
+        if n >= STRING_FROM && apart && string_is_fast() {
+            #[cfg(test)]
+            BY_STRING.fetch_add(1, Ordering::Relaxed);
             // SAFETY: `rep movsb` copies `rcx` bytes from `[rsi]` to
             // `[rdi]`, upward (the ABI keeps the direction flag clear):
             // inside both ranges by the caller's contract, and right for
@@ -253,6 +261,11 @@ mod x86_64 {
         }
     }
 
+    /// How many copies the string instruction made, for the tests.
+    #[cfg(test)]
+    pub(crate) static BY_STRING: core::sync::atomic::AtomicUsize =
+        core::sync::atomic::AtomicUsize::new(0);
+
     /// 0 not asked yet, 1 no, 2 yes.
     static STRING_FAST: AtomicU8 = AtomicU8::new(0);
 
@@ -297,7 +310,7 @@ mod x86_64 {
             if n <= SMALL {
                 small(dst, src, n);
             } else {
-                forward(dst, src, n);
+                forward(dst, src, n, true);
             }
         }
     }
@@ -315,7 +328,10 @@ mod x86_64 {
             if n <= SMALL {
                 small(dst, src, n);
             } else if (dst as usize).wrapping_sub(src as usize) >= n {
-                forward(dst, src, n);
+                // A `dst` past the source's end is far below it as such a
+                // number.
+                let apart = (src as usize).wrapping_sub(dst as usize) >= APART;
+                forward(dst, src, n, apart);
             } else {
                 backward(dst, src, n);
             }
@@ -381,7 +397,8 @@ pub unsafe extern "C" fn __wrap_memmove(
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
     extern crate std;
-    use super::{copy, copy_overlapping, x86_64::set_string_fast};
+    use super::x86_64::{set_string_fast, BY_STRING};
+    use super::{copy, copy_overlapping};
     use std::vec::Vec;
 
     /// Bytes that differ from their neighbors and from the guard.
@@ -480,6 +497,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Which way a large move goes: by the string instruction where the source lies
+    /// 64 bytes above the destination or more, or they do not overlap, and never where
+    /// it lies nearer or below.
+    #[test]
+    fn the_string_instruction_is_kept_from_short_distances() {
+        use core::sync::atomic::Ordering::Relaxed;
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        set_string_fast(true);
+        let n = 5000;
+        let mut place = pattern(3 * n, 7);
+        let mut by_string = |from: usize, to: usize| {
+            let before = BY_STRING.load(Relaxed);
+            // SAFETY: both ranges are inside the vector.
+            unsafe {
+                let p = place.as_mut_ptr();
+                copy_overlapping(p.add(to), p.add(from), n);
+            }
+            BY_STRING.load(Relaxed) - before == 1
+        };
+        for apart in [1, 8, 16, 24, 63] {
+            assert!(!by_string(100 + apart, 100), "down by {apart}");
+            assert!(!by_string(100, 100 + apart), "up by {apart}");
+        }
+        for apart in [64, 65, 128, 4096, n, n + 1, n + 4096] {
+            assert!(by_string(apart, 0), "down by {apart}");
+        }
+        assert!(
+            !by_string(0, 64) && !by_string(0, n - 1),
+            "up, and overlapping"
+        );
+        assert!(by_string(0, n) && by_string(0, 2 * n), "up, and apart");
     }
 
     /// A move onto itself changes nothing.
