@@ -1461,6 +1461,17 @@ impl Entries {
         self.value_at(self.find_field(name)?)
     }
 
+    /// What lies under `name`, the name of one of a map's methods: a function there is
+    /// called in the method's place. A table that was never given a key of such a name isn't
+    /// looked through.
+    #[inline]
+    pub fn under_a_methods_name(&self, name: &str) -> Option<&Value> {
+        match self.table() {
+            Some(many) if !many.has_a_methods_name() => None,
+            _ => self.find_value(name),
+        }
+    }
+
     /// The value under `key`, looked for as [`Entries::get_index_of`] does.
     /// Called, not inlined: the VM's loop has one call for this and no
     /// question, which leaves it its registers. There is nothing here but the

@@ -579,21 +579,18 @@ fn l_find(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 }
 
 fn l_sort(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let mut items = expect_list(a, 0, "sort", s)?.borrow().to_vec();
-    items.sort_by(compare);
-    Ok(Value::list(items))
+    let items = expect_list(a, 0, "sort", s)?.borrow();
+    Ok(Value::list(super::sorting::sorted(&items)))
 }
 fn l_sort_by(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "sort_by", s)?.borrow().to_vec();
     let f = expect_func(a, 1, "sort_by", s)?;
     let mut calls = i.calls(&f, items.len(), s);
-    let mut keyed = Vec::with_capacity(items.len());
-    for item in items {
-        let key = calls.call([item.clone()])?;
-        keyed.push((key, item));
+    let mut keys = Vec::with_capacity(items.len());
+    for item in &items {
+        keys.push(calls.call([item.clone()])?);
     }
-    keyed.sort_by(|x, y| compare(&x.0, &y.0));
-    Ok(Value::list(keyed.into_iter().map(|(_, v)| v).collect()))
+    Ok(Value::list(super::sorting::sorted_by(keys, items)))
 }
 fn l_reverse(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let mut items = expect_list(a, 0, "reverse", s)?.borrow().to_vec();
@@ -602,19 +599,16 @@ fn l_reverse(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> 
 }
 fn l_join(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "join", s)?;
+    let nothing;
     let sep = match a.get(1) {
-        Some(_) => expect_str(a, 1, "join", s)?,
-        None => "",
+        Some(_) => expect_text(a, 1, "join", s)?,
+        None => {
+            nothing = Text::new("");
+            &nothing
+        }
     };
     let items = list.borrow();
-    Ok(crate::value::build_str(|out| {
-        for (n, v) in items.iter().enumerate() {
-            if n > 0 {
-                out.push_str(sep);
-            }
-            v.write_display(out);
-        }
-    }))
+    Ok(pieces::joined(&items, sep))
 }
 fn l_unique(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "unique", s)?.borrow().to_vec();
