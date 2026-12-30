@@ -1,10 +1,42 @@
 [
   {
-    "name": "arm-cig",
+    "name": "lints2",
     "repository": "cig-script",
-    "commit": "0db153a4ccf27fb32089f8a89347bf6f69c191bf",
-    "os": "ubuntu-24.04-arm",
+    "commit": "2bb8e164df4ee654656ae68b0977af9df2d57a09",
+    "os": "ubuntu-latest",
     "minutes": 60,
-    "run": "cargo test --locked --no-fail-fast -p cig-native\ncargo test --locked --no-fail-fast --lib vm::tests"
+    "run": "cargo fmt --all --check\ncargo clippy --locked --workspace --all-targets -- -D warnings"
+  },
+  {
+    "name": "units2",
+    "repository": "cig-script",
+    "commit": "2bb8e164df4ee654656ae68b0977af9df2d57a09",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "cargo test --locked --no-fail-fast --workspace --lib --bins"
+  },
+  {
+    "name": "native2",
+    "repository": "cig-script",
+    "commit": "2bb8e164df4ee654656ae68b0977af9df2d57a09",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true\ncargo test --locked --no-fail-fast --test native_programs --test native_cache --test hops --test programs --test engines\ncargo test --locked --release --no-fail-fast --test native_programs --test hops"
+  },
+  {
+    "name": "miri2-stacked",
+    "repository": "cig-script",
+    "commit": "2bb8e164df4ee654656ae68b0977af9df2d57a09",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "rustup toolchain install nightly --profile minimal --component miri,rust-src\ncargo +nightly miri setup\nMIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri test --locked -p cig-native --lib -- text::"
+  },
+  {
+    "name": "miri2-tree",
+    "repository": "cig-script",
+    "commit": "2bb8e164df4ee654656ae68b0977af9df2d57a09",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "rustup toolchain install nightly --profile minimal --component miri,rust-src\ncargo +nightly miri setup\nMIRIFLAGS='-Zmiri-disable-isolation -Zmiri-tree-borrows' cargo +nightly miri test --locked -p cig-native --lib -- text::"
   }
 ]
