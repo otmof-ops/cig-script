@@ -137,6 +137,8 @@ At a sample every frame stands at an instruction of the bytecode, with its regis
 
 Code that was there before stays until the run ends, since a frame may be in it. Nothing is ever written over.
 
+**A body is entered in the build it is of** (added on 30 December 2026). Between two places where a frame's body can be entered the VM has that body in hand. A build can come in between: in a function that a builtin like `map` calls back, or in one that the body itself has called. The VM then went on with the body of the earlier build and looked for its code in the new one. Mostly there was none in that place, and the run stopped with E900. Where there was some, the code would have been entered at the number of a place that the other build had made. So the body in hand has to be the very one that the present build has for its function, or it's looked for again. One of ten everyday programs came upon it. Of 605 random programs that go on for long enough eight did, and four of them printed something wrong and didn't stop. No suite had seen it: they had native code come to every script at any step, but once a run. cig-compile's has a second build come, too, now (`CIG_INTERNAL_NATIVE_AT=<n>:<steps>:<more>`).
+
 ### 5. The end of the run
 
 - What the run found is kept, as before. It usually found more than it had asked about, since it ran on: the profile is then a new one, and a later run that agrees with it asks once more. So a long script is compiled twice in its first runs, in the background, and then no more.

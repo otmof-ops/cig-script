@@ -596,10 +596,9 @@ struct Attached {
     /// The generator the header names, for the run's record: of an entry
     /// whose head passed too.
     made_by: Option<String>,
-    /// The entry is not used from the start: the run takes it at this sample
-    /// of its bytecode, with so many steps from one sample to the next
-    /// ([`late_by_env`]).
-    late: Option<(u64, u64)>,
+    /// The entry is not used from the start: the run takes it at a sample of its
+    /// bytecode ([`late_by_env`]).
+    late: Option<ComesAt>,
     /// The steps a body is given at a time ([`slice_by_env`]), where a suite
     /// says how many.
     slice: Option<u32>,
@@ -638,15 +637,37 @@ fn tries_by_env() -> Option<crate::vm::trying::Rule> {
 /// The variable [`late_by_env`] reads.
 const NATIVE_AT_ENV: &str = "CIG_INTERNAL_NATIVE_AT";
 
+/// When a suite's run takes the entry it found.
+#[derive(Clone, Copy)]
+struct ComesAt {
+    /// The sample it takes it at.
+    first: u64,
+    /// The steps from one sample to the next.
+    every: u64,
+    /// How many samples later it takes it once more, as another build. 0: it doesn't.
+    again: u64,
+}
+
 /// For a suite that has runs go over to their native code in the middle
 /// (decision 0015): with `CIG_INTERNAL_NATIVE_AT=<n>:<steps>` a run that found
 /// an entry takes it at its `n`th sample, and it takes a sample each `steps`
-/// steps. Read by a run that found an entry, and by no other. Unset outside
-/// tests.
-fn late_by_env() -> Option<(u64, u64)> {
-    let said = std::env::var(NATIVE_AT_ENV).ok()?;
-    let (at, every) = said.split_once(':')?;
-    Some((at.parse().ok()?, every.parse().ok()?))
+/// steps. With `:<more>` behind that it takes it again so many samples later, as
+/// a run takes a second build that knows more. Read by a run that found an
+/// entry, and by no other. Unset outside tests.
+fn late_by_env() -> Option<ComesAt> {
+    comes_at(&std::env::var(NATIVE_AT_ENV).ok()?)
+}
+
+/// What [`late_by_env`] reads.
+fn comes_at(said: &str) -> Option<ComesAt> {
+    let mut parts = said.split(':').map(|part| part.parse().ok());
+    let (first, every) = (parts.next()??, parts.next()??);
+    let again = parts.next().unwrap_or(Some(0))?;
+    parts.next().is_none().then_some(ComesAt {
+        first,
+        every,
+        again,
+    })
 }
 
 impl Drop for Attached {
@@ -656,6 +677,9 @@ impl Drop for Attached {
         let mut line = stats_line(self.bodies, worked, self.entries, unit);
         if let Some(given_up) = held.map(|worked| worked.given_up).filter(|n| *n > 0) {
             line = format!("{} given_up={given_up}\n", line.trim_end());
+        }
+        if let Some(builds) = held.map(|worked| worked.builds).filter(|n| *n > 1) {
+            line = format!("{} builds={builds}\n", line.trim_end());
         }
         note_attached(&line);
     }
@@ -3750,17 +3774,18 @@ fn run_source_inner(
             let late = attached.as_ref().and_then(|a| a.late);
             let slice = attached.as_ref().and_then(|a| a.slice);
             let tries = attached.as_ref().and_then(|a| a.tries);
-            if let (Some((at, every)), Some(hash)) = (late, kept_module) {
+            if let (Some(late), Some(hash)) = (late, kept_module) {
                 let program = std::rc::Rc::as_ptr(module) as usize;
-                interp.arm_samples(every, program, hash);
+                interp.arm_samples(late.every, program, hash);
                 interp.asks = Some(crate::vm::asking::Asks {
-                    first: at,
+                    first: late.first,
                     alone: 0,
                     a_try: 0,
                     built: None,
-                    whom: crate::vm::asking::Whom::TheTin(|module| {
-                        entry_of(crate::burn::nativecache::find(module)?)
-                    }),
+                    whom: crate::vm::asking::Whom::TheTin {
+                        entry: |module| entry_of(crate::burn::nativecache::find(module)?),
+                        again: late.again,
+                    },
                     shares: |_| false,
                 });
                 if let Some(slice) = slice {
@@ -5008,6 +5033,16 @@ mod engine_tests {
     /// whose body was asked for and not used: read from the program's
     /// `Worked`, and three zeros after `loaded=no` with none. The two
     /// that follow are of the typed entries.
+    #[test]
+    fn a_suite_says_when_native_code_comes_and_whether_it_comes_again() {
+        let at = |said: &str| comes_at(said).map(|at| (at.first, at.every, at.again));
+        assert_eq!(at("3:1"), Some((3, 1, 0)));
+        assert_eq!(at("3:1:5"), Some((3, 1, 5)));
+        for wrong in ["", "3", "3:", "3:x", "3:1:", "3:1:x", "3:1:5:2"] {
+            assert_eq!(at(wrong), None, "{wrong:?}");
+        }
+    }
+
     #[test]
     fn the_stats_line_has_five_fields_and_says_what_was_refused() {
         let worked = crate::vm::Worked {
