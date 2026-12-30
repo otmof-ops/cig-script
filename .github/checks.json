@@ -1,18 +1,42 @@
 [
   {
-    "name": "says-said",
+    "name": "c-lints",
     "repository": "cig-script",
-    "commit": "1facb60e9d454467ca09be289c6243bf588137fc",
+    "commit": "72acf68835b0d2db4a80833e85f0195fbf4dc0bc",
     "os": "ubuntu-latest",
-    "minutes": 30,
-    "run": "cargo test --release --test said"
+    "minutes": 100,
+    "run": "cargo fmt --all --check\ncargo clippy --locked --workspace --all-targets -- -D warnings"
   },
   {
-    "name": "says-files",
+    "name": "c-units",
     "repository": "cig-script",
-    "commit": "1facb60e9d454467ca09be289c6243bf588137fc",
+    "commit": "72acf68835b0d2db4a80833e85f0195fbf4dc0bc",
     "os": "ubuntu-latest",
-    "minutes": 30,
-    "run": "cargo clippy --workspace --all-targets --release -- -D warnings && cargo test --release --test cli --test hops --test stream --test engines --test programs"
+    "minutes": 100,
+    "run": "cargo test --locked --no-fail-fast --workspace --lib --bins"
+  },
+  {
+    "name": "c-files",
+    "repository": "cig-script",
+    "commit": "72acf68835b0d2db4a80833e85f0195fbf4dc0bc",
+    "os": "ubuntu-latest",
+    "minutes": 100,
+    "run": "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true\ncargo test --locked --no-fail-fast --workspace --test '*'"
+  },
+  {
+    "name": "c-miri",
+    "repository": "cig-script",
+    "commit": "72acf68835b0d2db4a80833e85f0195fbf4dc0bc",
+    "os": "ubuntu-latest",
+    "minutes": 100,
+    "run": "rustup toolchain install nightly --profile minimal --component miri,rust-src\ncargo +nightly miri setup\nMIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri test --locked -p cig-native --lib -- text::\nMIRIFLAGS=\"-Zmiri-disable-isolation -Zmiri-tree-borrows\" cargo +nightly miri test --locked -p cig-native --lib -- text::"
+  },
+  {
+    "name": "c-zero",
+    "repository": "cig-script",
+    "commit": "72acf68835b0d2db4a80833e85f0195fbf4dc0bc",
+    "os": "ubuntu-latest",
+    "minutes": 100,
+    "run": "sed -i \"s/^const LONG_TEXT: usize = [0-9]*;/const LONG_TEXT: usize = 0;/; s/^const LONG_LIST: usize = [0-9]*;/const LONG_LIST: usize = 0;/\" src/vm/mod.rs\ngit diff --stat; [ \"$(git diff --numstat | cut -f1)\" = 2 ]\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\ncargo test --locked --no-fail-fast --release --lib -- vm:: value:: stdlib::\ncargo test --locked --no-fail-fast --release --test programs --test engines --test native_programs --test differential --test cli"
   }
 ]
