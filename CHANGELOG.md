@@ -33,6 +33,12 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A list is sorted in @SHORT@ of the time** (#388, decision 0046). `sort` and `sort_by`
+  compared two whole values some thirteen times for each item of a list of ten thousand.
+  Now each key is made into a number that goes where the key goes: a number's own value, a
+  text's first eleven bytes. The numbers are sorted, and the values are asked only where
+  two numbers are equal and don't say it all. That goes for keys of one kind and for lists
+  of such parts (`people.sort_by(pack(p) => [p.city, -p.age])`). The order is what it was.
 - **A `snuff` that a `finally` drops leaves the first one alone** (#388). Here the `break`
   drops the second `snuff`, and the function gives `n`:
 
