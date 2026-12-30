@@ -1,10 +1,34 @@
 [
   {
-    "name": "arm2-generator",
-    "repository": "cig-compile",
-    "commit": "9635daf7c9e200a60918db60ced7cadf44a376ce",
-    "os": "ubuntu-24.04-arm",
+    "name": "b-lints",
+    "repository": "cig-script",
+    "commit": "6029cf6bbb29b3bb428b1cc45eca5342711e77df",
+    "os": "ubuntu-latest",
     "minutes": 60,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo test --locked --release --no-fail-fast -p cig-codegen"
+    "run": "cargo fmt --all --check\ncargo clippy --locked --workspace --all-targets -- -D warnings\nsudo apt-get update -q > /dev/null; sudo apt-get install -y -q gcc-mingw-w64-x86-64 gcc-arm-linux-gnueabihf libc6-dev-armhf-cross > /dev/null\nrustup target add x86_64-pc-windows-gnu armv7-unknown-linux-musleabihf\ncargo clippy --locked --workspace --lib --bins --target x86_64-pc-windows-gnu -- -D warnings\nCC_armv7_unknown_linux_musleabihf=arm-linux-gnueabihf-gcc cargo check --locked --lib --bins --target armv7-unknown-linux-musleabihf"
+  },
+  {
+    "name": "b-units",
+    "repository": "cig-script",
+    "commit": "6029cf6bbb29b3bb428b1cc45eca5342711e77df",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "cargo test --locked --no-fail-fast --workspace --lib --bins"
+  },
+  {
+    "name": "b-files",
+    "repository": "cig-script",
+    "commit": "6029cf6bbb29b3bb428b1cc45eca5342711e77df",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true\ncargo test --locked --no-fail-fast --workspace --test '*'"
+  },
+  {
+    "name": "b-release",
+    "repository": "cig-script",
+    "commit": "6029cf6bbb29b3bb428b1cc45eca5342711e77df",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true\ncargo test --locked --no-fail-fast --release"
   }
 ]
