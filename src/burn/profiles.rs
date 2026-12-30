@@ -454,6 +454,14 @@ pub(crate) fn same_marks(had: &Function, has: &Function) -> bool {
     had.closed == has.closed && had.lost == has.lost && left(had) == left(has)
 }
 
+/// A function is warm in `now` that was not in `was`: a compiler that knew only `was` left it
+/// out, or could not tell what it does.
+pub(crate) fn has_more(was: &Profile, now: &Profile) -> bool {
+    let is_warm = |f: &Function| f.bucket > Bucket::Reached;
+    let had = |index: u32| was.functions.iter().any(|f| f.index == index && is_warm(f));
+    { now.functions.iter() }.any(|f| is_warm(f) && !had(f.index))
+}
+
 /// What a run's findings come to, held against the profile it read.
 pub(crate) struct Outcome {
     /// Keeping them would change the file: what [`keep`] would make of the
@@ -1693,6 +1701,26 @@ pub(crate) mod tests {
     /// What a run is told at its end: that it agreed with the profile it
     /// read, where what it found changes nothing of that profile but
     /// which functions are settled.
+    #[test]
+    fn a_profile_has_more_than_another_where_a_function_turned_warm() {
+        let of = |functions: &[(u32, Bucket)]| {
+            let functions = functions.iter();
+            found(
+                functions
+                    .map(|(index, bucket)| Function::new(*index, *bucket))
+                    .collect(),
+            )
+        };
+        let (cold, warm, hot) = (Bucket::Reached, Bucket::Samples(2), Bucket::Samples(9));
+        let was = of(&[(1, warm), (2, cold)]);
+        // Hotter is no more, nor is one that was only reached.
+        assert!(!has_more(&was, &was));
+        assert!(!has_more(&was, &of(&[(1, hot), (2, cold), (3, cold)])));
+        assert!(has_more(&was, &of(&[(1, warm), (2, warm)])));
+        assert!(has_more(&was, &of(&[(1, warm), (4, warm)])));
+        assert!(!has_more(&of(&[(1, warm), (4, hot)]), &was));
+    }
+
     #[test]
     fn a_run_that_agrees_with_its_kept_profile_is_told_so() {
         let ask = 4;

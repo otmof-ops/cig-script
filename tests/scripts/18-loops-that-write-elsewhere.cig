@@ -1,0 +1,67 @@
+# A loop walks its list as that was when the loop began. It copies it only if it may write to that very list: which list it
+# writes to is looked up where it begins, and holds for whoever runs the rest of it.
+pull collects(xs, ys) { for x in xs { if ys.len() < 12 { ys.push(x) } }; snuff ys }
+stick a = [1, 2, 3]; stick b = [9]
+exhale collects(a, b), collects(a, a), collects(b, a), a, b, collects([], a), collects([7], [])
+pull sets(xs, ys, m) { for x in xs { ys[0] = x; m["${x}"] = ys[0] }; snuff [xs, ys, m] }
+pull at(xs, any) { for x in xs { any[x] = x + 1 }; snuff [xs, any] }
+exhale sets(a, [0], {}), sets([1, 2, 3], a, {}), sets(b, b, {})
+stick c = [4, 5, 6]
+exhale sets(c, c, {}), at([2, 0, 1], [7, 7, 7])
+stick z = [2, 0, 1]
+exhale at(z, z)
+# Through a function's parameter, by one function and by two; one that has a list of its own, and one that puts another list
+# into its parameter.
+pull put(l, x) { if l.len() < 12 { l.push(x) } }
+pull twice(x, l) { put(l, x); put(l, -x) }
+pull by_name(xs, ys) { for x in xs { put(ys, x) }; snuff ys }
+pull by_two(xs, ys) { for x in xs { twice(x, ys) }; snuff ys }
+pull upto(n) { stick l = []; for i in 0..n { l.push(i) }; snuff l }
+pull its_own(xs) { stick out = []; for x in xs { out.push(upto(x)) }; snuff out }
+pull swaps(l, other, x) { l = other; l.push(x) }
+pull by_another(xs, ys) { for x in xs { if xs.len() < 9 { swaps(ys, xs, x) } }; snuff [xs, ys] }
+exhale by_name([1, 2], [0]), by_name(c, c), by_two([1, 2], [0]), its_own([1, 2, 3])
+stick d = [1, 2]
+exhale by_two(d, d), by_another([1, 2], [0])
+# The only one who has the list lets go of it in the loop.
+pull lets_go(o, ys) { for x in o.l { o.l = null; ys.push(x) }; snuff [o, ys] }
+pull lets_go_too(all, i, ys) { for x in all[i] { all[i] = null; ys.push(x); all.push(x) }; snuff [all, ys] }
+exhale lets_go({l: [[1], [2], [3]]}, []), lets_go_too([[[1], [2]], 5], 0, [])
+# One of its items, which may be the list itself.
+pull items(rows) { for row in rows { if row.len() < 5 { row.push(0) } }; snuff rows }
+exhale items([[1], [2, 3], []])
+stick e = [[1], [2]]
+e.push(e)
+exhale items(e).len(), e[2].len()
+# On its way out, and where an error is caught.
+pull ways_out(xs, ys, n) {
+  roll s = 0
+  for x in xs {
+    try { if x == n { break }; s += 6 % (x - 2) } ashtray err { ys.push(x) } finally { ys.push(-x) }
+  }
+  snuff [s, xs, ys]
+}
+exhale ways_out([1, 2, 3, 4], [], 4), ways_out([1, 2, 3, 4], [], 9)
+stick f = [1, 2, 3, 4]
+exhale ways_out(f, f, 3)
+# A map may have a function of its own under the name of a method, from the start or since a turn.
+stick own = {l: [], push: pack(x) { a.push(x) }}
+pull into(xs, m) { for x in xs { if xs.len() < 15 { m.push(x) } }; snuff xs.len() }
+exhale into(a, own), into(a, [1])
+pull later(xs, m) { for x in xs { m.push(x); if x == 2 { m = {push: pack(y) { xs.push(y) }} } }; snuff xs }
+exhale later([1, 2, 3], [])
+# A list that a turn makes, and one that's another one from turn to turn.
+pull table(xs) { stick out = []; for x in xs { stick row = [x]; for y in xs { row.push(x * y) }; out.push(row) }; snuff out }
+exhale table([1, 2, 3])
+pull turns(xs, ys) { roll l = ys; for x in xs { if l.len() < 9 { l.push(x) }; l = xs }; snuff [xs, ys] }
+exhale turns([1, 2, 3], [0])
+pull captured(xs) { roll l = []; pull other() { l = xs }; for x in xs { if l.len() < 9 { l.push(x) }; other() }; snuff [xs, l] }
+exhale captured([1, 2, 3])
+# Often enough that the loops are machine code, begun by it and by the interpreter, with either answer.
+roll n = 0
+for turn in 0..90 {
+  stick g = [turn, 1, 2]
+  n += collects(g, g).len() + collects(g, [0]).len() + by_name(g, [0]).len() + by_name(g, g).len() + table([1, turn])[1][1]
+  n += lets_go({l: [[1], [2]]}, []).len() + ways_out([1, 2, 3], [turn], turn).len() + sets(g, g, {})[1].len() + its_own([2, 3]).len()
+}
+exhale n

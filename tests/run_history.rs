@@ -832,7 +832,7 @@ fn what_cig_1_25_0_writes_into_the_home_is_read_by_the_next_start() {
 
 /// Everything below `dir`, by its path: a file's bytes, and none for a
 /// folder or a pipe.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn tree_of(dir: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
     let mut out = std::collections::BTreeMap::new();
     let mut to_do = vec![dir.to_path_buf()];
