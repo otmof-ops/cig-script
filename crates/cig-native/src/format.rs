@@ -62,7 +62,7 @@ pub const VERSION: u32 = 4;
 /// ([`mod@block`](crate::block)), and the count every block begins with.
 /// Interface 11 has the records of the calls and a row for each function
 /// ([`mod@frames`](crate::frames)), a body that is entered by another one
-/// ([`layout::CALLED`](crate::layout::CALLED)), and
+/// ([`layout::ARGUMENTS`](crate::layout::ARGUMENTS)), and
 /// [`Helpers::carry`](crate::Helpers::carry). It has the layout of a function
 /// value's block ([`block::ROW`](crate::block::ROW)) and of a text's
 /// ([`text::SAID`](crate::text::SAID)). A body's site cells are in its
@@ -91,8 +91,18 @@ pub const VERSION: u32 = 4;
 /// ([`Helpers::compares`](crate::Helpers::compares)). And in it a function that
 /// returns leaves nothing in its registers, and nothing is left above a body's when
 /// it is entered or a helper comes back ([`mod@frames`](crate::frames)): before that
-/// whoever was called there next let go of what it found.
-pub const INTERFACE: u32 = 15;
+/// whoever was called there next let go of what it found. In interface 16 a call's
+/// first arguments and its result come in registers of the machine's, and the
+/// arguments are lent ([`layout::ARGUMENTS`](crate::layout::ARGUMENTS)). And the VM
+/// waits for no `try.enter` and no `try.leave` of a function that is quiet (cig-script's
+/// decision 0038): a body leaves them out, and an error that leaves it finds its
+/// handler by the pc it was raised at. A VM before that would send it past its `try`.
+/// The blocks of lists and of maps are cig's own since then, too, and lie otherwise: the
+/// values of either can be in the block itself, and the second half of the word that says
+/// whether somebody has it open is its state ([`block::STATE`](crate::block::STATE)). The
+/// word that has a map's shape says by a bit whether they are
+/// ([`block::ELSEWHERE`](crate::block::ELSEWHERE)).
+pub const INTERFACE: u32 = 16;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64

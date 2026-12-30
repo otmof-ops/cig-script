@@ -7,10 +7,11 @@ use super::env::{AssignError, Env, Scope};
 use super::ops::{binary, fast_binary, negate, range_fits};
 use super::{Interp, MAX_CALL_DEPTH};
 use crate::diagnostics::{runtime, type_error, Diagnostic, Kind};
+use crate::held::New;
 use crate::shape::{Entries, Key, Named, NONE};
 use crate::syntax::ast::*;
 use crate::syntax::span::Span;
-use crate::value::{FnBody, FnCode, Function, Text, Value, Walked};
+use crate::value::{AList, FnBody, FnCode, Function, Text, Value, Walked};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -722,14 +723,14 @@ impl Interp {
                 })
             }
             ExprKind::List(items) => {
-                let mut out = Vec::with_capacity(items.len());
+                let mut out = New::<AList>::with_room(items.len());
                 for item in items {
                     out.push(self.eval(item, env)?);
                 }
-                Ok(Value::list(out))
+                Ok(Value::List(out.into()))
             }
             ExprKind::Map(entries) => {
-                let mut map = Entries::with_capacity(entries.len());
+                let mut map = Entries::of_literal(entries.len());
                 for (key, value) in entries {
                     match key {
                         // A key the script wrote: the map shares the
@@ -924,7 +925,7 @@ impl Interp {
 
     pub(crate) fn iterate(&mut self, v: Value, span: Span) -> Result<Vec<Value>, Diagnostic> {
         match v {
-            Value::List(l) => Ok(l.borrow().clone()),
+            Value::List(l) => Ok(l.borrow().to_vec()),
             Value::Map(m) => {
                 let mut keys = Vec::new();
                 keys_into(&m.borrow(), &mut keys);
@@ -1449,7 +1450,7 @@ pub(crate) fn arity_mismatch(func: &Function, got: usize, span: Span) -> Diagnos
 /// A map's keys, first to last, added to `into`: what a `for` over the
 /// map walks, on both engines. A key is the map's own string, shared: a
 /// walk copies none.
-pub(crate) fn keys_into(map: &crate::shape::Entries, into: &mut Vec<Value>) {
+pub(crate) fn keys_into(map: &crate::shape::Entries, into: &mut (impl Extend<Value> + ?Sized)) {
     into.extend(map.keys().map(|k| Value::Str(Text::clone(k))));
 }
 
@@ -1460,7 +1461,8 @@ const WALKED: usize = 64;
 
 /// `s[i]`: the character at `i`, from the end where `i` is negative, as a
 /// string; none past either end. A text that is one byte a character has it
-/// at that byte, and any other is walked as far as it.
+/// at that byte. Any other is walked as far as it where that's near, and
+/// knows where its characters lie where it isn't ([`Text::byte_of`]).
 pub(crate) fn char_at(s: &Text, i: i64) -> Option<Value> {
     // From the start, or how many lie behind it.
     let (from_start, away) = match usize::try_from(i) {
@@ -1474,10 +1476,22 @@ pub(crate) fn char_at(s: &Text, i: i64) -> Option<Value> {
     let c = match (one_byte, from_start) {
         (true, true) => char::from(*s.as_bytes().get(away)?),
         (true, false) => char::from(*s.as_bytes().iter().nth_back(away)?),
-        (false, true) => s.chars().nth(away)?,
-        (false, false) => s.chars().nth_back(away)?,
+        (false, true) if away < WALKED => s.chars().nth(away)?,
+        (false, false) if away < WALKED => s.chars().nth_back(away)?,
+        (false, _) => far_char(s, from_start, away)?,
     };
     Some(crate::value::char_str(c))
+}
+
+/// The character that `away` others lie before, or behind where it isn't
+/// counted `from_start`, in a text that isn't one byte a character.
+#[inline(never)]
+fn far_char(s: &Text, from_start: bool, away: usize) -> Option<char> {
+    let at = match from_start {
+        true => away,
+        false => Text::characters(s).checked_sub(away + 1)?,
+    };
+    s.get(Text::byte_of(s, at)?..)?.chars().next()
 }
 
 pub fn normalize_index(i: i64, len: usize) -> Option<usize> {
@@ -1532,7 +1546,7 @@ pub fn error_value(diag: &Diagnostic, payload: Option<Value>) -> Value {
     match payload {
         // A map that was thrown has its own keys first.
         Some(Value::Map(p)) => {
-            let mut map = p.borrow().clone();
+            let mut map = p.borrow().copied();
             map.reshape();
             for (key, value) in ERROR_KEYS.iter().zip(values.into_iter().flatten()) {
                 map.insert((*key).into(), value);
@@ -1547,8 +1561,8 @@ pub fn error_value(diag: &Diagnostic, payload: Option<Value>) -> Value {
                 let values = values.into_iter().flatten();
                 let known = shapes[with_a_value].get();
                 if known != NONE {
-                    map.fill_known(known, |row| {
-                        row.extend(values);
+                    map.fill_known(known, |map| {
+                        values.for_each(|value| map.push_value(value));
                         Some(())
                     });
                     return;
