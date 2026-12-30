@@ -1,9 +1,26 @@
 [
   {
-    "name": "undo-1",
+    "name": "tlb-base",
     "repository": "cig-script",
-    "commit": "ee8b246885f9a6843e0ea1543e55d2f9209f4d5f",
+    "commit": "4701527fe7e3e33618d6234e166602891505813e",
     "bins": "cig",
-    "trained": true
+    "trained": true,
+    "layouts": {
+      "plain": [],
+      "n32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5"
+      ],
+      "l64": [
+        "-Cllvm-args=-align-loops=64"
+      ],
+      "n16-l32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=4",
+        "-Cllvm-args=-align-loops=32"
+      ],
+      "n32-l64": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5",
+        "-Cllvm-args=-align-loops=64"
+      ]
+    }
   }
 ]
