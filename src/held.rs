@@ -1440,7 +1440,7 @@ impl<K: Kind> Drop for Held<K> {
 /// `at` is a block nobody holds any more, and nobody else calls this for it.
 #[inline(never)]
 unsafe fn last<K: Kind>(at: At<K>) {
-    let _leave = drops::Leave::new();
+    let _level = drops::Level::new();
     /// Gives the block back when it is dropped, after what was in it: also where that
     /// fails.
     struct Back<K: Kind>(At<K>, Layout);

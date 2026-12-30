@@ -27,13 +27,13 @@
 //! | `native.functions`, `.bodies`, `.entries`, `.bytes`, `.made`, `.compiler`, `.from` | what a loaded entry holds: the functions with native code, its loop bodies and typed entries, the length of its code, the time it was made at or before (RFC 3339: its file's time, which a load moves forward once a day), the compiler's version line, and `own-runs`, `another-profile` or `no-profile` |
 //! | `native.asked` | the questions this run asked a compiler while it ran, where it asked any: `at` (the steps it had counted) and `took` (the steps it had counted when it took native code for an answer, or null) |
 //! | `native.entered`, `.steps`, `.closed` | in this run: the functions whose native code was loaded, the steps that code counted, and the ways in it gave back to the bytecode where its guesses failed |
-//! | `timing` | null where the run found no native code, or with the `warm` setting off and nothing decided; else `state` (`checking`, `trial`, `faster`, `same`, `slower`), `run` (`native` or `bytecode`: what this run was told to run on), `timed` (this run's time counts), `native_runs`, `bytecode_runs` and `ratio` (the native code's time over the bytecode's; null before a verdict), `decided` (RFC 3339, or null) and `text` |
+//! | `timing` | null where the run found no native code, or with the `warm` setting off and nothing decided; else `state` (`checking`, `trial`, `faster`, `same`, `slower`), `run` (`native` or `bytecode`: what this run was told to run on), `timed` (this run's time counts), `native_runs`, `bytecode_runs`, `held_to` (what the native code's runs are held to: `runs` on the bytecode, `parts` of themselves for which it was off, the `beginning` of a run that got it on its way, or null where there is nothing yet) and `ratio` (the native code's time over the bytecode's; null before a verdict), `decided` (RFC 3339, or null) and `text` |
 //! | `functions[]` | one for each function that was warm in this run or has native code: `index`, `name`, `line`, `samples`, `steps` (on the bytecode: the samples times 16,381), `body` (`ran`, `loaded`, `not-entered`, `unused` or null), `native_steps`, `entries`, `closed`, `leaves`, `held` (`lost`, `closed`, `left` from earlier runs, or null), `tried` (what the run found when it had the function on its native code and on its bytecode in turns: `at`, the steps it had counted then, `ratio`, its time with the native code over its time without, and `given_up`; or null) and `text` |
 //! | `next[]` | `what` (a word) and `text` for each thing that follows from this run |
 
 use super::run::{AutoLower, ChoiceOutcome, EngineArg};
 use crate::config::Warm;
-use crate::pace::{Path, Stage, Standing, Verdict, CHECKS, MOST};
+use crate::pace::{Held, Path, Stage, Standing, Verdict, CHECKS, MOST};
 use crate::vm::asking::During;
 use crate::vm::feedback::{Body, Profiled, Ran, Told, QUANTUM, WARM};
 use crate::vm::{Unit, Worked};
@@ -161,6 +161,9 @@ pub(crate) enum Asked {
     /// same, for one function to be tried (decision 0023): its index, and
     /// whether the run waited.
     Trying { func: u32, waited: bool },
+    /// The run asked while it ran and had its answers, and found a function warm since: the
+    /// process was started once more, and whether the run waited.
+    More { waited: bool },
 }
 
 /// What a run holds when its work is done ([`explain`] reads it).
@@ -818,7 +821,7 @@ fn native(seen: &Seen) -> Said {
             "not-started",
             "none: its runs agree now, and the process that asks a compiler could not be started. A later run tries again.".to_string(),
         ),
-        Asked::Started { .. } | Asked::Before => said(
+        Asked::Started { .. } | Asked::Before | Asked::More { .. } => said(
             "bytecode",
             "none in this run: every step of it ran on the bytecode.".to_string(),
         ),
@@ -841,29 +844,42 @@ pub(crate) fn paced(standing: &Standing, script: &str) -> Said {
         .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0))
         .map_or(String::new(), |at| at.format(" on %Y-%m-%d").to_string());
     let hundredths = came.ratio.saturating_add(50) / 100;
+    let runs = counted(u64::from(came.native), "run", "runs");
+    let held = match came.held {
+        Held::Runs => format!("{runs} with it and {} without", came.bytecode),
+        Held::Parts => format!("{runs} with it, held to parts of them for which it was off"),
+        Held::Beginning => {
+            format!("{runs} with it, held to how a run began before it was there")
+        }
+    };
     let timed = format!(
-        "it takes {}.{:02} of the time the bytecode takes ({} with it and {} without, timed{day})",
+        "it takes {}.{:02} of the time the bytecode takes ({held}, timed{day})",
         hundredths / 100,
         hundredths % 100,
-        counted(u64::from(came.native), "run", "runs"),
-        came.bytecode,
     );
     match standing.stage {
         Stage::Before => said("not-timed", "no run with it was timed yet.".to_string()),
-        Stage::Checking if standing.native >= CHECKS => said(
+        Stage::Checking if standing.native >= CHECKS && standing.held.is_none() => said(
             "checking",
             format!(
                 "whether it is faster is being timed: {} with it are done, and the next is on the bytecode, to hold them to.",
                 counted(standing.native as u64, "run", "runs"),
             ),
         ),
-        Stage::Landed | Stage::Checking => said(
-            "checking",
-            format!(
-                "whether it is faster is being timed: {} of {CHECKS} runs so far, held to the script's runs from before it was there.",
-                standing.native
-            ),
-        ),
+        Stage::Landed | Stage::Checking => {
+            let held = match standing.held {
+                Some(Held::Runs) => "held to the script's runs from before it was there",
+                _ => "held to parts of them for which it is off",
+            };
+            let runs = match standing.native {
+                more if more >= CHECKS => counted(more as u64, "run", "runs"),
+                so_far => format!("{so_far} of {CHECKS} runs"),
+            };
+            said(
+                "checking",
+                format!("whether it is faster is being timed: {runs} so far, {held}."),
+            )
+        }
         Stage::Trial => said(
             "trial",
             format!(
@@ -1077,6 +1093,16 @@ fn next(seen: &Seen) -> Vec<Said> {
             "this run asked cig-cherry while it ran and ended before there was an answer: where something pays, the next run finds it compiled.".to_string(),
         ));
     }
+    if let Some(Asked::More { waited }) = &seen.asked {
+        let started = match waited {
+            false => "cig-cherry was started once more in the background",
+            true => "cig-cherry was asked once more and this run waited for it (warm = wait)",
+        };
+        out.push(said(
+            "asked-again",
+            format!("a function turned warm after this run last asked, so {started}: where something pays, the next run finds it compiled."),
+        ));
+    }
     if let Some(Asked::Trying { func, waited }) = &seen.asked {
         let started = match waited {
             false => "cig-cherry was started in the background",
@@ -1272,6 +1298,19 @@ pub(crate) fn json(explained: &Explained) -> serde_json::Value {
                 ("timed", Value::from(run.timed)),
                 ("native_runs", Value::from(runs.0)),
                 ("bytecode_runs", Value::from(runs.1)),
+                (
+                    "held_to",
+                    match if decided {
+                        Some(standing.came.held)
+                    } else {
+                        standing.held
+                    } {
+                        None => Value::Null,
+                        Some(Held::Runs) => text("runs"),
+                        Some(Held::Parts) => text("parts"),
+                        Some(Held::Beginning) => text("beginning"),
+                    },
+                ),
                 ("ratio", Value::from(ratio)),
                 ("decided", Value::from(at.map(|at| at.to_rfc3339()))),
                 ("text", text(&said.text)),
