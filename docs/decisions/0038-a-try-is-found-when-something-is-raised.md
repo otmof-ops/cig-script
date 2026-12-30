@@ -40,6 +40,8 @@ Of any other function the VM keeps records, as before, for all of its tries. Tha
 
 `cig_bytecode::Quiet::of` says whether a function is quiet and makes the table, for the VM and for whoever compiles the bytecode. A compiler that leaves the two instructions out where the VM waits for them would send an error past its `try`. So neither has an opinion of its own.
 
+From `cig-native`'s interface 17 on, machine code opens and closes no `try` of a quiet function. Where something is raised in it, it comes back with the pc as before, and that's enough.
+
 ### 4. A tail call makes room first
 
 A tail call puts the new function into the frame of the old one. It did that before it asked for the room that the new one's registers need. If there was none, the error had the old function's pc in the new function's frame, and the table would have been the wrong one. It asks first now. Such an error is offered to the tries of the function that makes the call, as an error about its arguments always was. Only modules written by hand have tail calls.

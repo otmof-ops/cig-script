@@ -173,7 +173,8 @@ pub const LOADS_ON: &str = "Linux and macOS (x86-64, aarch64) and Windows (x86-6
 pub enum Stop {
     /// The bytecode goes on at this pc.
     At(u32),
-    /// A helper raised while the frame's pc was this one.
+    /// A helper raised while the frame's pc was this one. That's all the host is told,
+    /// and by it the host finds the handler that takes the error (interface 17).
     Raised(u32),
     /// A register was not of its proven type when native code read it
     /// from the frame at this pc: a defect in the compiler.

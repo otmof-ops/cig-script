@@ -33,6 +33,15 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A loop that raises in each turn goes on as bytecode** (#388, decision 0008, amended).
+  An error that ends machine code and is caught beside it costs the way out and a way in
+  again. After 64 of them in a loop that does little else, the loop is the bytecode's.
+  Only an error that machine code raised by one of its ways counted for that. Now each
+  does: whoever raised it, and out of a function that machine code called too.
+- **Machine code opens and closes no `try`** (#388, decision 0038). It asked the VM for
+  both ends of each one. An error that leaves machine code says where it was raised, and
+  by that the VM finds the `try` that takes it. `cig-native`'s interface is 17, so machine
+  code that was made for an older one is made again.
 - **A `try` costs nothing until something is raised** (#388, decision 0038). Each
   `try` made a record of where it is and took it away again, though hardly one ever
   sees an error. Now the VM finds the one that takes an error by where that was
