@@ -120,13 +120,14 @@ fn a_loop_in_which_somebody_may_write_to_a_list_has_a_copy() {
 fn a_loop_that_calls_very_many_functions_has_a_copy() {
     for (n, want) in [(8, HOLDS), (40, COPIES)] {
         let mut src = String::from("pull f0(x) { snuff x }\n");
+        // Side by side, and each calls another: a chain of forty is too deep for a
+        // tree-walker without optimization.
         for i in 1..n {
-            src += &format!("pull f{i}(x) {{ snuff f{}(x) + 1 }}\n", i - 1);
+            src += &format!("pull f{i}(x) {{ snuff f{}(x) + 1 }}\n", i / 2);
         }
-        src += &format!(
-            "roll s = 0\nfor x in [1, 2] {{ s += f{}(x) }}\nexhale s\n",
-            n - 1
-        );
+        let all: Vec<String> = (1..n).map(|i| format!("f{i}(x)")).collect();
+        let all = all.join(" + ");
+        src += &format!("roll s = 0\nfor x in [1, 2] {{ s += {all} }}\nexhale s\n");
         script_agrees_under_bodies(&src, 0);
         assert_eq!(known(&src).0, [want], "{n} functions");
     }
