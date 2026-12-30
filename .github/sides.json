@@ -1,9 +1,9 @@
 [
-    {
-        "name": "cc-189b",
-        "repository": "cig-compile",
-        "commit": "2a6ef9dac22250fa7a2d1d9ae1cf28806aaa4a35",
-        "bins": "cigcompile cig-runtime cig-cherry",
-        "trained": false
-    }
+  {
+    "name": "cig-grow3",
+    "repository": "cig-script",
+    "commit": "e7139e63258f51e93a0b26fb87fe4209b5635971",
+    "bins": "cig",
+    "trained": true
+  }
 ]
