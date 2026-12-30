@@ -41,11 +41,11 @@ the release does not publish without one (`tests/release_corpus.rs`,
   and compiled 0.41. Of ten everyday programs `sort` takes 0.66 of the cycles, and all of
   them 0.93 in the mean. What the function sees of the list, errors, `E506` and the step
   budget are what they were.
-- **`json.stringify` writes records in @JSON@ of the time** (#388, decision 0035, amended).
+- **`json.stringify` writes records in two thirds of the time** (#388, decision 0035, amended).
   Most JSON is records with the same keys, one after another. cig put each key in quotes
   anew. Now it keeps the keys of a kind of record as they're written, from its second record
-  on, and it holds nothing while it walks the first 32 levels of a value. Not a byte of any
-  output is another.
+  on, and it holds nothing while it walks the first 32 levels of a value. A document of 300
+  people takes 43 microseconds where it took 66. Not a byte of any output is another.
 - **A loop that hands a function to `map` gets better while it runs** (#388, decision 0017,
   amended). A run that lasts tries whether its native code is faster than its bytecode, and
   takes a better build when there is one. In a loop that has `map`, `filter`, `sort` or
@@ -55,8 +55,8 @@ the release does not publish without one (`tests/release_corpus.rs`,
   pattern, `\w` is any letter of the world. To compile one for all of them took up to a
   millisecond, nearly as long as cig takes to start, and so for each pattern of a script.
   Most texts are ASCII, and for those a pattern has a form of its own now, which takes ten
-  microseconds. A script that asks ten patterns once each takes @TEN@ of the time from its
-  start to its end.
+  microseconds. A script that asks ten patterns once each takes 0.35 of the cycles from its
+  start to its end, and one with a single pattern 0.61.
 - **`range` at the ends of the ints** (#388). `range(-9223372036854775807, 9223372036854775807)`
   is an error now (E512, more than 10,000,000 numbers), and `range(9223372036854775806,
   9223372036854775807, 2)` has one number. Both went on without an end in every release and
