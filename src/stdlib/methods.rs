@@ -5,6 +5,7 @@
 
 use super::b;
 use super::order::compare;
+use super::pieces;
 use crate::diagnostics::{runtime, type_error, Diagnostic};
 use crate::interp::Interp;
 use crate::shape::Entries;
@@ -202,42 +203,41 @@ fn s_len(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::Int(Text::characters(text) as i64))
 }
 fn s_upper(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::str(expect_str(a, 0, "upper", s)?.to_uppercase()))
+    Ok(pieces::upper(expect_text(a, 0, "upper", s)?))
 }
 fn s_lower(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::str(expect_str(a, 0, "lower", s)?.to_lowercase()))
+    Ok(pieces::lower(expect_text(a, 0, "lower", s)?))
 }
 fn s_trim(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::str(expect_str(a, 0, "trim", s)?.trim()))
+    let text = expect_text(a, 0, "trim", s)?;
+    Ok(pieces::within(text, text.trim()))
 }
 fn s_trim_start(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::str(expect_str(a, 0, "trim_start", s)?.trim_start()))
+    let text = expect_text(a, 0, "trim_start", s)?;
+    Ok(pieces::within(text, text.trim_start()))
 }
 fn s_trim_end(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::str(expect_str(a, 0, "trim_end", s)?.trim_end()))
+    let text = expect_text(a, 0, "trim_end", s)?;
+    Ok(pieces::within(text, text.trim_end()))
 }
 fn s_split(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let text = expect_str(a, 0, "split", s)?;
-    let parts: Vec<Value> = match a.get(1) {
-        None => text.split_whitespace().map(Value::str).collect(),
-        Some(_) => {
-            let sep = expect_str(a, 1, "split", s)?;
-            if sep.is_empty() {
-                crate::value::char_strs(text)
-            } else {
-                text.split(sep).map(Value::str).collect()
-            }
-        }
-    };
-    Ok(Value::list(parts))
+    let text = expect_text(a, 0, "split", s)?;
+    if a.len() < 2 {
+        let words = text.split_whitespace();
+        return Ok(Value::list(
+            words.map(|word| pieces::within(text, word)).collect(),
+        ));
+    }
+    let sep = expect_str(a, 1, "split", s)?;
+    Ok(match sep.is_empty() {
+        true => Value::list(crate::value::char_strs(text)),
+        false => pieces::split(text, sep),
+    })
 }
 fn s_lines(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::list(
-        expect_str(a, 0, "lines", s)?
-            .lines()
-            .map(Value::str)
-            .collect(),
-    ))
+    let text = expect_text(a, 0, "lines", s)?;
+    let lines = text.lines().map(|line| pieces::within(text, line));
+    Ok(Value::list(lines.collect()))
 }
 fn s_chars(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::list(crate::value::char_strs(expect_str(
@@ -260,15 +260,21 @@ fn s_ends_with(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic
     ))
 }
 fn s_replace(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::str(expect_str(a, 0, "replace", s)?.replace(
-        expect_str(a, 1, "replace", s)?,
-        expect_str(a, 2, "replace", s)?,
-    )))
+    let text = expect_text(a, 0, "replace", s)?;
+    let what = expect_str(a, 1, "replace", s)?;
+    let with = expect_str(a, 2, "replace", s)?;
+    Ok(match what.is_empty() {
+        true => Value::str(text.replace(what, with)),
+        false => pieces::replace(text, what, with),
+    })
 }
 fn s_find(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "find", s)?;
     let needle = expect_str(a, 1, "find", s)?;
-    Ok(match text.find(needle) {
+    if needle.is_empty() {
+        return Ok(Value::Int(0));
+    }
+    Ok(match pieces::first(text.as_bytes(), needle.as_bytes()) {
         Some(byte) if Text::is_known_one_byte(text) => Value::Int(byte as i64),
         Some(byte) => Value::Int(text[..byte].chars().count() as i64),
         None => Value::Int(-1),
@@ -317,11 +323,14 @@ fn pad(a: &[Value], name: &str, s: Span, left: bool) -> Result<Value, Diagnostic
     if n >= width {
         return Ok(a[0].clone());
     }
-    let padding: String = std::iter::repeat_n(fill, width - n).collect();
-    Ok(Value::str(if left {
-        format!("{padding}{text}")
-    } else {
-        format!("{text}{padding}")
+    Ok(crate::value::build_str(|out| {
+        if !left {
+            out.push_str(text);
+        }
+        out.extend(std::iter::repeat_n(fill, width - n));
+        if left {
+            out.push_str(text);
+        }
     }))
 }
 fn s_pad_left(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
@@ -331,12 +340,10 @@ fn s_pad_right(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic
     pad(a, "pad_right", s, false)
 }
 fn s_reverse(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::str(
-        expect_str(a, 0, "reverse", s)?
-            .chars()
-            .rev()
-            .collect::<String>(),
-    ))
+    let text = expect_str(a, 0, "reverse", s)?;
+    Ok(crate::value::build_str(|out| {
+        out.extend(text.chars().rev())
+    }))
 }
 fn s_is_empty(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::bool(expect_str(a, 0, "is_empty", s)?.is_empty()))
@@ -356,7 +363,7 @@ fn s_count(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::Int(if sub.is_empty() {
         0
     } else {
-        text.matches(sub).count() as i64
+        pieces::count(text, sub) as i64
     }))
 }
 

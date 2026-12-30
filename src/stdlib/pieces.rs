@@ -1,0 +1,231 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! What the methods of a text have in common: how one text is looked for in
+//! another, and how what they find becomes a value.
+//!
+//! - **A search looks at many bytes at once.** The library's own makes a plan for
+//!   what it looks for first, and that takes longer than most texts are.
+//! - **What is all of a text is that text**, and nothing is copied. That's the usual
+//!   case: a name with nothing in it to escape, a line with nothing to trim, a word
+//!   that is in small letters already.
+//! - **One character of one byte** is the one that the thread keeps of it, which
+//!   `s[i]` gives too.
+//! - Any other part is a text of its own. It's known to be one byte a character where
+//!   the whole is, so nobody reads it for that again.
+
+use crate::value::{char_str, Text, Value};
+use memchr::{memchr, memchr_iter, memmem};
+
+/// In a text of no more bytes, one that's longer than a byte is looked for by its
+/// first byte. In a longer one the plan for a search pays.
+const NEAR: usize = 256;
+
+/// Where `what` begins in `text`, the first time. `what` isn't empty.
+#[inline]
+pub(super) fn first(text: &[u8], what: &[u8]) -> Option<usize> {
+    let (&begins, rest) = what.split_first()?;
+    if rest.is_empty() {
+        return memchr(begins, text);
+    }
+    if text.len() > NEAR {
+        return memmem::find(text, what);
+    }
+    let starts = text.get(..=text.len().checked_sub(what.len())?)?;
+    memchr_iter(begins, starts).find(|&at| text.get(at + 1..at + what.len()) == Some(rest))
+}
+
+/// `see` for every place where `what` begins in `text`, first to last. None of them
+/// lies in the one before. `what` isn't empty.
+#[inline]
+fn each(text: &[u8], what: &[u8], mut see: impl FnMut(usize)) {
+    if let [one] = what {
+        return memchr_iter(*one, text).for_each(see);
+    }
+    if text.len() > NEAR {
+        return memmem::find_iter(text, what).for_each(see);
+    }
+    let mut from = 0;
+    while let Some(at) = text.get(from..).and_then(|rest| first(rest, what)) {
+        see(from + at);
+        from += at + what.len();
+    }
+}
+
+/// How often `what`, which isn't empty, comes in `text`.
+pub(super) fn count(text: &str, what: &str) -> usize {
+    if let [one] = what.as_bytes() {
+        return memchr_iter(*one, text.as_bytes()).count();
+    }
+    let mut many = 0;
+    each(text.as_bytes(), what.as_bytes(), |_| many += 1);
+    many
+}
+
+/// The bytes `from..to` of `text`, which begin and end between two characters.
+#[inline]
+pub(super) fn piece(text: &Text, from: usize, to: usize) -> Value {
+    if to - from == text.len() {
+        return Value::Str(Text::clone(text));
+    }
+    match text.as_bytes().get(from..to) {
+        Some(&[one]) => char_str(char::from(one)),
+        _ => Value::Str(Text::part(text, from, to)),
+    }
+}
+
+/// `part`, which is a slice of `text`, as a value.
+#[inline]
+pub(super) fn within(text: &Text, part: &str) -> Value {
+    let from = part.as_ptr() as usize - text.as_ptr() as usize;
+    piece(text, from, from + part.len())
+}
+
+/// What lies between the places where `by`, which isn't empty, comes in `text`.
+pub(super) fn split(text: &Text, by: &str) -> Value {
+    Value::list_with(count(text, by) + 1, |to| {
+        let mut from = 0;
+        each(text.as_bytes(), by.as_bytes(), |at| {
+            to.push(piece(text, from, at));
+            from = at + by.len();
+        });
+        to.push(piece(text, from, text.len()));
+    })
+}
+
+/// `text` with `with` in each place of `what`, which isn't empty.
+pub(super) fn replace(text: &Text, what: &str, with: &str) -> Value {
+    if first(text.as_bytes(), what.as_bytes()).is_none() {
+        return Value::Str(Text::clone(text));
+    }
+    crate::value::build_str(|out| {
+        let mut from = 0;
+        each(text.as_bytes(), what.as_bytes(), |at| {
+            out.push_str(&text[from..at]);
+            out.push_str(with);
+            from = at + what.len();
+        });
+        out.push_str(&text[from..]);
+    })
+}
+
+/// `text` in small letters.
+pub(super) fn lower(text: &Text) -> Value {
+    if !Text::is_one_byte(text) {
+        return Value::str(text.to_lowercase());
+    }
+    if !has(text, u8::is_ascii_uppercase) {
+        return Value::Str(Text::clone(text));
+    }
+    crate::value::build_str(|out| {
+        out.push_str(text);
+        out.make_ascii_lowercase();
+    })
+}
+
+/// `text` in capitals.
+pub(super) fn upper(text: &Text) -> Value {
+    if !Text::is_one_byte(text) {
+        return Value::str(text.to_uppercase());
+    }
+    if !has(text, u8::is_ascii_lowercase) {
+        return Value::Str(Text::clone(text));
+    }
+    crate::value::build_str(|out| {
+        out.push_str(text);
+        out.make_ascii_uppercase();
+    })
+}
+
+/// Whether `is` holds for a byte of `text`. All are asked: sixteen at once are
+/// asked sooner than one after another until it's yes.
+#[inline]
+fn has(text: &str, is: impl Fn(&u8) -> bool) -> bool {
+    text.as_bytes().iter().fold(false, |has, b| has | is(b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Texts and what to look for in them, all lengths around the edges of a search:
+    /// a byte, a block of sixteen or thirty-two, [`NEAR`].
+    fn cases() -> Vec<(String, String)> {
+        let alphabets = ["ab", "a", "abc ,\"", "aé€", "x\u{1F6AC}y"];
+        let mut seed = 7_u64;
+        let mut random = |limit: usize| {
+            seed = seed * 16_807 % 2_147_483_647;
+            seed as usize % limit
+        };
+        let mut made = |chars: &[char], many: usize| -> String {
+            (0..many).map(|_| chars[random(chars.len())]).collect()
+        };
+        let mut all = Vec::new();
+        for alphabet in alphabets {
+            let chars: Vec<char> = alphabet.chars().collect();
+            for many in [
+                0, 1, 2, 3, 7, 15, 16, 17, 31, 33, 64, 85, 86, 128, 255, 256, 257, 600,
+            ] {
+                for what in [1, 2, 3, 5, 17] {
+                    all.push((made(&chars, many), made(&chars, what)));
+                }
+            }
+        }
+        all
+    }
+
+    fn texts(v: &Value) -> Vec<String> {
+        match v {
+            Value::List(items) => items.borrow().iter().map(Value::display).collect(),
+            _ => panic!("no list"),
+        }
+    }
+
+    #[test]
+    fn what_is_found_is_what_the_library_finds() {
+        for (text, what) in cases() {
+            let it = Text::new(&text);
+            let (t, w) = (text.as_bytes(), what.as_bytes());
+            assert_eq!(first(t, w), text.find(&*what), "{what:?} in {text:?}");
+            assert_eq!(count(&text, &what), text.matches(&*what).count());
+            assert_eq!(
+                texts(&split(&it, &what)),
+                text.split(&*what).collect::<Vec<_>>()
+            );
+            for with in ["", "-", "éé", &what] {
+                assert_eq!(
+                    replace(&it, &what, with).display(),
+                    text.replace(&*what, with)
+                );
+            }
+            assert_eq!(lower(&it).display(), text.to_lowercase());
+            assert_eq!(upper(&it).display(), text.to_uppercase());
+        }
+    }
+
+    #[test]
+    fn what_is_all_of_a_text_is_the_text_itself() {
+        let same = |a: &Text, b: &Value| matches!(b, Value::Str(b) if Text::ptr_eq(a, b));
+        let small = Text::new("small letters");
+        assert!(same(&small, &lower(&small)));
+        assert!(!same(&small, &upper(&small)));
+        assert!(same(&small, &replace(&small, "&", "&amp;")));
+        assert!(same(&small, &within(&small, small.trim())));
+        let one = Text::new("x");
+        assert!(same(&one, &piece(&one, 0, 1)));
+        let list = split(&small, ",");
+        assert!(matches!(&list, Value::List(l) if same(&small, &l.borrow()[0])));
+    }
+
+    #[test]
+    fn a_part_is_known_to_be_one_byte_a_character_where_the_whole_is() {
+        let known = |v: &Value| matches!(v, Value::Str(t) if Text::is_known_one_byte(t));
+        let line = Text::new("one,two,three");
+        assert!(Text::is_one_byte(&line));
+        assert!(texts(&split(&line, ",")).len() == 3);
+        assert!(known(&piece(&line, 4, 7)));
+        let other = Text::new("één,twee");
+        assert!(!Text::is_one_byte(&other));
+        assert!(!known(&piece(&other, 0, 5)));
+    }
+}
