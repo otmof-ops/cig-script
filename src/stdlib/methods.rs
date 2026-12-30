@@ -10,10 +10,9 @@ use crate::shape::Entries;
 use crate::syntax::span::Span;
 use crate::value::{
     expect_func, expect_int, expect_key, expect_list, expect_map, expect_str, expect_text, Builtin,
-    Effect, Text, Value,
+    Effect, List, Text, Value,
 };
 use std::cmp::Ordering;
-use std::rc::Rc;
 
 pub static STR: &[Builtin] = &[
     b("string.len", Effect::Pure, 1, Some(1), s_len),
@@ -131,12 +130,15 @@ pub(super) fn str_row(name: &str) -> Option<usize> {
     })
 }
 
+/// The row of [`LIST`] that holds `push`.
+pub(super) const PUSH_ROW: u32 = 2;
+
 /// The row of [`LIST`] that holds the list method `name`.
 pub(super) fn list_row(name: &str) -> Option<usize> {
     Some(match name {
         "len" => 0,
         "is_empty" => 1,
-        "push" => 2,
+        "push" => PUSH_ROW as usize,
         "pop" => 3,
         "insert" => 4,
         "remove" => 5,
@@ -410,7 +412,11 @@ fn l_is_empty(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic>
 }
 fn l_push(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "push", s)?;
-    list.borrow_mut().extend(a[1..].iter().cloned());
+    let mut items = list.borrow_mut();
+    for item in &a[1..] {
+        items.push(item.copy());
+    }
+    drop(items);
     Ok(a[0].clone())
 }
 fn l_pop(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
@@ -474,7 +480,7 @@ fn l_slice(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "slice", s)?;
     let list = list.borrow();
     let (start, end) = slice_bounds(a, list.len(), "slice", s)?;
-    Ok(Value::list(list[start..end].to_vec()))
+    Ok(Value::list_of(list[start..end].iter().map(|v| v.copy())))
 }
 fn l_contains(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let wanted = &a[1];
@@ -501,7 +507,7 @@ fn l_index_of(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic>
     ))
 }
 fn l_map(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let items = expect_list(a, 0, "map", s)?.borrow().clone();
+    let items = expect_list(a, 0, "map", s)?.borrow().to_vec();
     let f = expect_func(a, 1, "map", s)?;
     let mut calls = i.calls(&f, items.len(), s);
     let mut out = Vec::with_capacity(items.len());
@@ -511,7 +517,7 @@ fn l_map(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::list(out))
 }
 fn l_filter(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let items = expect_list(a, 0, "filter", s)?.borrow().clone();
+    let items = expect_list(a, 0, "filter", s)?.borrow().to_vec();
     let f = expect_func(a, 1, "filter", s)?;
     let mut calls = i.calls(&f, items.len(), s);
     let mut out = Vec::new();
@@ -523,7 +529,7 @@ fn l_filter(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::list(out))
 }
 fn l_reduce(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let items = expect_list(a, 0, "reduce", s)?.borrow().clone();
+    let items = expect_list(a, 0, "reduce", s)?.borrow().to_vec();
     let f = expect_func(a, 1, "reduce", s)?;
     let mut calls = i.calls(&f, items.len(), s);
     let mut acc = a[2].clone();
@@ -533,7 +539,7 @@ fn l_reduce(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(acc)
 }
 fn l_each(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let items = expect_list(a, 0, "each", s)?.borrow().clone();
+    let items = expect_list(a, 0, "each", s)?.borrow().to_vec();
     let f = expect_func(a, 1, "each", s)?;
     let mut calls = i.calls(&f, items.len(), s);
     for item in items {
@@ -542,7 +548,7 @@ fn l_each(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::Null)
 }
 fn l_any(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let items = expect_list(a, 0, "any", s)?.borrow().clone();
+    let items = expect_list(a, 0, "any", s)?.borrow().to_vec();
     let f = expect_func(a, 1, "any", s)?;
     let mut calls = i.calls(&f, items.len(), s);
     for item in items {
@@ -553,7 +559,7 @@ fn l_any(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::bool(false))
 }
 fn l_all(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let items = expect_list(a, 0, "all", s)?.borrow().clone();
+    let items = expect_list(a, 0, "all", s)?.borrow().to_vec();
     let f = expect_func(a, 1, "all", s)?;
     let mut calls = i.calls(&f, items.len(), s);
     for item in items {
@@ -564,7 +570,7 @@ fn l_all(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::bool(true))
 }
 fn l_find(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let items = expect_list(a, 0, "find", s)?.borrow().clone();
+    let items = expect_list(a, 0, "find", s)?.borrow().to_vec();
     let f = expect_func(a, 1, "find", s)?;
     let mut calls = i.calls(&f, items.len(), s);
     for item in items {
@@ -600,12 +606,12 @@ fn rank(v: &Value) -> u8 {
     }
 }
 fn l_sort(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let mut items = expect_list(a, 0, "sort", s)?.borrow().clone();
+    let mut items = expect_list(a, 0, "sort", s)?.borrow().to_vec();
     items.sort_by(compare);
     Ok(Value::list(items))
 }
 fn l_sort_by(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let items = expect_list(a, 0, "sort_by", s)?.borrow().clone();
+    let items = expect_list(a, 0, "sort_by", s)?.borrow().to_vec();
     let f = expect_func(a, 1, "sort_by", s)?;
     let mut calls = i.calls(&f, items.len(), s);
     let mut keyed = Vec::with_capacity(items.len());
@@ -617,7 +623,7 @@ fn l_sort_by(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> 
     Ok(Value::list(keyed.into_iter().map(|(_, v)| v).collect()))
 }
 fn l_reverse(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let mut items = expect_list(a, 0, "reverse", s)?.borrow().clone();
+    let mut items = expect_list(a, 0, "reverse", s)?.borrow().to_vec();
     items.reverse();
     Ok(Value::list(items))
 }
@@ -638,7 +644,7 @@ fn l_join(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     }))
 }
 fn l_unique(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let items = expect_list(a, 0, "unique", s)?.borrow().clone();
+    let items = expect_list(a, 0, "unique", s)?.borrow().to_vec();
     let mut out: Vec<Value> = Vec::new();
     for item in items {
         if !out.iter().any(|v| v.equals(&item)) {
@@ -648,7 +654,7 @@ fn l_unique(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::list(out))
 }
 fn l_flatten(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let items = expect_list(a, 0, "flatten", s)?.borrow().clone();
+    let items = expect_list(a, 0, "flatten", s)?.borrow().to_vec();
     let mut out = Vec::new();
     for item in items {
         match item {
@@ -708,7 +714,7 @@ fn l_zip(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         .borrow()
         .iter()
         .zip(y.borrow().iter())
-        .map(|(p, q)| Value::list(vec![p.clone(), q.clone()]))
+        .map(|(p, q)| Value::list_of([p, q].into_iter().map(|v| v.copy())))
         .collect();
     Ok(Value::list(out))
 }
@@ -718,7 +724,7 @@ fn l_enumerate(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic
         .borrow()
         .iter()
         .enumerate()
-        .map(|(i, v)| Value::list(vec![Value::Int(i as i64), v.clone()]))
+        .map(|(i, v)| Value::list_of([Value::Int(i as i64), v.copy()].into_iter()))
         .collect();
     Ok(Value::list(out))
 }
@@ -731,12 +737,14 @@ fn l_chunks(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let out = x
         .borrow()
         .chunks(n as usize)
-        .map(|c| Value::list(c.to_vec()))
+        .map(|c| Value::list_of(c.iter().map(|v| v.copy())))
         .collect();
     Ok(Value::list(out))
 }
 fn l_copy(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::list(expect_list(a, 0, "copy", s)?.borrow().clone()))
+    let list = expect_list(a, 0, "copy", s)?;
+    let items = list.borrow();
+    Ok(Value::list_of(items.iter().map(|v| v.copy())))
 }
 /// A new list of `n` copies of the receiver end to end, as the string's
 /// `repeat` does to its characters. A negative `n` is the error a
@@ -762,12 +770,9 @@ fn l_repeat(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     // refused anything that big, but a pedantic cast here keeps the
     // allocation itself from overflowing `usize` on a 32-bit build.
     let total = (len * n) as usize;
-    let n = n as usize;
-    let mut out = Vec::with_capacity(total);
-    for _ in 0..n {
-        out.extend(items.iter().cloned());
-    }
-    Ok(Value::list(out))
+    Ok(Value::list_with(total, |to| {
+        crate::value::rounds(&items, total, to);
+    }))
 }
 /// A map from each value in the receiver to how many times it appears,
 /// in first-seen order (cig's maps keep insertion order). A list
@@ -817,16 +822,15 @@ fn l_extend(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     // `xs.extend(xs)`: a `borrow_mut` on `xs` below would refuse the
     // second borrow, and a `borrow()` on `ys` after it would refuse the
     // other way round.
-    let appended: Vec<Value> = if Rc::ptr_eq(&xs, &ys) {
-        xs.borrow().clone()
+    let mut appended: Vec<Value> = if List::ptr_eq(xs, ys) {
+        xs.borrow().to_vec()
     } else {
         ys.borrow().iter().cloned().collect()
     };
     let have = xs.borrow().len() as u128;
     crate::value::check_values(have + appended.len() as u128, "extend", s)?;
     let mut inner = xs.borrow_mut();
-    inner.reserve(appended.len());
-    inner.extend(appended);
+    inner.take_from(&mut appended, 0);
     drop(inner);
     Ok(a[0].clone())
 }
@@ -842,21 +846,19 @@ fn m_is_empty(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic>
     ))
 }
 fn m_keys(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::list(
+    Ok(Value::list_of(
         expect_map(a, 0, "keys", s)?
             .borrow()
             .keys()
-            .map(|k| Value::Str(k.clone()))
-            .collect(),
+            .map(|k| Value::Str(k.clone())),
     ))
 }
 fn m_values(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::list(
+    Ok(Value::list_of(
         expect_map(a, 0, "values", s)?
             .borrow()
             .values()
-            .cloned()
-            .collect(),
+            .map(|v| v.copy()),
     ))
 }
 fn m_entries(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
@@ -864,7 +866,7 @@ fn m_entries(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> 
         expect_map(a, 0, "entries", s)?
             .borrow()
             .iter()
-            .map(|(k, v)| Value::list(vec![Value::Str(k.clone()), v.clone()]))
+            .map(|(k, v)| Value::list_of([Value::Str(k.clone()), v.copy()].into_iter()))
             .collect(),
     ))
 }
@@ -895,14 +897,16 @@ fn m_remove(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 fn m_merge(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let x = expect_map(a, 0, "merge", s)?;
     let y = expect_map(a, 1, "merge", s)?;
-    let mut out = x.borrow().clone();
+    let mut out = x.borrow().copied();
     for (k, v) in y.borrow().iter() {
         out.insert(k.clone(), v.clone());
     }
     Ok(Value::record(out))
 }
 fn m_copy(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::record(expect_map(a, 0, "copy", s)?.borrow().clone()))
+    Ok(Value::record(
+        expect_map(a, 0, "copy", s)?.borrow().copied(),
+    ))
 }
 /// `m.inc(key)` adds 1, `m.inc(key, by)` adds `by`, to the entry at
 /// `key`. A missing entry is created at 0 first, so one lookup covers

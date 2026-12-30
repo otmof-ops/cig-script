@@ -13,27 +13,46 @@
 //! ```text
 //! offset  size
 //!      0     8  count  how many values hold the block             every kind
-//!      8     8         the runtime's own
-//!     16     8  busy   zero while nobody reads or changes it      lists, maps
-//!     24     8  room   how many items the memory at `items` takes
+//!
+//!      8     4  busy   zero while nobody reads or changes it      lists, maps
+//!     12     4  state  zero in a plain block
+//!     48    16  each   the items, as long as the block has room for them
+//!
+//!     16     8  items  the address of the first item              lists
+//!     24     8  len    how many items there are
+//!     32     8  room   how many items the memory at `items` takes
+//!     40     8         the runtime's own
+//!
+//!     16     4         the runtime's own                          maps
+//!     20     4  shape  the map's shape, and two bits: see below
+//!     24     8         the runtime's own
 //!     32     8  items  the address of the first item
-//!     40     8  len    how many items there are
-//!     48     4         the runtime's own                          maps
-//!     52     4  shape  the map's shape, or zero for none
-//!     56     8         the runtime's own
+//!     40     4  len    how many items there are
+//!     44     4         the runtime's own
 //!
 //!     16     8  row    the address of the function's row, or zero functions
 //!     64    16  captured   the variable it captured, of one
 //!     64     8             the address of the first, of several
 //! ```
 //!
+//! A list's items and a map's lie in the block itself or in memory of their own
+//! (since interface 16). Whoever wants one goes to `items`, and never asks which
+//! it is. They can move from the one to the other where an item is added, and
+//! never back.
+//!
+//! **A map's shape and where its items lie are one word.** Its highest bits are
+//! [`SHAPELESS`], where the map has no shape, and [`ELSEWHERE`], where its items don't lie
+//! in the block. So a word that is the same as a shape is that of a map with this shape,
+//! whose first item lies at [`VALUES`], and whoever knew the shape has nothing more to
+//! ask.
+//!
 //! A list's item is a value ([`value::SIZE`](crate::value::SIZE)), and so is
 //! an item of a map that has a shape (since interface 13): one for each key
 //! that the shape has, in the order of those keys, which are nowhere in the
 //! block. An item takes [`ENTRY`] bytes, and its value begins
 //! [`ENTRY_VALUE`] bytes in. A map with no shape keeps its keys beside its
-//! items or all of it somewhere else, and `room`, `items` and `len` say
-//! nothing of which value is under which key.
+//! items or all of it somewhere else, and `items` and `len` say nothing of
+//! which value is under which key.
 //!
 //! A function's row is the program's ([`frames::Functions`]); a value of a
 //! function that is no program's has none. A captured variable takes as much
@@ -60,10 +79,20 @@
 //!   that owns memory with a holder counted for it, then their number to `len`.
 //!   A map gets the shape whose keys the values are under, in that order: the
 //!   one its literal's place in the code has, which is the runtime's word that
-//!   maps of these keys have it. Until all of that is written nothing else of
+//!   maps of these keys have it. (Its items lie in the block, so that is the whole word
+//!   at [`SHAPE`].) Until all of that is written nothing else of
 //!   the runtime is asked, and the block goes nowhere. From then on it is a
-//!   list or a map like any other.
+//!   list or a map like any other. The items of a new one lie in the block, at
+//!   [`VALUES`], where it was asked for with room for no more than [`OWN`].
 //! - It writes nothing else of the block.
+//!
+//! **A block's state** says what has to be done before it is changed (since
+//! interface 16): [`WALKED`], [`LENDS`]. Whoever sets one counts as a reader in `busy`
+//! too, for as long as it is set. So the four bytes at [`BUSY`] say it all: they are
+//! zero, and the block may be changed, or the change is the runtime's. Nobody sets a
+//! state yet, and until somebody does a body needn't ask. A state that matters to who
+//! only reads as well (values that lie otherwise) would need a question of its own at
+//! every read. There is none of that kind yet.
 //!
 //! **Nobody has a list or a map open while native code runs** (since
 //! interface 13): `busy` is zero in every one that a body can reach, when it
@@ -76,14 +105,17 @@
 //! calls no function of a script's while it holds a borrow of a list or a map.
 //!
 //! **Who holds this true.** The parts that are cig's own types are held at
-//! compile time, beside those types. The rest is laid out by Rust's library,
-//! which promises none of it: where a counted pointer keeps its count, a
-//! cell its flag, and a vector its three words. So nothing rests on its
-//! word. Before the runtime lets machine code run it makes a list and a map
-//! and holds their blocks to these constants ([`agrees`]), and a program
-//! whose runtime was laid out otherwise runs on its bytecode.
+//! compile time, beside those types: the blocks of lists and of maps are, since
+//! interface 16, and a text's is ([`mod@text`](crate::text)). The rest is laid out
+//! by Rust's library, which promises none of it: where a counted pointer keeps its
+//! count, and where a cell has its value. So nothing rests on its word. Before the
+//! runtime lets machine code run it makes a variable that is shared and holds its
+//! block to these constants. It has to begin with the count, which goes up with one
+//! holder more and down again ([`counts`]): that is so for a function, a builtin, a
+//! module and a chain as well then, which are counted pointers too. And it has to
+//! have the value where it is looked for ([`shares`]). A program whose runtime was
+//! laid out otherwise runs on its bytecode.
 
-use core::cell::RefCell;
 use core::mem::size_of;
 use std::rc::Rc;
 
@@ -91,24 +123,70 @@ use std::rc::Rc;
 /// value from [`value::OWNS`](crate::value::OWNS) on.
 pub const COUNT: usize = 0;
 
-/// Where a list's or a map's block has a word that is zero while nobody
+/// Where a list's or a map's block has four bytes that are zero while nobody
 /// reads or changes what is in it. No body meets another number there: it is
 /// for a build that looks after itself to see that this is so.
-pub const BUSY: usize = 16;
+pub const BUSY: usize = 8;
 
-/// Where a list's or a map's block says how many items the memory at
-/// [`ITEMS`] has room for.
-pub const ROOM: usize = 24;
+/// Where it has its state, four bytes behind that: zero in a plain block. Who set
+/// one is among those that [`BUSY`] counts, so that is what is asked for.
+pub const STATE: usize = 12;
 
-/// Where a list's or a map's block has the address of its first item. It
-/// is an address even where there is no item, and never zero.
-pub const ITEMS: usize = 32;
+/// The bit of a list's state that says that a loop walks this list itself, and not a
+/// copy: before the list is changed, the loop gets a copy of the items.
+pub const WALKED: u32 = 1;
 
-/// Where a list's or a map's block says how many items there are.
-pub const LEN: usize = 40;
+/// The bit of a list's state that says that the items belong to another list, one that
+/// is walked: this is the head by which the loop finds them.
+pub const LENDS: u32 = 1 << 1;
 
-/// Where a map's block has its shape: four bytes, zero for none.
-pub const SHAPE: usize = 52;
+/// Where a list's block has the address of its first item. It is an address
+/// even where there is no item, and never zero.
+pub const LIST_ITEMS: usize = 16;
+
+/// Where a list's block says how many items there are: a word.
+pub const LIST_LEN: usize = 24;
+
+/// Where a list's block says how many items the memory at [`LIST_ITEMS`] has
+/// room for: a word.
+pub const LIST_ROOM: usize = 32;
+
+/// Where a map's block has the word that says its shape: four bytes. The lower ones of
+/// their bits are the shape ([`SHAPE_BITS`]), and the two above are [`ELSEWHERE`] and
+/// [`SHAPELESS`].
+///
+/// So one compare answers all there is to ask. A body that knows a shape holds the whole
+/// word to it. If they are the same, the map has that shape, and its first value lies at
+/// [`VALUES`] in the block. And no map's word is zero, as the cell of a site is that has met
+/// no map yet. If they aren't, the map may have the shape and its values elsewhere: the
+/// word is compared again without [`ELSEWHERE`], and the address at [`MAP_ITEMS`] says
+/// where the values lie. That one bit is taken off and not the other, or the word of a map
+/// without a shape would be the zero of such a cell.
+pub const SHAPE: usize = 20;
+
+/// The bits of the word at [`SHAPE`] that are the map's shape, zero for none.
+pub const SHAPE_BITS: u32 = (1 << 30) - 1;
+
+/// The bit of the word at [`SHAPE`] that is there where the map's values lie elsewhere than in
+/// its own block. The runtime sets it in the same function that moves them, and it's there
+/// for as long as they are.
+pub const ELSEWHERE: u32 = 1 << 30;
+
+/// The bit of the word at [`SHAPE`] that is there where the map has no shape.
+pub const SHAPELESS: u32 = 1 << 31;
+
+/// Where a map's block has the address of its first item, as a list's has at
+/// [`LIST_ITEMS`].
+pub const MAP_ITEMS: usize = 32;
+
+/// Where a map's block says how many items there are: four bytes.
+pub const MAP_LEN: usize = 40;
+
+/// Where the items of a list or a map lie that has them in its own block.
+pub const VALUES: usize = 48;
+
+/// The most items that a new block has room for in itself.
+pub const OWN: usize = 32;
 
 /// A map's item, which is a value: the bytes from one to the next.
 pub const ENTRY: usize = 16;
@@ -141,17 +219,6 @@ fn address_of<T>(held: &Rc<T>) -> *const u8 {
     unsafe { core::mem::transmute_copy::<Rc<T>, *const u8>(held) }
 }
 
-/// The address of `held`'s block, as native code has it, and the holder that
-/// `held` was goes with it: whoever has the address holds the block from here
-/// on. It is let go of like any other once machine code has written it to a
-/// register, a list or a map, with the tag of its kind.
-#[inline(always)]
-pub fn given_up<T>(held: Rc<T>) -> u64 {
-    let block = address_of(&held);
-    core::mem::forget(held);
-    block as u64
-}
-
 /// Whether the block `held` points to begins with the count of its holders,
 /// as native code takes the block of any value that owns memory to
 /// ([`COUNT`]).
@@ -159,7 +226,7 @@ pub fn counts<T>(held: &Rc<T>) -> bool {
     let block = address_of(held);
     let what = Rc::as_ptr(held).cast::<u8>();
     // The value lies behind the two counts, so the first word is one of them.
-    if (what as usize).checked_sub(block as usize) != Some(BUSY) {
+    if (what as usize).checked_sub(block as usize) != Some(2 * size_of::<usize>()) {
         return false;
     }
     let one = Rc::strong_count(held);
@@ -171,53 +238,6 @@ pub fn counts<T>(held: &Rc<T>) -> bool {
     let counted = first() == one + 1;
     drop(more);
     counted && first() == one
-}
-
-/// Whether the block of `held`, a list or a map, lies as this module says:
-/// its count, its flag, and the vector of its items, which is the first
-/// thing in `T`. `items` is what that vector says of itself: the address of
-/// its first item, how many it has room for, and how many it has.
-///
-/// The answer is worth most for a vector whose three words differ, and
-/// differ from the count. Nothing is changed. A `held` that somebody reads or
-/// changes just now is not as it should be, and the answer is `false`.
-pub fn agrees<T>(held: &Rc<RefCell<T>>, items: (*const u8, usize, usize)) -> bool {
-    const VECTOR: usize = 3 * size_of::<u64>();
-    if size_of::<usize>() != size_of::<u64>()
-        || size_of::<T>() < VECTOR
-        || size_of::<RefCell<T>>() != size_of::<T>() + size_of::<u64>()
-    {
-        return false;
-    }
-    let block = address_of(held);
-    let what = held.as_ptr().cast::<u8>().cast_const();
-    // The flag is the one word of the cell that is not `T`'s: in front of it.
-    if (what as usize).checked_sub(block as usize) != Some(ROOM) || !counts(held) {
-        return false;
-    }
-    // SAFETY: `at` is one of the constants from `BUSY` to `LEN`. The word at
-    // `BUSY` is the cell's flag: the block's 16 bytes of counts end there
-    // (`counts`), `T` begins eight bytes on, and the cell has no other byte.
-    // The three behind it are the first 24 bytes of `T`, a vector: three
-    // words, each written when the vector was made. `held` keeps the block
-    // alive, and nothing writes to it while this reads.
-    let word = |at: usize| unsafe { block.add(at).cast::<usize>().read() };
-    let quiet = word(BUSY) == 0;
-    let read = held.try_borrow().is_ok_and(|_reading| word(BUSY) != 0);
-    let changed = held.try_borrow_mut().is_ok_and(|_changing| word(BUSY) != 0);
-    let (first, room, len) = items;
-    quiet
-        && read
-        && changed
-        && word(ITEMS) == first as usize
-        && word(ROOM) == room
-        && word(LEN) == len
-}
-
-/// Whether the block of `held`, a map, has its shape where native code reads it
-/// ([`SHAPE`]). `shape` is the word the runtime reads it from.
-pub fn says_shape<T>(held: &Rc<RefCell<T>>, shape: *const u32) -> bool {
-    (shape as usize).checked_sub(address_of(held) as usize) == Some(SHAPE)
 }
 
 /// Whether a shared variable lies as native code reads one: `captured` is what
@@ -246,74 +266,7 @@ pub fn shares<C, T, V>(captured: &C, held: &Rc<T>, at: *const V) -> bool {
 mod tests {
     use super::*;
     use crate::text::Text;
-
-    fn list(room: usize, items: &[[u64; 2]]) -> Rc<RefCell<Vec<[u64; 2]>>> {
-        let mut made = Vec::with_capacity(room);
-        made.extend_from_slice(items);
-        Rc::new(RefCell::new(made))
-    }
-
-    fn said(list: &Rc<RefCell<Vec<[u64; 2]>>>) -> (*const u8, usize, usize) {
-        let items = list.borrow();
-        (items.as_ptr().cast(), items.capacity(), items.len())
-    }
-
-    /// The library this crate is built with lays a counted cell of a vector
-    /// out as the constants say. Where this fails, machine code does not run
-    /// and no result is wrong: the constants have to follow the library.
-    #[test]
-    fn a_vector_in_a_counted_cell_lies_as_the_constants_say() {
-        let one = list(7, &[[1, 2], [3, 4], [5, 6]]);
-        let _two = Rc::clone(&one);
-        assert!(agrees(&one, said(&one)));
-        assert!(agrees(&list(0, &[]), (8 as *const u8, 0, 0)));
-    }
-
-    /// Each part of the answer is asked for: with one of them wrong it is no.
-    #[test]
-    fn one_word_that_differs_is_no_agreement() {
-        let one = list(7, &[[1, 2], [3, 4], [5, 6]]);
-        let (first, room, len) = said(&one);
-        assert!(agrees(&one, (first, room, len)));
-        assert!(!agrees(&one, (first.wrapping_add(16), room, len)));
-        assert!(!agrees(&one, (first, room + 1, len)));
-        assert!(!agrees(&one, (first, room, len + 1)));
-        assert!(!agrees(&one, (first, len, room)));
-        let reading = one.borrow();
-        assert!(!agrees(&one, (first, room, len)));
-        drop(reading);
-        let changing = one.borrow_mut();
-        assert!(!agrees(&one, (first, room, len)));
-        drop(changing);
-        assert!(agrees(&one, (first, room, len)));
-        // What is no vector in a cell of one word more than itself.
-        assert!(!agrees(&Rc::new(RefCell::new(5u64)), (first, room, len)));
-    }
-
-    /// A map's shape is one word of its own block, and no other word is.
-    #[test]
-    fn a_shape_is_the_word_at_its_place_in_the_maps_own_block() {
-        #[allow(dead_code)]
-        #[repr(C)]
-        struct Map {
-            row: Vec<[u64; 2]>,
-            kind: u8,
-            shape: u32,
-        }
-        let made = || {
-            Rc::new(RefCell::new(Map {
-                row: Vec::new(),
-                kind: 1,
-                shape: 7,
-            }))
-        };
-        let word = |map: &Rc<RefCell<Map>>| -> *const u32 { &map.borrow().shape };
-        let (one, other) = (made(), made());
-        assert!(says_shape(&one, word(&one)));
-        assert!(!says_shape(&one, word(&one).wrapping_sub(1)));
-        assert!(!says_shape(&one, word(&one).wrapping_add(1)));
-        assert!(!says_shape(&one, word(&other)));
-    }
+    use core::cell::RefCell;
 
     /// What a closure has of a variable: the value, or a shared block.
     #[allow(dead_code)]
@@ -349,24 +302,6 @@ mod tests {
         assert!(!shares(&value, &block, block.as_ptr()));
         // A type with room for a word more has its tag somewhere else.
         assert!(!shares(&(shared, 1u64), &block, block.as_ptr()));
-    }
-
-    /// A block that is given up is held once, by whoever has its address, and
-    /// lies as native code takes it to: empty, with the room it was made with.
-    #[test]
-    fn a_block_that_is_given_up_is_its_address_and_one_holder() {
-        let made = list(3, &[]);
-        let what = Rc::as_ptr(&made);
-        let block = given_up(made) as usize as *const u8;
-        // SAFETY: the list was given up a line ago, so its block is held once and
-        // nobody else reads or writes it. The words are the ones `agrees` asks for.
-        let word = |at: usize| unsafe { block.add(at).cast::<usize>().read() };
-        assert_eq!([COUNT, BUSY, ROOM, LEN].map(word), [1, 0, 3, 0]);
-        assert_eq!(what as usize - block as usize, BUSY);
-        // SAFETY: `what` came from a counted pointer whose one holder is taken
-        // back here, once.
-        let made = unsafe { Rc::from_raw(what) };
-        assert_eq!((Rc::strong_count(&made), made.borrow().len()), (1, 0));
     }
 
     /// Every kind of block begins with its count, whatever is in it.

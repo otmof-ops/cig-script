@@ -27,7 +27,7 @@ use super::b;
 use crate::burn::{Decision, Op};
 use crate::diagnostics::{runtime, type_error, Diagnostic};
 use crate::interp::Interp;
-use crate::shape::{Entries, Key};
+use crate::shape::{Entries, Key, NewEntries};
 use crate::syntax::span::Span;
 use crate::value::{expect_str, opt_map, Builtin, Effect, Value};
 use std::io::{Read, Write};
@@ -2962,7 +2962,7 @@ fn hop_run(
             let err = decode(name, "stderr", &raw.err, Encoding::Lossy, s)?;
             let value = result_map(raw.code, &out, &err, raw.duration_ms, false);
             let base = match &value {
-                Value::Map(m) => m.borrow().clone(),
+                Value::Map(m) => m.borrow().copied(),
                 _ => Entries::unshaped(0),
             };
             if let Err(d) = enforce_contract(i, name, &hop_label(cmd, args), &raw, o, value, s) {
@@ -3356,7 +3356,7 @@ fn keep_as_evidence(
     args: &[String],
     o: &Options,
     judgement: Option<Judgement>,
-    mut base: Entries,
+    mut base: NewEntries,
 ) -> Option<Value> {
     let scratch = crate::burn::overlay::scratch_of(&l.dir);
     let kept = crate::burn::overlay::keep(
@@ -3871,7 +3871,7 @@ fn pipe(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         .collect::<Vec<_>>()
         .join("");
     let mut m = match result_map(codes[last].unwrap_or(-1), &out, &err, duration_ms, false) {
-        Value::Map(m) => m.borrow().clone(),
+        Value::Map(m) => m.borrow().copied(),
         _ => unreachable!(),
     };
     m.insert(

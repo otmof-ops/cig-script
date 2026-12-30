@@ -7,74 +7,61 @@
 //! a value type. Maps keep insertion order so output is deterministic.
 
 use crate::diagnostics::{type_error, Diagnostic};
+use crate::held::{Held, Kind, New, Part, Row, OWN};
 use crate::interp::env::Env;
 use crate::interp::Interp;
 use crate::syntax::ast::{Block, Expr};
 use crate::syntax::span::Span;
 pub use cig_native::text::Text;
 use indexmap::IndexMap;
-use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
-pub type List = Rc<RefCell<Items>>;
-pub type Map = Rc<RefCell<crate::shape::Entries>>;
+pub type List = Held<AList>;
+pub type Map = Held<crate::shape::AMap>;
 
-/// A list's items. It reads and is changed as the `Vec` it holds (it
-/// derefs to it); what it adds is its drop, which is no deeper on the
-/// stack however deep the list is nested ([`crate::drops`]).
-///
-/// Its layout is stated, because native code finds a list's items by it
-/// ([`cig_native::block`]).
-#[derive(Default)]
-#[repr(C)]
-pub struct Items(Vec<Value>, crate::drops::Leave);
+/// A list's items, which are read and changed as the row they are
+/// ([`crate::held::Row`]).
+pub type Items = Part<AList>;
 
-// The vector is the first thing in a list.
-const _: () = assert!(std::mem::offset_of!(Items, 0) == 0);
+/// A block that is a list's: there is nothing beside its items.
+pub enum AList {}
 
-/// Whether a list's block and a map's lie as native code reads them
-/// ([`cig_native::block`]). Rust's library lays a part of each out as it
-/// likes, so this is asked before a program's native code is loaded.
-pub(crate) fn blocks_agree() -> bool {
-    let mut items = Vec::with_capacity(5);
-    items.extend([Value::Int(1), Value::Null]);
-    let said = (items.as_ptr().cast(), items.capacity(), items.len());
-    cig_native::block::agrees(&Rc::new(RefCell::new(Items::from(items))), said)
-        && crate::shape::agrees()
-        && crate::vm::captures_agree()
+impl Kind for AList {
+    type Beside = Nothing;
+    type Width = usize;
 }
 
-impl Drop for Items {
-    #[inline(always)]
-    fn drop(&mut self) {
-        if !crate::drops::enter() {
-            crate::drops::later_all(&mut self.0);
-        }
-    }
-}
+/// What a list has beside its items. (In a build for 32 bits a map has more than fits
+/// there, and the two heads are as long as each other.)
+#[cfg(target_pointer_width = "64")]
+pub type Nothing = ();
+#[cfg(not(target_pointer_width = "64"))]
+pub type Nothing = [u64; 2];
 
 impl std::ops::Deref for Items {
-    type Target = Vec<Value>;
+    type Target = Row<usize>;
 
     #[inline(always)]
-    fn deref(&self) -> &Vec<Value> {
-        &self.0
+    fn deref(&self) -> &Row<usize> {
+        self.row()
     }
 }
 
 impl std::ops::DerefMut for Items {
     #[inline(always)]
-    fn deref_mut(&mut self) -> &mut Vec<Value> {
-        &mut self.0
+    fn deref_mut(&mut self) -> &mut Row<usize> {
+        self.row_mut()
     }
 }
 
-impl From<Vec<Value>> for Items {
-    #[inline(always)]
-    fn from(items: Vec<Value>) -> Items {
-        Items(items, crate::drops::Leave::new())
-    }
+/// Whether the blocks lie as native code reads them ([`cig_native::block`])
+/// where Rust's library has a word in it: how many hold a function, a builtin, a
+/// module or a chain is counted in the library's own block, and so is what a
+/// closure shares. So this is asked before a program's native code is loaded. A
+/// list's block and a map's are cig's own ([`crate::held`]), and so is a text's.
+pub(crate) fn blocks_agree() -> bool {
+    crate::vm::captures_agree()
 }
 
 /// A float in a value: its bits.
@@ -175,12 +162,9 @@ type Pair = (usize, usize);
 /// `a` and `b` as a pair that a walk can come to again, if it can: somebody
 /// else holds one of them too.
 #[inline]
-fn pair_met_again<T>(a: &Rc<T>, b: &Rc<T>) -> Option<Pair> {
-    let is_shared = Rc::strong_count(a) > 1 || Rc::strong_count(b) > 1;
-    is_shared.then_some((
-        Rc::as_ptr(a) as *const () as usize,
-        Rc::as_ptr(b) as *const () as usize,
-    ))
+fn pair_met_again<K: Kind>(a: &Held<K>, b: &Held<K>) -> Option<Pair> {
+    let is_shared = Held::strong_count(a) > 1 || Held::strong_count(b) > 1;
+    is_shared.then_some((Held::address(a), Held::address(b)))
 }
 
 /// So many levels are walked on the stack. What lies deeper has a walk of
@@ -327,7 +311,7 @@ impl<T> Room<T> {
 }
 
 /// A map with nothing in it and room for `room` entries, as a literal's: whoever
-/// asked fills it. It is made in its own block, as [`Value::record_with`] makes one.
+/// asked fills it.
 ///
 /// **Its keys are its shape's,** as those of every new map are, so who writes another
 /// shape to it has said which keys its values are under. More room than a record has
@@ -335,21 +319,13 @@ impl<T> Room<T> {
 #[inline(always)]
 pub(crate) fn new_map(room: usize) -> Map {
     debug_assert!(room <= crate::shape::RECORD);
-    let mut map = Map::default();
-    if let Some(own) = Rc::get_mut(&mut map) {
-        own.get_mut().make_room(room);
-    }
-    map
+    Map::from(crate::shape::Entries::with_capacity(room))
 }
 
 /// A list with nothing in it and room for `room` items, made the same way.
 #[inline(always)]
 pub(crate) fn new_list(room: usize) -> List {
-    let mut list = List::default();
-    if let Some(own) = Rc::get_mut(&mut list) {
-        own.get_mut().0 = Vec::with_capacity(room);
-    }
-    list
+    List::from(New::with_room(room))
 }
 
 /// The list `value` has its items `times` times over, where nobody but `value` holds
@@ -366,7 +342,7 @@ pub(crate) fn repeated(value: &mut Value, times: i64) -> bool {
     let Value::List(list) = value else {
         return false;
     };
-    let Some(items) = Rc::get_mut(list).map(|own| &mut own.get_mut().0) else {
+    let Some(items) = List::get_mut(list) else {
         return false;
     };
     let len = items.len();
@@ -377,23 +353,40 @@ pub(crate) fn repeated(value: &mut Value, times: i64) -> bool {
     if total < len.max(1) || total > MOST || !may_be(total as u128) {
         return false;
     }
-    items.reserve_exact(total - len);
-    let one = match items.as_slice() {
-        [one] => Some(one.copy()),
-        _ => None,
-    };
-    match one {
-        // One loop for each of the kinds that are mostly asked for.
-        Some(Value::Null) => items.resize_with(total, || Value::Null),
-        Some(Value::Int(n)) => items.resize_with(total, || Value::Int(n)),
-        Some(one) => items.resize(total, one),
-        None => {
-            for _ in 1..times {
-                items.extend_from_within(..len);
-            }
+    let (one, many);
+    let round: &[Value] = match &***items {
+        [first] => {
+            one = [first.copy()];
+            &one
         }
+        all => {
+            many = all.to_vec();
+            &many
+        }
+    };
+    if total <= OWN && total > items.capacity() {
+        // A few get a block with room for all of them.
+        let mut all = New::with_room(total);
+        rounds(round, total, all.row_mut());
+        *list = all.into();
+    } else {
+        rounds(round, total - len, items);
     }
     true
+}
+
+/// So many values more in `to`: those of `round`, one round behind the other.
+pub(crate) fn rounds(round: &[Value], more: usize, to: &mut Row<usize>) {
+    let _ = match round {
+        // One loop for each of the kinds that are mostly asked for.
+        [Value::Null] => to.fill(more, |_| Some(Value::Null)),
+        [Value::Int(n)] => to.fill(more, |_| Some(Value::Int(*n))),
+        [one] => to.fill(more, |_| Some(one.copy())),
+        _ => {
+            let mut again = round.iter().cycle();
+            to.fill(more, |_| again.next().map(|v| v.copy()))
+        }
+    };
 }
 
 /// A script-defined function (`pull` or `pack`). A closure is one of
@@ -575,24 +568,48 @@ impl Value {
         Value::Str(Text::new(s.as_ref()))
     }
 
-    pub fn list(items: Vec<Value>) -> Value {
-        Value::list_with(|to| *to = items)
+    /// A list of `items`: a few of them go into the list's own block, and of more
+    /// the memory they lie in is the list's from here on.
+    pub fn list(mut items: Vec<Value>) -> Value {
+        if items.len() <= OWN {
+            return Value::list_from(&mut items, 0);
+        }
+        Value::list_with(0, |to| to.put(items))
     }
 
-    /// A list made in its own block, and filled there.
+    /// A list of the values that `stack` has from the place `at` on, which are taken
+    /// out of it: for whoever can't say how many there will be before they are there.
+    #[inline]
+    pub fn list_from(stack: &mut Vec<Value>, at: usize) -> Value {
+        let many = stack.len().saturating_sub(at);
+        Value::list_with(many, |to| to.take_from(stack, at))
+    }
+
+    /// A list with room for `room` items, made in its own block and filled
+    /// there.
     ///
-    /// `Rc::new` takes what it is to hold as a value: that is put
-    /// together on the stack, eight bytes at a time, and then copied into
-    /// the block sixteen at a time, which a processor cannot forward from
-    /// the stores before it. It waited for them at every list and every
-    /// map a script made, some twelve cycles a copy.
+    /// A list that is put together somewhere else first is written there eight
+    /// bytes at a time, and then copied into the block sixteen at a time, which
+    /// a processor cannot forward from the stores before it. It waited for them
+    /// at every list and every map a script made, some twelve cycles a copy.
     #[inline(always)]
-    pub fn list_with(fill: impl FnOnce(&mut Vec<Value>)) -> Value {
-        let mut list = List::default();
-        if let Some(cell) = Rc::get_mut(&mut list) {
-            fill(&mut cell.get_mut().0);
+    pub fn list_with(room: usize, fill: impl FnOnce(&mut Row<usize>)) -> Value {
+        let mut list = New::with_room(room);
+        fill(list.row_mut());
+        Value::List(list.into())
+    }
+
+    /// A list of what `items` gives, which says how many there are: in one block, if
+    /// they are few.
+    #[inline]
+    pub fn list_of(mut items: impl ExactSizeIterator<Item = Value>) -> Value {
+        let many = items.len();
+        if many > OWN {
+            return Value::list(items.collect());
         }
-        Value::List(list)
+        Value::list_with(many, |to| {
+            let _ = to.fill(many, |_| items.next());
+        })
     }
 
     /// A map of entries made elsewhere, each key copied into a string
@@ -600,55 +617,30 @@ impl Value {
     /// any other has no shape ([`crate::shape::Entries`]). The runtime's
     /// own code builds the entries themselves ([`Value::record`]).
     pub fn map(entries: IndexMap<String, Value>) -> Value {
-        Value::Map(Rc::new(RefCell::new(entries.into())))
+        Value::record(entries.into())
     }
 
     /// A map of entries that carry their shape.
-    pub fn record(entries: crate::shape::Entries) -> Value {
-        Value::Map(Rc::new(RefCell::new(entries)))
-    }
-
-    /// A map made in its own block and filled there, as
-    /// [`Value::list_with`] makes a list. `None` where `fill` gives up.
     #[inline(always)]
-    pub fn record_with(
-        fill: impl FnOnce(&mut crate::shape::Entries) -> Option<()>,
-    ) -> Option<Value> {
-        let mut map = Map::default();
-        fill(Rc::get_mut(&mut map)?.get_mut())?;
-        Some(Value::Map(map))
+    pub fn record(entries: crate::shape::NewEntries) -> Value {
+        Value::Map(entries.into())
     }
 
-    /// The same for what may fail while it fills the map.
+    /// A map that is filled in its own block, by what may fail while it does.
     #[inline]
     pub fn try_record_with<E>(
         fill: impl FnOnce(&mut crate::shape::Entries) -> Result<(), E>,
     ) -> Result<Value, E> {
-        let mut map = Map::default();
-        // Nobody else has it yet.
-        if let Some(own) = Rc::get_mut(&mut map) {
-            fill(own.get_mut())?;
-        }
-        Ok(Value::Map(map))
+        let mut map = crate::shape::Entries::new();
+        fill(&mut map)?;
+        Ok(Value::record(map))
     }
 
     /// [`Value::clone`] made part of the code that asks for it: for the
     /// VM's loop, where a call is as long as the copy.
     #[inline(always)]
     pub(crate) fn copy(&self) -> Value {
-        match self {
-            Value::Null => Value::Null,
-            Value::Bool(b) => Value::Bool(*b),
-            Value::Int(n) => Value::Int(*n),
-            Value::Float(x) => Value::Float(*x),
-            Value::Str(s) => Value::Str(Text::clone(s)),
-            Value::List(l) => Value::List(Rc::clone(l)),
-            Value::Map(m) => Value::Map(Rc::clone(m)),
-            Value::Func(f) => Value::Func(Rc::clone(f)),
-            Value::Builtin(b) => Value::Builtin(Rc::clone(b)),
-            Value::Module(m) => Value::Module(Rc::clone(m)),
-            Value::Chain(c) => Value::Chain(Rc::clone(c)),
-        }
+        crate::held::copy_of(self)
     }
 
     pub fn type_name(&self) -> &'static str {
@@ -754,7 +746,7 @@ impl Value {
             }
             (Value::Str(a), Value::Str(b)) => a == b,
             (Value::List(a), Value::List(b)) => {
-                if Rc::ptr_eq(a, b) {
+                if List::ptr_eq(a, b) {
                     return true;
                 }
                 let again = pair_met_again(a, b);
@@ -766,7 +758,7 @@ impl Value {
                 many == b.len() && all_equal(a.iter().zip(b.iter()), many, again, walk, depth)
             }
             (Value::Map(a), Value::Map(b)) => {
-                if Rc::ptr_eq(a, b) {
+                if Map::ptr_eq(a, b) {
                     return true;
                 }
                 let again = pair_met_again(a, b);
@@ -1080,31 +1072,44 @@ pub(crate) fn letters() -> *const u64 {
 
 /// Every character of `text` as [`char_str`] gives it, first to last.
 pub fn char_strs(text: &str) -> Vec<Value> {
-    let mut out = Vec::new();
-    char_strs_into(text, &mut out);
+    let mut out = Vec::with_capacity(chars_known(text));
+    each_char(text, |c| out.push(c));
     out
 }
 
 /// [`char_strs`] added to `out`.
+pub fn char_strs_into(text: &str, out: &mut Row<usize>) {
+    out.reserve_exact(chars_known(text));
+    each_char(text, |c| out.push(c));
+}
+
+/// How many characters `text` has, as far as room for them is asked for.
 ///
-/// A text of one-byte characters has as many characters as bytes, and
-/// `out` is given room for exactly those. Any other text is not counted
-/// before it is walked (counted on 20,000 two-byte characters, the count
-/// cost 2.2 instructions a character more than the room it saved): `out`
-/// grows as a vector does.
-pub fn char_strs_into(text: &str, out: &mut Vec<Value>) {
+/// A text of one-byte characters has as many characters as bytes, and room
+/// for exactly those is made. Any other text is not counted before it is
+/// walked (counted on 20,000 two-byte characters, the count cost 2.2
+/// instructions a character more than the room it saved): what they are put
+/// into grows as a vector does.
+fn chars_known(text: &str) -> usize {
+    if text.is_ascii() {
+        text.len()
+    } else {
+        0
+    }
+}
+
+/// `put` with every character of `text` as [`char_str`] gives it.
+#[inline(always)]
+fn each_char(text: &str, mut put: impl FnMut(Value)) {
     if text.is_empty() {
         return;
     }
-    if text.is_ascii() {
-        out.reserve_exact(text.len());
-    }
     let shared = ONE_BYTE.try_with(|table| {
         let table = table.get_or_init(one_byte_strs);
-        out.extend(text.chars().map(|c| char_from(table, c)));
+        text.chars().for_each(|c| put(char_from(table, c)));
     });
     if shared.is_err() {
-        out.extend(text.chars().map(fresh_char));
+        text.chars().for_each(|c| put(fresh_char(c)));
     }
 }
 
@@ -1270,9 +1275,14 @@ pub fn expect_num(args: &[Value], i: usize, fname: &str, span: Span) -> Result<f
     }
 }
 
-pub fn expect_list(args: &[Value], i: usize, fname: &str, span: Span) -> Result<List, Diagnostic> {
+pub fn expect_list<'a>(
+    args: &'a [Value],
+    i: usize,
+    fname: &str,
+    span: Span,
+) -> Result<&'a List, Diagnostic> {
     match args.get(i) {
-        Some(Value::List(l)) => Ok(l.clone()),
+        Some(Value::List(l)) => Ok(l),
         Some(other) => Err(arg_type(fname, i, "a list", other, span)),
         None => Err(type_error(format!("{fname}: missing argument {}", i + 1))
             .code("E401")
@@ -1280,9 +1290,14 @@ pub fn expect_list(args: &[Value], i: usize, fname: &str, span: Span) -> Result<
     }
 }
 
-pub fn expect_map(args: &[Value], i: usize, fname: &str, span: Span) -> Result<Map, Diagnostic> {
+pub fn expect_map<'a>(
+    args: &'a [Value],
+    i: usize,
+    fname: &str,
+    span: Span,
+) -> Result<&'a Map, Diagnostic> {
     match args.get(i) {
-        Some(Value::Map(m)) => Ok(m.clone()),
+        Some(Value::Map(m)) => Ok(m),
         Some(other) => Err(arg_type(fname, i, "a map", other, span)),
         None => Err(type_error(format!("{fname}: missing argument {}", i + 1))
             .code("E401")
@@ -1312,12 +1327,12 @@ pub fn opt_str<'a>(
     }
 }
 
-pub fn opt_map(
-    args: &[Value],
+pub fn opt_map<'a>(
+    args: &'a [Value],
     i: usize,
     fname: &str,
     span: Span,
-) -> Result<Option<Map>, Diagnostic> {
+) -> Result<Option<&'a Map>, Diagnostic> {
     match args.get(i) {
         None | Some(Value::Null) => Ok(None),
         _ => expect_map(args, i, fname, span).map(Some),
@@ -1763,13 +1778,10 @@ mod equality_tests {
     fn old_equals(x: &Value, y: &Value, seen: &mut Vec<(usize, usize)>) -> bool {
         match (x, y) {
             (Value::List(a), Value::List(b)) => {
-                if Rc::ptr_eq(a, b) {
+                if List::ptr_eq(a, b) {
                     return true;
                 }
-                let key = (
-                    Rc::as_ptr(a) as *const () as usize,
-                    Rc::as_ptr(b) as *const () as usize,
-                );
+                let key = (List::address(a), List::address(b));
                 if seen.contains(&key) {
                     return true;
                 }
@@ -1781,13 +1793,10 @@ mod equality_tests {
                 eq
             }
             (Value::Map(a), Value::Map(b)) => {
-                if Rc::ptr_eq(a, b) {
+                if Map::ptr_eq(a, b) {
                     return true;
                 }
-                let key = (
-                    Rc::as_ptr(a) as *const () as usize,
-                    Rc::as_ptr(b) as *const () as usize,
-                );
+                let key = (Map::address(a), Map::address(b));
                 if seen.contains(&key) {
                     return true;
                 }
@@ -2112,7 +2121,7 @@ mod equality_tests {
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn what_machine_code_fills_is_what_the_runtime_makes() {
-        use cig_native::{block::given_up, by_hand, value as tags};
+        use cig_native::{by_hand, value as tags};
         let before = crate::drops::alive();
         let held = Value::list(vec![Value::Int(5)]);
         let Value::List(inner) = &held else {
@@ -2123,7 +2132,7 @@ mod equality_tests {
             Value::Int(n) => (tags::INT, *n as u64),
             Value::Float(x) => (tags::FLOAT, x.get().to_bits()),
             Value::Bool(is) => (tags::BOOL, u64::from(is.get())),
-            Value::List(list) => (tags::LIST, given_up(Rc::clone(list))),
+            Value::List(list) => (tags::LIST, List::given_up(List::clone(list))),
             _ => (tags::NULL, 0),
         };
         let put = |tag: u8, block: u64| {
@@ -2142,7 +2151,7 @@ mod equality_tests {
         for n in 0..=values.len() {
             let values = &values[..n];
             let items: Vec<(u8, u64)> = values.iter().map(parts).collect();
-            let block = given_up(super::new_list(n));
+            let block = List::given_up(super::new_list(n));
             by_hand::fills(block, &items, None);
             let (made, own) = (put(tags::LIST, block), Value::list(values.to_vec()));
             assert_eq!(made.repr(), own.repr());
@@ -2150,7 +2159,10 @@ mod equality_tests {
             let Value::List(made) = &made else {
                 panic!("a list")
             };
-            assert_eq!((Rc::strong_count(made), made.borrow().capacity()), (1, n));
+            assert_eq!((List::strong_count(made), made.borrow().capacity()), (1, n));
+            // Its items are where a body may take them to be without a look.
+            let values_at = block + cig_native::block::VALUES as u64;
+            assert_eq!(made.borrow().as_ptr() as u64, values_at);
             made.borrow_mut().push(Value::Int(9));
             assert_eq!(made.borrow().len(), n + 1);
 
@@ -2162,9 +2174,13 @@ mod equality_tests {
             let shape = entries.shape();
             let own = Value::record(entries);
             let items: Vec<(u8, u64)> = values.iter().map(parts).collect();
-            let block = given_up(super::new_map(n));
+            let block = Map::given_up(super::new_map(n));
             by_hand::fills(block, &items, Some(shape));
             let made = put(tags::MAP, block);
+            if let Value::Map(made) = &made {
+                let values_at = block + cig_native::block::VALUES as u64;
+                assert_eq!(made.borrow().row().as_ptr() as u64, values_at);
+            }
             assert_eq!(made.repr(), own.repr());
             assert!(made.equals(&own));
             // Both go on to the same shape, and lose a key alike.
@@ -2177,7 +2193,7 @@ mod equality_tests {
             }
             assert_eq!(made.repr(), own.repr());
         }
-        let holders = Rc::strong_count(inner);
+        let holders = List::strong_count(inner);
         assert_eq!(holders, 3, "`held` and the two in `values`");
         drop((values, held));
         assert_eq!(crate::drops::alive(), before);
@@ -2189,7 +2205,7 @@ mod equality_tests {
     fn a_list_repeated_where_it_lies_is_what_the_method_makes() {
         use super::repeated;
         let of = |v: &Value| match v {
-            Value::List(list) => (Rc::strong_count(list), list.borrow().capacity()),
+            Value::List(list) => (List::strong_count(list), list.borrow().capacity()),
             _ => panic!("a list"),
         };
         let kernel = crate::burn::Kernel::ephemeral(crate::burn::Mode::Run);
