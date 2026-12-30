@@ -91,12 +91,12 @@ fn an_error_inside_a_call_in_place_is_the_frames_it_was_raised_in() {
     }
     let every = PLACED[0];
     assert_eq!(every.4, Place::Every);
-    // `pair` and its two calls of `at` are three. `tried` and `sum` are calls:
-    // one has a try and one a loop. Three and three under the first `tried`;
-    // three that end in the error under the second; and in the loop none,
-    // three, and three and three that end in it.
+    // `pair` and its two calls of `at` are three. `sum` is a call: it has a
+    // loop. One and three and three for the first `tried`; one and three that
+    // end in the error for the second; and in the loop none, three, and three
+    // and three that end in it.
     let (_, counts) = placed(&caught, every);
-    assert_eq!(counts, (18, 2));
+    assert_eq!(counts, (20, 2));
 }
 
 #[test]
@@ -217,13 +217,20 @@ fn a_frame_that_holds_more_than_registers_is_never_in_place() {
     // The control: a call in each turn.
     let plain = of("  snuff x\n");
     assert_eq!(placed(&plain, PLACED[0]).1 .0, 5);
-    // A try, a register a closure shares, an open burn, and a loop's nesting.
+    // So is one with a try whose errors are found by where they were raised.
     let a_try = of("  try {\n    snuff x\n  } ashtray e {\n    snuff 0\n  }\n");
+    let a_finally = of("  try {\n    snuff x\n  } finally {\n    x += 1\n  }\n");
+    // A try that the VM keeps a record of, a register a closure shares, an open burn, and a
+    // loop's nesting.
+    let a_record =
+        of("  try {\n    snuff x\n  } finally {\n    x += [1].map(pack(y) => y)[0]\n  }\n");
     let shared = of("  roll n = x\n  stick g = pack() => n\n  n = n + 1\n  snuff g()\n");
     let a_burn = of("  burn {\n    snuff x\n  }\n");
     let a_loop = of("  roll s = 0\n  for k in 0..x {\n    s += k\n  }\n  snuff s\n");
     for (what, src, others) in [
-        ("a try", &a_try, 0),
+        ("a try", &a_try, 5),
+        ("a try with a finally", &a_finally, 5),
+        ("a try with a record", &a_record, 0),
         // `f` isn't, and its own call of `g` is.
         ("a shared register", &shared, 5),
         ("a burn", &a_burn, 0),
@@ -247,6 +254,27 @@ fn a_call_in_place_ends_no_cell_of_its_caller() {
     // `k` is another variable in each turn, with a cell of its own.
     let anew = "pull f(x) {\n  snuff x + 1\n}\npull g(n) {\n  roll t = f(n)\n  for i in 0..n {\n    roll k = i\n    stick see = pack() => k\n    k = k + 1\n    t = t + see()\n  }\n  snuff t\n}\nexhale g(5)\n";
     script_agrees_under_bodies(anew, 0);
+}
+
+/// An error in a call in place is offered to that function's own tries first: its frame is
+/// made then, its catch reads what the function had, and the caller goes on behind the call.
+/// One that goes through its `finally` comes to the caller's.
+#[test]
+fn a_try_of_a_call_in_place_takes_what_is_raised_in_there() {
+    let half = "pull half(x) {\n  if x % 2 == 1 {\n    cough \"odd ${x}\"\n  }\n  snuff x / 2\n}\n";
+    let tried = "pull tried(x) {\n  roll y = x * 10\n  try {\n    y = half(x)\n    y += 1\n  } ashtray e {\n    snuff [x, y, e.message]\n  }\n  snuff y\n}\n";
+    let through =
+        "pull through(xs, i) {\n  try {\n    snuff xs[i]\n  } finally {\n    xs.push(i)\n  }\n}\n";
+    let turns = "stick xs = [7]\nfor i in 0..6 {\n  try {\n    exhale tried(i), through(xs, i * 2)\n  } ashtray e {\n    exhale e.message, e.line, xs\n  }\n}\n";
+    let src = format!("{half}{tried}{through}{turns}");
+    let whole = script_agrees_under_bodies(&src, 0);
+    assert_eq!(whole.lines().count(), 6, "{whole}");
+    for budget in (1..200).step_by(9) {
+        script_agrees_under_bodies(&src, budget);
+    }
+    let (out, (made, stopped)) = placed(&src, PLACED[0]);
+    assert_eq!(out, whole);
+    assert!(made >= 12 && stopped >= 6, "{made} {stopped}");
 }
 
 /// The pcs of the calls by index of function `f`.
@@ -373,7 +401,7 @@ fn a_body_with_a_call_in_place_that_cannot_be_is_not_used() {
     }
     // And a call of a function whose frame holds more than registers.
     for body in [
-        "  try {\n    snuff x\n  } ashtray e {\n    snuff 0\n  }\n",
+        "  try {\n    snuff x\n  } finally {\n    x += [1].map(pack(y) => y)[0]\n  }\n",
         "  roll n = x\n  stick g = pack() => n\n  n = n + 1\n  snuff g()\n",
         "  burn {\n    snuff x\n  }\n",
         "  roll t = 0\n  for i in 0..x {\n    t += i\n  }\n  snuff t\n",

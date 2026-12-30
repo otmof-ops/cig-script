@@ -275,9 +275,8 @@ pub const fn field_cell(shape: u32, offset: u16, place: u16) -> u64 {
         | (place as u64) << (8 * FIELD_PLACE)
 }
 
-/// The size of the helpers' table: 160 bytes, twenty function pointers
-/// of eight bytes each.
-pub const HELPERS_SIZE: usize = 176;
+/// The size of the helpers' table: 23 function pointers of eight bytes each.
+pub const HELPERS_SIZE: usize = 184;
 
 /// Where [`Helpers::run`](crate::Helpers::run) is.
 pub const HELPERS_RUN: usize = 0;
@@ -344,6 +343,24 @@ pub const HELPERS_REPEATED: usize = 160;
 
 /// Where [`Helpers::compares`](crate::Helpers::compares) is.
 pub const HELPERS_COMPARES: usize = 168;
+
+/// Where [`Helpers::builtin`](crate::Helpers::builtin) is.
+pub const HELPERS_BUILTIN: usize = 176;
+
+/// How many values [`Helpers::builtin`](crate::Helpers::builtin) takes.
+pub const BUILTIN_TAKES: usize = 3;
+
+/// In `builtin`'s `tags`, from this bit on: how many values there are.
+pub const BUILTIN_COUNT: u32 = 24;
+
+/// What `builtin` gives in the place of a tag where there is an error, which the host
+/// keeps. No tag is as large, so one comparison says whether there is a value.
+pub const RAISED: u64 = 0x100;
+
+/// What `builtin` gives there where it did nothing: the runtime runs the instruction
+/// another way ([`Helpers::quick`](crate::Helpers::quick),
+/// [`Helpers::run`](crate::Helpers::run)).
+pub const ANOTHER_WAY: u64 = 0x101;
 
 /// What `compares` is asked: whether the two are equal.
 pub const EQUAL: u32 = 0;
@@ -451,5 +468,8 @@ const _: () = {
     assert!(HELPERS_LET_GO == HELPERS_NEW_LIST + 8);
     assert!(HELPERS_REPEATED == HELPERS_LET_GO + 8);
     assert!(HELPERS_COMPARES == HELPERS_REPEATED + 8);
-    assert!(HELPERS_SIZE == HELPERS_COMPARES + 8);
+    assert!(HELPERS_BUILTIN == HELPERS_COMPARES + 8);
+    assert!(HELPERS_SIZE == HELPERS_BUILTIN + 8);
+    // A byte for each value's tag, and one for how many there are.
+    assert!(BUILTIN_COUNT as usize == 8 * BUILTIN_TAKES);
 };

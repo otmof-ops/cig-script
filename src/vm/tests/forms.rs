@@ -11,6 +11,7 @@
 
 use super::loops::{first_tier, mixed_items, second_tier, shown};
 use super::*;
+use crate::stdlib::{parts_by_their_number, Alone, Parts};
 
 /// `add R2, R0, R1` and a `ret`: the program and the instruction.
 fn sum() -> (Rc<Program>, DecodedInstr) {
@@ -389,5 +390,62 @@ fn a_register_moved_to_itself_is_as_it_was_and_one_that_is_not_there_is_refused(
         let proto = prog.funcs.get(0).expect("loaded");
         assert_eq!(first_tier(&mut short[..], proto, &d), None, "R{a} = R{b}");
         assert_eq!(short[0].repr(), "\"only\"");
+    }
+}
+
+/// A text whose parts machine code has in registers is the one that the interpreter puts
+/// together from the frame, whatever the parts are, and nobody is counted for it.
+#[test]
+fn a_text_made_with_no_frame_is_the_one_the_frame_gives() {
+    let wide = "\u{e9}t\u{e9} ".repeat(700);
+    let long = "x".repeat(3000);
+    let each = [
+        Value::Null,
+        Value::bool(true),
+        Value::Int(i64::MIN),
+        Value::Int(40),
+        Value::float(-0.0),
+        Value::float(1e300),
+        Value::str(""),
+        Value::str("text"),
+        Value::str(&wide),
+        Value::str(&long),
+        Value::list(vec![Value::Int(1), Value::str("two")]),
+        Value::map(Default::default()),
+    ];
+    let mut main = main_fn(4, vec![abc(Op::INTERP_L, 0, 0, 0), ret(0)]);
+    main.constants = vec![Constant::Str("a \u{fc}".into()), Constant::Int(-7)];
+    let list = [
+        Operand::Const(0),
+        Operand::Reg(1),
+        Operand::Const(1),
+        Operand::Reg(2),
+        Operand::Reg(3),
+    ];
+    main.lists = vec![list.to_vec()];
+    let program = program(&module(main));
+    let consts = &program.funcs.get(0).expect("a function").consts;
+    let parts = Alone::text(0, 0).expect("a number").number();
+    let parts = parts_by_their_number(parts).expect("a list");
+    for x in &each {
+        for y in &each {
+            // Three values, none of them like another: their order is in the text.
+            let z = Value::str("the last one");
+            let regs = [Value::Null, x.copy(), y.copy(), z.copy()];
+            let want = interpolate_list(&regs[..], consts, &list).expect("a text");
+            let args = [x.copy(), y.copy(), z];
+            let made = made_text(&program, parts, &args).expect("a text");
+            assert_eq!(made.repr(), want.repr());
+            let want = text_of(args.iter().map(Some)).expect("a text");
+            let all = made_text(&program, Parts::All, &args).expect("a text");
+            assert_eq!(all.repr(), want.repr());
+            // One that has to be there and isn't, and none that nobody asks for.
+            assert!(made_text(&program, parts, &args[..2]).is_none());
+        }
+    }
+    for none in [(0, 1), (1, 0)] {
+        let parts = Alone::text(none.0, none.1).expect("a number").number();
+        let parts = parts_by_their_number(parts).expect("a list");
+        assert!(made_text(&program, parts, &[]).is_none(), "{none:?}");
     }
 }
