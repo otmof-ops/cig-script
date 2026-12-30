@@ -31,6 +31,15 @@ value that cannot be indexed at the object, even after a pass has
 replaced either operand with a value made somewhere else. The
 verifier checks every such span lies inside its instruction (V2).
 
+A `finally` is there once for each way out of its `try`, where the
+copies stay small ([decision 0038](decisions/0038-a-try-is-found-when-something-is-raised.md)).
+Each way says so: `leave t2 finally { ... }` in front of the `ret`,
+`break` or `continue` that goes out of the `try` numbered 2, or at the
+end of its body or its `ashtray`, with the copy in its block. What leads
+out of that copy leads on from the end of the `try`. The innermost `try`
+is left first, and the verifier holds the order (V12). The `finally` of
+the `try` itself is for errors then.
+
 The passes today are
 `fold-consts`, `copy-prop`, `fold-consts`, `sccp`, `dead-pure`, in
 that order. Each is read as:
@@ -275,10 +284,12 @@ A `try` is laid out as the format sets out: `try.enter`, the body
 (the handler's range), the `ashtray` block, then the `finally` block,
 each ending with `try.leave`; `break`, `continue` and `snuff` leave
 every `try` they cross first, so each `finally` runs, and a snuffed
-value waits in a register no `finally` writes. Where no `try` of a
-function has a `finally` and none has a burn inside, the VM finds the
-one that takes an error by where that was raised, and a `try` costs
-nothing before that (BYTECODE.md, "Tries that need no record").
+value waits in a register no `finally` writes. A way that has a copy of
+the `finally` closes the `try` (`try.leave 1`) and goes on into the
+copy. Where every `finally` of a function is written out and no `try` of
+it has a burn inside, the VM finds the one that takes an error by where
+that was raised, and a `try` costs nothing before that (BYTECODE.md,
+"Tries that need no record").
 `cough` is `throw`, and
 a builtin, a module or `args` used as a value is `loadg`, read from
 the prelude by name. A burn is its state map, `burn.enter` with its

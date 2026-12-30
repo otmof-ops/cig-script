@@ -267,6 +267,9 @@ jobs:
           for i in 1 2 3; do
             # A try stopped by its time limit can leave dpkg half done: finish it first.
             [ "$i" -eq 1 ] || sudo dpkg --configure -a || true
+            # The runner's own mirror can be there and crawl, and then all three tries wait for
+            # it (2026-12-30). Ubuntu's servers stand behind it in the list.
+            [ "$i" -eq 1 ] || sudo sed -i '/azure\.archive/d' /etc/apt/apt-mirrors.txt || true
             if timeout 90 sudo apt-get -o Acquire::Retries=3 update \
               && timeout 150 sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
                 gcc-arm-linux-gnueabihf libc6-dev-armhf-cross gcc-aarch64-linux-gnu libc6-dev-arm64-cross; then

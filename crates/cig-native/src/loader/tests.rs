@@ -1975,6 +1975,36 @@ pub(crate) mod on_linux {
             0x5D,                               // pop rbp
             0xC3,                               // ret
         ];
+        // Of a function that is called with one argument or two: an int made of their words
+        // and tags, or nothing done where the first is 99.
+        pub const GIVES: &[u8] = &[
+            0x48, 0x89, 0xCA,                   // mov rdx, rcx           ; the first word
+            0x4C, 0x89, 0xC0,                   // mov rax, r8            ; the second
+            0x48, 0xC1, 0xE0, 0x08,             // shl rax, 8
+            0x48, 0x01, 0xC2,                   // add rdx, rax
+            0x0F, 0xB7, 0xC6,                   // movzx eax, si          ; their tags
+            0x48, 0xC1, 0xE0, 0x10,             // shl rax, 16
+            0x48, 0x01, 0xC2,                   // add rdx, rax
+            0x48, 0xC7, 0xC0, 0xF2, 0xFF, 0xFF, 0xFF, // mov rax, -14     ; RETURNED + INT
+            0x48, 0x83, 0xF9, 0x63,             // cmp rcx, 99
+            0x75, 0x07,                         // jne past the next
+            0x48, 0xC7, 0xC0, 0xEF, 0xFF, 0xFF, 0xFF, // mov rax, -17     ; REFUSED
+            0xC3,                               // ret
+        ];
+        // Calls ctx.helpers->run(ctx, 10, 20), and returns 1 whatever comes of it.
+        pub const ASKS: &[u8] = &[
+            0x55,                               // push rbp
+            0x48, 0x89, 0xE5,                   // mov rbp, rsp
+            0x48, 0x8B, 0x47, 0x30,             // mov rax, [rdi+48]      ; helpers
+            0x48, 0x8B, 0x00,                   // mov rax, [rax]         ; helpers->run
+            0xBE, 0x0A, 0x00, 0x00, 0x00,       // mov esi, 10
+            0xBA, 0x14, 0x00, 0x00, 0x00,       // mov edx, 20
+            0xFF, 0xD0,                         // call rax
+            0x48, 0xC7, 0xC0, 0xF2, 0xFF, 0xFF, 0xFF, // mov rax, -14     ; RETURNED + INT
+            0xBA, 0x01, 0x00, 0x00, 0x00,       // mov edx, 1
+            0x5D,                               // pop rbp
+            0xC3,                               // ret
+        ];
     }
 
     /// AAPCS64: ctx in x0, at in w1, result in x0. Each instruction is
@@ -2017,6 +2047,30 @@ pub(crate) mod on_linux {
             0x43, 0x00, 0x80, 0x52, // mov w3, #2      ; dst
             0x00, 0x01, 0x3F, 0xD6, // blr x8
             0xE0, 0x03, 0x00, 0x2A, // mov w0, w0      ; its 0 or 1, as a stop's bits
+            0xFD, 0x7B, 0xC1, 0xA8, // ldp x29, x30, [sp], #16
+            0xC0, 0x03, 0x5F, 0xD6, // ret
+        ];
+        // As on x86-64.
+        pub const GIVES: &[u8] = &[
+            0x28, 0x3C, 0x00, 0x12, // and w8, w1, #0xffff      ; the tags
+            0x69, 0x20, 0x04, 0x8B, // add x9, x3, x4, lsl #8   ; the words
+            0x21, 0x41, 0x08, 0x8B, // add x1, x9, x8, lsl #16
+            0xA0, 0x01, 0x80, 0x92, // mov x0, #-14             ; RETURNED + INT
+            0x7F, 0x8C, 0x01, 0xF1, // cmp x3, #99
+            0x41, 0x00, 0x00, 0x54, // b.ne past the next
+            0x00, 0x02, 0x80, 0x92, // mov x0, #-17             ; REFUSED
+            0xC0, 0x03, 0x5F, 0xD6, // ret
+        ];
+        pub const ASKS: &[u8] = &[
+            0xFD, 0x7B, 0xBF, 0xA9, // stp x29, x30, [sp, #-16]!
+            0xFD, 0x03, 0x00, 0x91, // mov x29, sp
+            0x08, 0x18, 0x40, 0xF9, // ldr x8, [x0, #48]        ; helpers
+            0x08, 0x01, 0x40, 0xF9, // ldr x8, [x8]             ; helpers->run
+            0x41, 0x01, 0x80, 0x52, // mov w1, #10
+            0x82, 0x02, 0x80, 0x52, // mov w2, #20
+            0x00, 0x01, 0x3F, 0xD6, // blr x8
+            0xA0, 0x01, 0x80, 0x92, // mov x0, #-14             ; RETURNED + INT
+            0x21, 0x00, 0x80, 0xD2, // mov x1, #1
             0xFD, 0x7B, 0xC1, 0xA8, // ldp x29, x30, [sp], #16
             0xC0, 0x03, 0x5F, 0xD6, // ret
         ];
@@ -2487,8 +2541,12 @@ pub(crate) mod on_linux {
         fn stand(&mut self, _ctx: &mut Context) {
             asked_for("stand", 0);
         }
-        fn run(&mut self, _ctx: &mut Context, _from: u32, _to: u32) -> Stop {
-            unreachable!("run is not asked for")
+        /// It panics when it is asked for the second time.
+        fn run(&mut self, _ctx: &mut Context, from: u32, to: u32) -> Stop {
+            let before = ASKED.with(|all| all.borrow().iter().any(|(what, _)| *what == "run"));
+            asked_for("run", u64::from(from));
+            assert!(!before, "a run blew up");
+            Stop::At(to)
         }
         fn list(&mut self, _ctx: &mut Context, _reg: u32) -> bool {
             unreachable!("list is not asked for")
@@ -2535,6 +2593,126 @@ pub(crate) mod on_linux {
         fn captured_in(&mut self, _reg: u32, _up: u32) -> *const Held {
             unreachable!("captured_in is not asked for")
         }
+    }
+
+    /// Calls of one body: what each is lent, and what the ones before it gave.
+    struct Lending {
+        each: Vec<Vec<Held>>,
+        gave: Vec<(u8, u64)>,
+    }
+
+    impl InTurn<Making> for Lending {
+        fn lent(&self) -> &[Held] {
+            &self.each[self.gave.len()]
+        }
+        fn gave(&mut self, v: Held, ctx: &mut Context, _host: &mut Making) -> bool {
+            assert!(!ctx.helpers.is_null() && !ctx.host.is_null(), "they stay");
+            self.gave.push((v.tag, v.word));
+            self.gave.len() < self.each.len()
+        }
+    }
+
+    /// The body `calls` called for one after another of `each`: what came of it, what it gave
+    /// before that, and what was asked for meanwhile, the context's pointers and its record
+    /// being as they were.
+    #[allow(clippy::type_complexity)]
+    fn in_turn(
+        calls: &[u8],
+        each: &[&[(u8, u64)]],
+    ) -> (
+        std::thread::Result<Option<u64>>,
+        Vec<(u8, u64)>,
+        Vec<(&'static str, u64)>,
+    ) {
+        let code = armed_with(calls);
+        let held = |values: &&[(u8, u64)]| {
+            let each = values.iter().map(|(tag, word)| Held {
+                tag: *tag,
+                word: *word,
+            });
+            each.collect()
+        };
+        let mut lending = Lending {
+            each: each.iter().map(held).collect(),
+            gave: Vec::new(),
+        };
+        let mut records = [Frame::default(); 2];
+        records[1].marks = HERE;
+        let mut ctx = Context::new(100, 10);
+        ctx.top = &mut records[1];
+        let top = ctx.top;
+        ASKED.with(|all| all.borrow_mut().clear());
+        let came = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            code.enter_each(0, None, &mut lending, &mut ctx, &mut Making)
+        }));
+        assert!(ctx.helpers.is_null() && ctx.host.is_null());
+        assert_eq!(ctx.top, top, "the runtime's record is on top again");
+        let mut asked: Vec<_> = ASKED.with(|all| all.borrow_mut().drain(..).collect());
+        asked.retain(|(what, _)| *what != "drop");
+        (came, lending.gave, asked)
+    }
+
+    #[test]
+    fn calls_in_turn_are_each_lent_their_own_and_end_where_one_gives_no_result() {
+        const INT: u8 = value::INT;
+        // One argument: nobody says anything of a second.
+        let one: &[&[(u8, u64)]] = &[&[(INT, 3)], &[(4, 5)], &[(INT, 7)]];
+        let (came, gave, _) = in_turn(body_code::GIVES, one);
+        assert_eq!(came.expect("no panic"), None);
+        let int = u64::from(INT) << 16;
+        assert_eq!(gave, [(INT, int | 3), (INT, 4 << 16 | 5), (INT, int | 7)]);
+        // Two, each with its own tag and word.
+        let two: &[&[(u8, u64)]] = &[&[(INT, 3), (6, 4)], &[(5, 1), (INT, 2)]];
+        let (came, gave, _) = in_turn(body_code::GIVES, two);
+        assert_eq!(came.expect("no panic"), None);
+        let both = |(a, x): (u64, u64), (b, y): (u64, u64)| (INT, (b << 8 | a) << 16 | y << 8 | x);
+        assert_eq!(
+            gave,
+            [both((INT.into(), 3), (6, 4)), both((5, 1), (INT.into(), 2))]
+        );
+        // The third is refused: two were made, and nobody makes the fourth.
+        let refused: &[&[(u8, u64)]] = &[&[(INT, 1)], &[(INT, 2)], &[(INT, 99)], &[(INT, 4)]];
+        let (came, gave, _) = in_turn(body_code::GIVES, refused);
+        assert_eq!(came.expect("no panic"), Some(layout::REFUSED));
+        assert_eq!(gave.len(), 2);
+    }
+
+    /// What a helper let out is known when the body has returned, and no other call is made.
+    #[test]
+    fn a_panic_in_one_of_the_calls_in_turn_is_the_last_of_them() {
+        let (came, gave, asked) = in_turn(body_code::ASKS, &[&[], &[], &[], &[]]);
+        let payload = came.expect_err("the panic was resumed");
+        let text = payload.downcast_ref::<&'static str>().copied();
+        assert_eq!(text, Some("a run blew up"));
+        // The host stands at the call's record each time before it answers.
+        let once = [("stand", 0), ("run", 10)];
+        assert_eq!((gave.len(), asked), (1, [once, once].concat()));
+    }
+
+    /// Nothing is done where there is no such body, no record, or values that machine code
+    /// takes for something else.
+    #[test]
+    fn calls_in_turn_that_can_not_be_made_are_refused() {
+        /// Asked for nothing.
+        struct Nobody;
+        impl<H: Host> InTurn<H> for Nobody {
+            fn lent(&self) -> &[H::Value] {
+                unreachable!("nothing is called")
+            }
+            fn gave(&mut self, _v: H::Value, _ctx: &mut Context, _host: &mut H) -> bool {
+                unreachable!("nothing is called")
+            }
+        }
+        let code = armed_with(body_code::GIVES);
+        let mut records = [Frame::default(); 2];
+        let mut ctx = Context::new(100, 10);
+        let refused = Some(layout::REFUSED);
+        let no_record = code.enter_each(0, None, &mut Nobody, &mut ctx, &mut Making);
+        ctx.top = &mut records[1];
+        let no_body = code.enter_each(1, None, &mut Nobody, &mut ctx, &mut Making);
+        let mut small = Recording::unscripted();
+        let small = code.enter_each(0, None, &mut Nobody, &mut ctx, &mut small);
+        assert_eq!([no_record, no_body, small], [refused; 3]);
     }
 
     /// What was asked for while the body `calls` ran on a record that machine code
