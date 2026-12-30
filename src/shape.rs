@@ -1209,6 +1209,19 @@ impl Entries {
         NewEntries::with_room(n)
     }
 
+    /// The map of a literal whose shape is known, `to`: `value` gives its `n` values, one for
+    /// each key of the shape and in their order. The tree is asked nothing and no key is
+    /// looked at. `None` where `value` has none to give, or where they are none.
+    #[inline(always)]
+    pub fn literal(
+        to: u32,
+        n: usize,
+        value: impl FnMut(usize) -> Option<Value>,
+    ) -> Option<NewEntries> {
+        debug_assert!(to > EMPTY && n > 0);
+        NewEntries::of(n, Has::Shape(to).of_a_new_block(), value)
+    }
+
     /// The map of a literal with `n` entries, which are put into it next. One that is
     /// written with none, `{}`, is mostly about to get some, and has room for
     /// [`FIRST`].

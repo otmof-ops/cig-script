@@ -54,8 +54,8 @@
 //!
 //! 1. **A `Held` points to a block that is there.** Its pointer came from the
 //!    allocator for the layout that [`layout`] says, and the whole head was
-//!    written before anybody got it ([`New::with_room`]). The count is the
-//!    number of `Held`s: one more is counted before it is made
+//!    written before anybody got it ([`New::with_room`], [`New::of`]). The count is
+//!    the number of `Held`s: one more is counted before it is made
 //!    ([`Held::clone`]), and one that is dropped is taken off. The one that
 //!    finds none left takes the block apart, once ([`last`]).
 //! 2. **The count can't come round to zero under a holder.** It is as wide as an
@@ -980,6 +980,105 @@ impl<K: Kind> New<K> {
             new.moving(|row| row.reserve_exact(room));
         }
         new
+    }
+}
+
+/// A block that has no head yet, and the values that were put into it so far.
+struct Unfinished<K: Kind> {
+    block: NonNull<Head<K>>,
+    room: usize,
+    len: usize,
+}
+
+impl<K: Kind> Unfinished<K> {
+    /// Where the values go: right behind the place of the head.
+    #[inline(always)]
+    fn values(&self) -> NonNull<Value> {
+        // SAFETY: the block is as long as a head and `room` values behind it, so this is an
+        // address in it, or its end.
+        unsafe { self.block.add(1).cast() }
+    }
+}
+
+/// Where somebody has no value to give after all, or fails: what there is goes.
+impl<K: Kind> Drop for Unfinished<K> {
+    #[cold]
+    fn drop(&mut self) {
+        // SAFETY: the first `len` values were written, and nobody else has them. The block
+        // was taken with this layout, and nobody else knows of it.
+        unsafe {
+            std::ptr::slice_from_raw_parts_mut(self.values().as_ptr(), self.len).drop_in_place();
+            dealloc(self.block.as_ptr().cast(), layout::<K>(self.room));
+        }
+    }
+}
+
+impl<K: Kind> New<K> {
+    /// One with `n` values, which `value` gives by their number, and with `beside` beside
+    /// them. Room for more there isn't.
+    ///
+    /// The values are put where they lie, and then the head in front of them, once and
+    /// with all there is to say. So nothing of the block is read back that was written a
+    /// moment ago. A processor waits at each such read, and a program that makes many small
+    /// things would at every one.
+    ///
+    /// `None` where `value` has none to give, and for more values than lie in a block
+    /// ([`OWN`]): then it isn't asked for any.
+    #[inline(always)]
+    pub fn of(
+        n: usize,
+        beside: K::Beside,
+        mut value: impl FnMut(usize) -> Option<Value>,
+    ) -> Option<New<K>> {
+        if n > OWN {
+            return None;
+        }
+        let layout = layout::<K>(n);
+        // SAFETY: a head has more than no bytes, so a block does.
+        let block = unsafe { alloc(layout) }.cast::<Head<K>>();
+        let Some(block) = NonNull::new(block) else {
+            handle_alloc_error(layout)
+        };
+        let mut made = Unfinished {
+            block,
+            room: n,
+            len: 0,
+        };
+        let items = made.values();
+        while made.len < n {
+            let value = value(made.len)?;
+            // SAFETY: the block has room for `n` values from `items` on, and this is one of
+            // the first `n` that was not written yet.
+            unsafe { items.add(made.len).write(value) };
+            made.len += 1;
+        }
+        std::mem::forget(made);
+        // SAFETY: the block is this moment's, and as large and aligned as a head and `n`
+        // values. Those are written, right behind the head, where a row looks for its own.
+        unsafe {
+            block.write(Head {
+                count: Cell::new(1),
+                busy: Cell::new(0),
+                state: Cell::new(0),
+                part: PartHead {
+                    beside,
+                    row: RowHead {
+                        items,
+                        len: K::Width::cut(n),
+                        room: Width::cut(n),
+                        own: Width::cut(n),
+                        _lies: [],
+                    },
+                },
+            });
+        }
+        drops::one_more();
+        let new = New(Held {
+            at: At(block),
+            own: PhantomData,
+        });
+        debug_assert!(K::go_together(&new), "two halves of different things");
+        Some(new)
     }
 }
 

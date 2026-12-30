@@ -78,7 +78,7 @@
 )]
 
 use crate::diagnostics::{internal, usage, Diagnostic};
-use crate::held::Row;
+use crate::held::{New, Row, OWN};
 use crate::interp::ops::{binary, fast_binary, negate, range_fits};
 use crate::interp::{
     arity_mismatch, burn_label, chain_step, char_at, error_value, exhale_part, make_chain, map_key,
@@ -10261,9 +10261,14 @@ fn interpolate_list<R: FrameRegs + ?Sized>(
 /// `listof`'s list: each operand copied into the list it makes.
 #[inline(always)]
 fn list_of<R: FrameRegs + ?Sized>(regs: &R, consts: &[Value], list: &[Operand]) -> Option<Value> {
+    let part = |at: usize| Some(operand(regs, consts, *list.get(at)?)?.copy());
+    if list.len() <= OWN {
+        return Some(Value::List(
+            New::of(list.len(), Default::default(), part)?.into(),
+        ));
+    }
     let mut filled = None;
     let made = Value::list_with(list.len(), |items| {
-        let part = |at: usize| Some(operand(regs, consts, *list.get(at)?)?.copy());
         filled = items.fill(list.len(), part);
     });
     filled.map(|()| made)
@@ -10294,11 +10299,8 @@ fn map_of<R: FrameRegs + ?Sized>(
     if known == shape::NONE {
         return first_map_of(site, list, regs, consts);
     }
-    let mut map = Entries::with_capacity(list.len() / 2);
-    map.fill_known(known, |map| {
-        let value = |at: usize| Some(operand(regs, consts, *list.get(2 * at + 1)?)?.copy());
-        map.fill_values(list.len() / 2, value)
-    })?;
+    let value = |at: usize| Some(operand(regs, consts, *list.get(2 * at + 1)?)?.copy());
+    let map = Entries::literal(known, list.len() / 2, value)?;
     Some(Value::record(map))
 }
 

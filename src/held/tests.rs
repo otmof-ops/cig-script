@@ -393,6 +393,73 @@ fn a_block_with_a_state_is_changed_by_no_way_but_the_door() {
     }
 }
 
+/// What is made with its values in front of its head is what others are: it has them where
+/// they belong, room for no more, and goes with its last holder. Where somebody has a value
+/// less than was said, or fails, what was there goes, and the block with it.
+#[test]
+fn values_that_are_put_down_before_the_head_are_as_any_others() {
+    let (word, ours) = text("ours");
+    let shape = |n: usize| {
+        let mut like = Entries::with_capacity(n);
+        for i in 0..n {
+            like.add_field(&*format!("k{i}"), Value::Null);
+        }
+        like.shape()
+    };
+    let before = alive();
+    for n in 0..=OWN {
+        let value = |at: usize| match at % 2 {
+            0 => Some(word.clone()),
+            _ => Some(Value::Int(at as i64)),
+        };
+        let words = n.div_ceil(2);
+        let made: New<AList> = New::of(n, Default::default(), value).expect("they fit");
+        let list = List::from(made);
+        assert!(in_the_block(&list) && List::strong_count(&list) == 1);
+        assert_eq!((list.borrow().len(), list.borrow().capacity()), (n, n));
+        let same: Vec<Value> = (0..n).filter_map(value).collect();
+        assert_eq!(shown(&list.borrow()), shown(&same));
+        drop(same);
+        assert_eq!(Text::count(&ours), 2 + words);
+        // One more goes where there is room.
+        list.borrow_mut().push(Value::Null);
+        assert_eq!((list.borrow().len(), in_the_block(&list)), (n + 1, false));
+        drop(list);
+        assert_eq!((alive(), Text::count(&ours)), (before, 2));
+        if (1..=RECORD).contains(&n) {
+            let to = shape(n);
+            let map = Map::from(Entries::literal(to, n, value).expect("they fit"));
+            assert!(AMap::go_together(&map.borrow()) && in_the_block(&map));
+            assert_eq!((map.borrow().shape(), map.borrow().len()), (to, n));
+            assert!(!map.borrow().is_elsewhere());
+            map.borrow_mut().add_field("more", Value::Null);
+            assert!(AMap::go_together(&map.borrow()));
+        }
+        // Somebody has no value for a place, or fails there.
+        let to = (1..=RECORD).contains(&n).then(|| shape(n));
+        for gives in 0..n {
+            let some = |at: usize| (at < gives).then(|| word.clone());
+            let there = living();
+            assert!(New::<AList>::of(n, Default::default(), some).is_none());
+            assert!(to.is_none_or(|to| Entries::literal(to, n, some).is_none()));
+            assert_eq!(living(), there, "the block goes with its values");
+            let failed = catch_unwind(AssertUnwindSafe(|| {
+                New::<AList>::of(n, Default::default(), |at| {
+                    assert!(at < gives, "no value for {at}");
+                    Some(word.clone())
+                })
+            }));
+            assert!(failed.is_err() && Text::count(&ours) == 2 && alive() == before);
+        }
+    }
+    let asked = Cell::new(false);
+    let more = New::<AList>::of(OWN + 1, Default::default(), |_| {
+        asked.set(true);
+        None
+    });
+    assert!(more.is_none() && !asked.get());
+}
+
 #[test]
 fn a_failure_while_it_is_read_or_changed_leaves_it_free_and_whole() {
     let (word, ours) = text("ours");
