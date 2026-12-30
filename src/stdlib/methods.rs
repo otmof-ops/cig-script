@@ -602,19 +602,16 @@ fn l_reverse(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> 
 }
 fn l_join(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "join", s)?;
+    let nothing;
     let sep = match a.get(1) {
-        Some(_) => expect_str(a, 1, "join", s)?,
-        None => "",
+        Some(_) => expect_text(a, 1, "join", s)?,
+        None => {
+            nothing = Text::new("");
+            &nothing
+        }
     };
     let items = list.borrow();
-    Ok(crate::value::build_str(|out| {
-        for (n, v) in items.iter().enumerate() {
-            if n > 0 {
-                out.push_str(sep);
-            }
-            v.write_display(out);
-        }
-    }))
+    Ok(pieces::joined(&items, sep))
 }
 fn l_unique(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "unique", s)?.borrow().to_vec();
