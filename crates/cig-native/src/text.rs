@@ -286,17 +286,19 @@ const PIECE: usize = 16 - BYTES % 16;
 #[inline]
 fn copy(s: &[u8], place: &mut [MaybeUninit<u8>]) {
     /// The first `N` bytes and the last `N`, which may be some of the same, if there are
-    /// so many.
+    /// so many: two loads and two stores.
     #[inline(always)]
     fn ends<const N: usize>(s: &[u8], place: &mut [MaybeUninit<u8>]) -> bool {
-        let (Some(first), Some(last)) = (s.first_chunk::<N>(), s.last_chunk::<N>()) else {
+        let Some(behind) = s.len().min(place.len()).checked_sub(N) else {
             return false;
         };
-        if let Some(to) = place.first_chunk_mut::<N>() {
-            *to = first.map(MaybeUninit::new);
-        }
-        if let Some(to) = place.last_chunk_mut::<N>() {
-            *to = last.map(MaybeUninit::new);
+        // SAFETY: both have `N` bytes, and `N` behind the first `behind` ones. What is lent to
+        // be read is never lent to be written.
+        unsafe {
+            let (from, to) = (s.as_ptr(), place.as_mut_ptr().cast::<u8>());
+            let (first, last) = (from.cast::<[u8; N]>(), from.add(behind).cast::<[u8; N]>());
+            to.cast::<[u8; N]>().write(first.read());
+            to.add(behind).cast::<[u8; N]>().write(last.read());
         }
         true
     }
@@ -504,6 +506,26 @@ impl Text {
         rest.ends_here();
         // SAFETY: as in [`Text::new`].
         unsafe { blank.whole() }
+    }
+
+    /// [`Text::read`] for bytes that may be no text.
+    ///
+    /// # Errors
+    ///
+    /// Where they aren't one, the place of the first byte that isn't.
+    #[inline]
+    pub fn from_bytes(s: &[u8]) -> Result<Text, core::str::Utf8Error> {
+        // A byte below 128 is a character by itself.
+        let is_one_byte = s.is_ascii();
+        if !is_one_byte {
+            core::str::from_utf8(s)?;
+        }
+        let mut blank = Blank::new((s.len(), is_one_byte));
+        let mut rest = blank.rest();
+        rest.put(s);
+        rest.ends_here();
+        // SAFETY: as in [`Text::new`]: all that was written was a text, as was just asked.
+        Ok(unsafe { blank.whole() })
     }
 
     /// The text of `parts`, one after another: how long it is comes first, and then each is
