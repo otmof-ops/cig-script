@@ -143,6 +143,14 @@ the release does not publish without one (`tests/release_corpus.rs`,
   Yet take 0.92 of the time in the mean, CD 0.69, List 0.76 and the others 0.93 to 1.03.
   Scripts that are over within 50 ms take what they took. The first question a home ever
   asks takes ten milliseconds less.
+- **A list is sorted by its items** (#388). `sort`, `sort_by`, `min` and `max`
+  put lists and maps in order by the way they print. So `[[10], [9]].sort()` left
+  10 in front of 9, and a key of two parts, `sort_by(pack(p) => [p.city, -p.age])`,
+  gave a wrong order and said nothing. Lists go item by item now and maps entry by
+  entry. Nothing is printed for that any more: 20,000 keys of three parts are sorted
+  in 10 ms and not in 44. A NaN goes behind every other number. Before, a list with
+  NaNs in it came out in no order at all, and from 21 items on cig could crash on it
+  (`E901`). The language's page says what the order is.
 - **Two texts are compared eight bytes at a time in every release for Linux** (#388).
   These releases are linked with musl, whose `memcmp` looks at one byte at a time, and
   every `==` and `<` of two texts, every sort of names and many a look into a map went

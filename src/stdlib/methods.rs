@@ -4,6 +4,7 @@
 //! Methods on strings, lists and maps. Argument 0 is always the receiver.
 
 use super::b;
+use super::order::compare;
 use crate::diagnostics::{runtime, type_error, Diagnostic};
 use crate::interp::Interp;
 use crate::shape::Entries;
@@ -12,7 +13,6 @@ use crate::value::{
     expect_func, expect_int, expect_key, expect_list, expect_map, expect_str, expect_text, Builtin,
     Effect, List, Text, Value,
 };
-use std::cmp::Ordering;
 
 pub static STR: &[Builtin] = &[
     b("string.len", Effect::Pure, 1, Some(1), s_len),
@@ -571,30 +571,6 @@ fn l_find(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::Null)
 }
 
-/// Total order used by `sort`: numbers, then strings, then everything else
-/// by type name, so sorting never fails on mixed lists.
-pub(crate) fn compare(a: &Value, b: &Value) -> Ordering {
-    match (a, b) {
-        (Value::Int(x), Value::Int(y)) => x.cmp(y),
-        (Value::Str(x), Value::Str(y)) => x.cmp(y),
-        (Value::Bool(x), Value::Bool(y)) => x.get().cmp(&y.get()),
-        _ => match (a.as_f64(), b.as_f64()) {
-            (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
-            _ => rank(a).cmp(&rank(b)).then_with(|| a.repr().cmp(&b.repr())),
-        },
-    }
-}
-fn rank(v: &Value) -> u8 {
-    match v {
-        Value::Null => 0,
-        Value::Bool(_) => 1,
-        Value::Int(_) | Value::Float(_) => 2,
-        Value::Str(_) => 3,
-        Value::List(_) => 4,
-        Value::Map(_) => 5,
-        _ => 6,
-    }
-}
 fn l_sort(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let mut items = expect_list(a, 0, "sort", s)?.borrow().to_vec();
     items.sort_by(compare);

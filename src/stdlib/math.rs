@@ -56,7 +56,7 @@ fn extreme(a: &[Value], name: &str, s: Span, want_min: bool) -> Result<Value, Di
                 type_error(format!("{name}: expected numbers, got {}", v.type_name())).at(s),
             );
         }
-        let ord = super::methods::compare(v, &best);
+        let ord = super::order::compare(v, &best);
         if (want_min && ord.is_lt()) || (!want_min && ord.is_gt()) {
             best = v.clone();
         }
