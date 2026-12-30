@@ -980,6 +980,8 @@ open. A lowering writes to them.
   `R(A+1)` and sets `R(A+2)` to 0. `iternext` puts the next item in
   `R(A+3)`, or jumps to `pc + 1 + sBx` when there is none. A change to
   the collection during the loop does not change what it visits.
+  `R(A+1)` is for `iternext` alone: in a loop in which nothing writes to
+  a list it holds the list itself, and no snapshot (decision 0039).
   The loop instructions write `R(A+3)` as a plain register: a cell
   there stays with the closures that captured it.
 - **Data.** `getfield`, `getindex`, `setfield`, `setindex`, `insertmap`
@@ -1081,7 +1083,8 @@ open. A lowering writes to them.
   field, and, in a second tier, what starts a loop (`forprep` on three
   ints, and `iterprep` over a list, a map or a string, which writes its
   snapshot over the one the loop's last run left in `R(A+1)` when
-  nothing else holds that list), `newlist`,
+  nothing else holds that list, and makes none where the loop walks the
+  list itself), `newlist`,
   `appendlist`, `newmap`, `insertmap` with a string key, `setindex` on a
   map with a string key, `interp`, `interp.l`, `listof`, `mapof`, `add`
   of two strings or of two lists, and `callb`, `callm`, `callb.l` and

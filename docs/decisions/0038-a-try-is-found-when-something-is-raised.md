@@ -40,7 +40,7 @@ Of any other function the VM keeps records, as before, for all of its tries. Tha
 
 `cig_bytecode::Quiet::of` says whether a function is quiet and makes the table, for the VM and for whoever compiles the bytecode. A compiler that leaves the two instructions out where the VM waits for them would send an error past its `try`. So neither has an opinion of its own.
 
-From `cig-native`'s interface 17 on, machine code opens and closes no `try` of a quiet function. Where something is raised in it, it comes back with the pc as before, and that's enough.
+From `cig-native`'s interface 16 on, machine code opens and closes no `try` of a quiet function. Where something is raised in it, it comes back with the pc as before, and that's enough.
 
 ### 4. A tail call makes room first
 

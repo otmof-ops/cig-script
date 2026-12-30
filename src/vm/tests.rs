@@ -31,6 +31,7 @@ mod loops;
 mod methods;
 /// Functions whose tries need no record.
 mod quiet;
+mod walks;
 
 // ----- builders --------------------------------------------------------------------
 
@@ -11770,8 +11771,8 @@ fn fast_instr(regs: u32, first: Instr, rest: Vec<Instr>) -> (Rc<Program>, Decode
     (prog, d)
 }
 
-/// The fast `ITERPREP` arm on a list source: `R(A+1)` carries the
-/// snapshot (a fresh list, not the source's `Rc`) and `R(A+2)` is
+/// The fast `ITERPREP` arm on a list source, in a loop that has a copy: `R(A+1)`
+/// carries the snapshot (a fresh list, not the source's `Rc`) and `R(A+2)` is
 /// `Value::Int(0)`. Window and checked slice give the same answer.
 #[test]
 fn fast_iterprep_on_a_list_writes_the_snapshot_and_the_index() {
@@ -11792,6 +11793,7 @@ fn fast_iterprep_on_a_list_writes_the_snapshot_and_the_index() {
         ],
     );
     let proto = prog.funcs.get(0).expect("loaded");
+    proto.hints[0].set(super::walks::COPIES);
     let want_items: Vec<String> = items.iter().map(|v| v.repr()).collect();
     let check = |r1: &Value, r2: &Value, where_: &str, is_fresh: bool| {
         let Value::List(snapshot) = r1 else {

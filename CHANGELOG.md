@@ -51,6 +51,13 @@ the release does not publish without one (`tests/release_corpus.rs`,
     used the processor's string instruction for it. That one goes byte by byte where a block
     moves by less than 64 bytes. A queue of 20,000 items, taken from the front, took 16
     seconds to empty and takes @QUEUE@.
+- **A `for` copies its list only where somebody may write to one** (#388, decision 0039).
+  A loop sees each item as it was when the loop began, so it walked a copy: a block, and a
+  holder more for every item. Where nothing in the loop writes to a list, nor any function
+  that it calls by name, it walks the list itself now. None of the 124 programs that cig is
+  measured with ever needed the copy. Compiled, Bounce of Are We Fast Yet takes 0.65 of the
+  cycles it took, `nbody` 0.86, and walks of a few items 0.76 to 0.95. Interpreted, programs
+  that walk lists take 0.96 in the mean.
 - **A text that grows in a loop is no longer copied each time** (#388, decision 0033).
   `t = t + x`, `t += x` and `t = "${t}..."` made a new text with the old one in it, so
   building one took time by the square of its length. If nobody else holds the text, it's
