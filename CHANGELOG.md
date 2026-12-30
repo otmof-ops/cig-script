@@ -33,6 +33,24 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Four more things that took time by the square of their length don't any more** (#388).
+  They were found by asking of each thing that a script does all day how long it takes for
+  four times as much.
+  - `a = a + [x]` and `a += [x]` copied the whole list each time. If nobody else holds the
+    list, it's made longer where it lies (decision 0033): 80,000 times took 3.5 seconds and
+    takes 0.005.
+  - `xs.unique()` compared each item with all that it had kept. It asks by a hash from the
+    seventeenth kept item on, and says the same: 16,000 records took 1.7 seconds and take
+    0.002.
+  - `t[i]`, `t.len()` and `t.slice(i, j)` walked a text that isn't one byte a character from
+    an end, each time, and one `é` is enough for that. A long text that's asked again
+    remembers where its characters lie (decision 0040): reading 40,000 of them one after
+    another took @IDX@ ms and takes @IDXNEW@, five at a time @SLICE@ and @SLICENEW@.
+  - `xs.remove(0)` still moves the other items down by one place, and does it twenty times
+    faster in the releases for Linux on x86-64. They have a `memmove` of their own, which
+    used the processor's string instruction for it. That one goes byte by byte where a block
+    moves by less than 64 bytes. A queue of 20,000 items, taken from the front, took 16
+    seconds to empty and takes @QUEUE@.
 - **A text that grows in a loop is no longer copied each time** (#388, decision 0033).
   `t = t + x`, `t += x` and `t = "${t}..."` made a new text with the old one in it, so
   building one took time by the square of its length. If nobody else holds the text, it's

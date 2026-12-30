@@ -1,0 +1,152 @@
+# `a = a + [x]` makes a list longer where it lies, if nobody else holds it. Whoever does hold it sees none of
+# that.
+
+# Two names for one list.
+roll a = [1]
+stick same = a
+a = a + [2]
+exhale a, same
+roll all = []
+for i in 0..5 {
+  all.push(a)
+  a = a + [i]
+}
+exhale a, all
+
+# It's put behind itself, once and twice, and nothing is put behind it.
+a = [1, 2]
+a = a + a
+exhale a
+a = a + a + a
+exhale a.len(), a
+a = a + []
+exhale a.len()
+roll none = []
+none = none + none
+exhale none
+
+# A list of the script's own is a new one in each turn.
+for i in 0..3 {
+  roll s = [i]
+  s = s + [i + 1]
+  s = s + [s.len(), s]
+  exhale s
+}
+
+# What a function is given stays the caller's.
+pull longer(xs) {
+  xs = xs + ["more"]
+  xs = xs + ["and more"]
+  snuff xs
+}
+stick given = ["given"]
+exhale longer(given), given, longer(given), given
+exhale longer([]), longer(longer(given)), given
+
+# A field, an item, and a variable that a function shares.
+stick m = {out: [0], list: [[0]]}
+roll was = m.out
+for i in 1..4 {
+  m.out = m.out + [i]
+  m.list[0] = m.list[0] + [i]
+}
+exhale m, was
+roll shared = [0]
+pull add(x) {
+  shared = shared + [x]
+  snuff shared
+}
+stick first = add(1)
+stick second = add(2)
+exhale first, second, shared
+shared = shared + [3]
+exhale first, second, shared, add(4)
+
+# The list that a loop goes over is the one it began with.
+roll walked = [1, 2, 3]
+for x in walked {
+  walked = walked + [x * 10]
+}
+exhale walked
+roll again = [1]
+for x in again { again = again + [x]
+  if again.len() > 5 { exhale "no" } }
+exhale again
+
+# Lists in lists, and what holds them.
+roll rows = []
+roll row = []
+for i in 0..4 {
+  row = row + [i]
+  rows = rows + [row]
+}
+exhale rows, row
+row = []
+exhale rows
+
+# An error in between changes nothing.
+roll left = [1]
+try {
+  left = left + 2
+} ashtray e {
+  exhale e.message, left
+}
+try {
+  left = left + [left.nothing()]
+} ashtray e {
+  exhale left
+}
+
+# A long one.
+roll long = []
+for i in 0..3000 { long = long + [i] }
+stick kept = long
+long = long + [-1]
+exhale long.len(), long.last(), kept.len(), kept.last(), long.sum()
+
+# What `unique` keeps: the first of those that are equal. `1 == 1.0`, and what isn't a number is equal to
+# nothing.
+exhale [3, 1, 3, 2, 1].unique(), [].unique(), ["b", "a", "b"].unique()
+stick numbers = range(30) + [1.0, 2.5, 2.5, 0.0, -0.0, 29, 30, 30.0]
+exhale numbers.unique()
+exhale (numbers.map(pack(x) => x * 1.0) + range(32)).unique()
+stick mixed = range(20) + [null, true, false, null, "1", "", "1", true, [1], [1.0], [1, 2], [2, 1], [1, 2]]
+exhale mixed.unique()
+stick maps = range(20) + [{a: 1, b: 2}, {b: 2, a: 1}, {a: 1}, {a: 1.0, b: 2}, {}, {}, {a: {b: [1]}}, {a: {b: [1]}}]
+exhale maps.unique()
+stick texts = range(200).map(pack(i) => "t${i % 50}")
+exhale texts.unique().len(), texts.unique() == texts.slice(0, 50), texts.slice(0, 60).unique().len()
+stick f = pack(x) => x
+exhale (range(20) + [f, f, longer]).unique().len()
+
+# A text that isn't one byte a character is read by its places from any side, however often.
+stick wide = "a€b".repeat(100)
+roll said = ""
+for i in 0..wide.len() {
+  if i % 37 == 0 { said = said + wide[i] + wide[-1 - i] + wide.slice(i, i + 2) }
+}
+exhale wide.len(), said, wide.slice(298), wide.slice(-4, -1), wide.slice(100, 100), wide.slice(500)
+roll there = 0
+for i in 0..wide.len() {
+  if wide[wide.len() - 1 - i] == "€" { there += 1 }
+}
+exhale there, wide.find("b"), wide.slice(150).len(), wide.reverse().slice(0, 5)
+for at in [300, -301] {
+  try { exhale wide[at] } ashtray e { exhale e.message }
+}
+# It grows, and is read in each turn.
+roll grows = wide
+roll ends = ""
+for i in 0..80 {
+  grows = grows + "é" + str(i % 10)
+  if grows[grows.len() - 2] != "é" or grows[300 + 2 * i + 1] != str(i % 10) { exhale "wrong at ${i}" }
+  if i % 20 == 0 { ends = ends + grows.slice(-3) }
+}
+exhale grows.len(), ends, wide.len(), grows.slice(0, 300) == wide
+# Several of them by turns.
+stick four = range(6).map(pack(i) => "${i}ü".repeat(70 + i))
+roll sum = 0
+for i in 0..70 {
+  for t in four { if t[2 * i + 1] == "ü" and t.len() >= 140 { sum += 1 } }
+}
+exhale sum

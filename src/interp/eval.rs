@@ -1460,7 +1460,8 @@ const WALKED: usize = 64;
 
 /// `s[i]`: the character at `i`, from the end where `i` is negative, as a
 /// string; none past either end. A text that is one byte a character has it
-/// at that byte, and any other is walked as far as it.
+/// at that byte. Any other is walked as far as it where that's near, and
+/// knows where its characters lie where it isn't ([`Text::byte_of`]).
 pub(crate) fn char_at(s: &Text, i: i64) -> Option<Value> {
     // From the start, or how many lie behind it.
     let (from_start, away) = match usize::try_from(i) {
@@ -1474,10 +1475,22 @@ pub(crate) fn char_at(s: &Text, i: i64) -> Option<Value> {
     let c = match (one_byte, from_start) {
         (true, true) => char::from(*s.as_bytes().get(away)?),
         (true, false) => char::from(*s.as_bytes().iter().nth_back(away)?),
-        (false, true) => s.chars().nth(away)?,
-        (false, false) => s.chars().nth_back(away)?,
+        (false, true) if away < WALKED => s.chars().nth(away)?,
+        (false, false) if away < WALKED => s.chars().nth_back(away)?,
+        (false, _) => far_char(s, from_start, away)?,
     };
     Some(crate::value::char_str(c))
+}
+
+/// The character that `away` others lie before, or behind where it isn't
+/// counted `from_start`, in a text that isn't one byte a character.
+#[inline(never)]
+fn far_char(s: &Text, from_start: bool, away: usize) -> Option<char> {
+    let at = match from_start {
+        true => away,
+        false => Text::characters(s).checked_sub(away + 1)?,
+    };
+    s.get(Text::byte_of(s, at)?..)?.chars().next()
 }
 
 pub fn normalize_index(i: i64, len: usize) -> Option<usize> {

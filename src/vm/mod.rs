@@ -87,7 +87,7 @@ use crate::interp::{
 use crate::shape::{self, Entries};
 use crate::syntax::ast::BinOp;
 use crate::syntax::span::Span;
-use crate::value::{text_of, Builtin, FnBody, Function, Text, Value};
+use crate::value::{takes_items, text_of, Builtin, FnBody, Function, Text, Value};
 use cig_bytecode::opcode::{note, Fmt};
 use cig_bytecode::{
     decode_table, verify_function, verify_upvalues, CalleeHead, Constant, DecodedInstr, FuncKind,
@@ -5009,15 +5009,14 @@ impl<T: Tier> Machine<'_, T> {
         Ok(())
     }
 
-    /// Whether `R(r)`, or the cell it carries, was a string that nobody else holds and is
-    /// longer by `more` now ([`Text::push`]). Nothing is changed where it wasn't.
+    /// Whether `R(r)`, or the cell it carries, was a string or a list that nobody else
+    /// holds and is longer by `more` now ([`Text::push`], [`takes_items`]). Nothing is
+    /// changed where it wasn't.
     #[inline(never)]
     fn grows_by(&mut self, base: usize, r: u32, more: &Value) -> bool {
-        let Value::Str(more) = more else {
-            return false;
-        };
-        let push = |place: &mut Value| match place {
-            Value::Str(text) => Text::push_text(text, more),
+        let push = |place: &mut Value| match (place, more) {
+            (Value::Str(text), Value::Str(more)) => Text::push_text(text, more),
+            (Value::List(list), Value::List(more)) => takes_items(list, more),
             _ => false,
         };
         let i = base.saturating_add(r as usize);
@@ -9823,9 +9822,10 @@ fn fast_add<R: FrameRegs + ?Sized>(
 
 /// `R(A) = R(B) + R(C)` for two lists in the fast loop's second tier:
 /// a new list of the left one's items and then the right one's, as
-/// `binary` makes it, in a buffer of exactly their number. `None`, with
-/// nothing written, for any other pair, and for a list that is being
-/// changed at this moment.
+/// `binary` makes it, in a buffer of exactly their number. Where the left
+/// one is A's own and nobody else holds it, it takes the others in
+/// ([`takes_items`]). `None`, with nothing written, for any other pair, and
+/// for a list that is being changed at this moment.
 ///
 /// Marked cold, which it is not, so that the way to it is behind that of two
 /// strings ([`fast_add`]).
@@ -9836,6 +9836,14 @@ fn fast_join<R: FrameRegs + ?Sized>(
     proto: &Proto,
     d: &DecodedInstr,
 ) -> Option<Result<usize, Fault>> {
+    let next = d.pc as usize + d.width as usize;
+    if d.a == d.b_u && d.op == Op::ADD {
+        if let Some((Value::List(list), Value::List(more))) = regs.pair(d.a, d.c) {
+            if takes_items(list, more) {
+                return Some(Ok(next));
+            }
+        }
+    }
     let right = match d.op {
         Op::ADD => regs.reg(d.c)?,
         _ => proto.consts.get(d.c as usize)?,
@@ -9853,7 +9861,7 @@ fn fast_join<R: FrameRegs + ?Sized>(
         })
     };
     put_result(regs, d.a, made);
-    Some(Ok(d.pc as usize + d.width as usize))
+    Some(Ok(next))
 }
 
 /// `callb.l A, B, L` in the fast loop's second tier: a builtin that
@@ -9993,7 +10001,7 @@ fn takes_in<R: FrameRegs + ?Sized>(
     rest: &[Operand],
 ) -> Option<bool> {
     let place = regs.reg_mut(a)?;
-    if !matches!(place, Value::Str(text) if Text::count(text) == 1) {
+    if !matches!(place, Value::Str(text) if Text::is_alone(text)) {
         return Some(false);
     }
     // Taken out, so that the others can be read meanwhile.
