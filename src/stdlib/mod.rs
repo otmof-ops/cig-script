@@ -24,6 +24,7 @@ mod path;
 pub(crate) mod proc;
 mod text;
 mod time;
+mod unique;
 
 use crate::value::{Builtin, Effect, Module, Value};
 use indexmap::IndexMap;

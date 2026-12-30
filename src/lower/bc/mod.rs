@@ -598,6 +598,29 @@ fn writes_only_its_result(kind: &Kind, listed: bool) -> bool {
         }
 }
 
+/// Whether an instruction of this kind may change what a list or a map holds that was
+/// evaluated before it. One that calls may, and one that has a block of its own. Reading,
+/// computing and making a new value don't, and an error that one of those raises comes before
+/// anybody sees the text that they stand in.
+fn may_change_a_value(kind: &Kind) -> bool {
+    !matches!(
+        kind,
+        Kind::Step(_)
+            | Kind::Const(_)
+            | Kind::Prelude(_)
+            | Kind::Load(_)
+            | Kind::Unary(..)
+            | Kind::Binary(..)
+            | Kind::Member { .. }
+            | Kind::Index { .. }
+            | Kind::Key(_)
+            | Kind::Interp(_)
+            | Kind::MakeList(_)
+            | Kind::MakeMap(_)
+            | Kind::Closure(_)
+    )
+}
+
 #[derive(Clone, Copy)]
 struct Label(usize);
 
@@ -2608,10 +2631,11 @@ impl<'c, 'm> FnLower<'c, 'm> {
 
     /// The tree-walker shows each `exhale` part and interpolation piece as
     /// soon as it is evaluated; the instruction shows them all at the end.
-    /// A part that is not a scalar, with a later part after it, is turned
-    /// to text where the tree-walker would have shown it: after the code
-    /// that makes it, or, for a value made elsewhere (a pass replaced the
-    /// read), after the previous part's code, or before the first part's.
+    /// A part that is not a scalar, and that the code of a later part may
+    /// change ([`may_change_a_value`]), is turned to text where the
+    /// tree-walker would have shown it: after the code that makes it, or, for
+    /// a value made elsewhere (a pass replaced the read), after the previous
+    /// part's code, or before the first part's.
     fn schedule_shows(&mut self, b: &Block, j: usize) {
         let i = &b.instrs[j];
         let parts: Vec<ValueId> = match &i.kind {
@@ -2645,14 +2669,18 @@ impl<'c, 'm> FnLower<'c, 'm> {
             let scalar = self.f.vals.get(v.0 as usize).is_some_and(|x| {
                 matches!(x.ty, Ty::Str | Ty::Int | Ty::Float | Ty::Bool | Ty::Null)
             });
-            if n + 1 < parts.len() && !scalar {
+            // What runs between the moment the tree-walker shows it and the instruction.
+            let from = def.or(anchor);
+            let behind = from.and_then(|d| code.iter().position(|c| c.id == d));
+            let later = code.get(behind.map_or(0, |at| at + 1)..);
+            let changes = later.is_some_and(|c| c.iter().any(|c| may_change_a_value(&c.kind)));
+            if n + 1 < parts.len() && !scalar && changes {
                 let at = ((i.id, n), *v);
-                match (def, anchor, code.first()) {
-                    (Some(d), _, _) => self.show_after.entry(d).or_default().push(at),
-                    (None, Some(a), _) => self.show_after.entry(a).or_default().push(at),
-                    (None, None, Some(c)) => self.show_before.entry(c.id).or_default().push(at),
+                match (from, code.first()) {
+                    (Some(d), _) => self.show_after.entry(d).or_default().push(at),
+                    (None, Some(c)) => self.show_before.entry(c.id).or_default().push(at),
                     // No code runs before the instruction: it shows it.
-                    (None, None, None) => {}
+                    (None, None) => {}
                 }
             }
             if def.is_some() {

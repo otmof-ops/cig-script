@@ -33,6 +33,56 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Four more things that took time by the square of their length don't any more** (#388).
+  They were found by asking of each thing that a script does all day how long it takes for
+  four times as much.
+  - `a = a + [x]` and `a += [x]` copied the whole list each time. If nobody else holds the
+    list, it's made longer where it lies (decision 0033): 80,000 times took 3.5 seconds and
+    takes 0.005.
+  - `xs.unique()` compared each item with all that it had kept. It asks by a hash from the
+    seventeenth kept item on, and says the same: 16,000 records took 1.7 seconds and take
+    0.002.
+  - `t[i]`, `t.len()` and `t.slice(i, j)` walked a text that isn't one byte a character from
+    an end, each time, and one `é` is enough for that. A long text that's asked again
+    remembers where its characters lie (decision 0040): reading 40,000 of them one after
+    another took @IDX@ ms and takes @IDXNEW@, five at a time @SLICE@ and @SLICENEW@.
+  - `xs.remove(0)` still moves the other items down by one place, and does it twenty times
+    faster in the releases for Linux on x86-64. They have a `memmove` of their own, which
+    used the processor's string instruction for it. That one goes byte by byte where a block
+    moves by less than 64 bytes. A queue of 20,000 items, taken from the front, took 16
+    seconds to empty and takes @QUEUE@.
+- **A `for` copies its list only where somebody may write to one** (#388, decision 0039).
+  A loop sees each item as it was when the loop began, so it walked a copy: a block, and a
+  holder more for every item. Where nothing in the loop writes to a list, nor any function
+  that it calls by name, it walks the list itself now. None of the 124 programs that cig is
+  measured with ever needed the copy. Compiled, Bounce of Are We Fast Yet takes 0.65 of the
+  cycles it took, `nbody` 0.86, and walks of a few items 0.76 to 0.95. Interpreted, programs
+  that walk lists take 0.96 in the mean.
+- **A text that grows in a loop is no longer copied each time** (#388, decision 0033).
+  `t = t + x`, `t += x` and `t = "${t}..."` made a new text with the old one in it, so
+  building one took time by the square of its length. If nobody else holds the text, it's
+  made longer where it lies now. A script that appends two characters 200,000 times took
+  855 ms and takes 9, and one that puts a number and a comma behind the rest as often took
+  11.6 seconds and takes 0.01. A field (`m.out = m.out + x`) and a variable that a function
+  shares are copied as before.
+- **A text that's put together from parts is written once** (#388, decision 0033).
+  `"item-${i}"` went into a buffer and was copied from there into its own memory. Texts,
+  whole numbers, `true`, `false` and `null` say how long they are, so the text is made
+  that long at once, and each part is written where it stays. A float in a text is no
+  string of its own first. And a text made of parts that are known to be one byte a
+  character knows that too, so `len` and `s[i]` needn't read it. And in `"${a}:${b}"` a
+  part whose kind isn't known is no text of its own first, unless what stands behind it
+  could change it. Sixteen programs that do little else take 0.87 of the cycles in the
+  mean: `"${a} ${b} ${c}"` in a function 0.70, a float in a text 0.88, `"item-${i}"` 0.98.
+- **A loop that raises in each turn goes on as bytecode** (#388, decision 0008, amended).
+  An error that ends machine code and is caught beside it costs the way out and a way in
+  again. After 64 of them in a loop that does little else, the loop is the bytecode's.
+  Only an error that machine code raised by one of its ways counted for that. Now each
+  does: whoever raised it, and out of a function that machine code called too.
+- **Machine code opens and closes no `try`** (#388, decision 0038). It asked the VM for
+  both ends of each one. An error that leaves machine code says where it was raised, and
+  by that the VM finds the `try` that takes it. `cig-native`'s interface is 16, so machine
+  code that was made for an older one is made again.
 - **A run outlives its compiler** (#388, decision 0015). A run asks a compiler for machine
   code while it goes on, and that one takes as much memory as a small script, or more. In a
   container with little memory the kernel ended one of the two, which could be the script:
