@@ -3,7 +3,7 @@
 
 //! Content hashing.
 
-use super::b;
+use super::{alone, b};
 use crate::diagnostics::{runtime, Diagnostic};
 use crate::interp::Interp;
 use crate::syntax::span::Span;
@@ -11,12 +11,12 @@ use crate::value::{expect_str, Builtin, Effect, Value};
 use sha2::{Digest, Sha256};
 
 pub static TABLE: &[Builtin] = &[
-    b("hash.sha256", Effect::Pure, 1, Some(1), sha256),
+    alone("hash.sha256", 1, Some(1), sha256),
     b("hash.sha256_file", Effect::Read, 1, Some(1), sha256_file),
-    b("hash.short", Effect::Pure, 1, Some(2), short),
+    alone("hash.short", 1, Some(2), short),
 ];
 
-fn sha256(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn sha256(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_str(a, 0, "hash.sha256", s)?;
     Ok(Value::str(hex::encode(Sha256::digest(text.as_bytes()))))
 }
@@ -43,7 +43,7 @@ fn sha256_file(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic
 
 /// The first `n` (default 8) hex characters of the SHA-256 of a string:
 /// handy for stable file names.
-fn short(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn short(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_str(a, 0, "hash.short", s)?;
     let n = match a.get(1) {
         Some(_) => crate::value::expect_int(a, 1, "hash.short", s)?.clamp(1, 64) as usize,
