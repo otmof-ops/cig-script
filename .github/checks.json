@@ -1,1 +1,58 @@
-[]
+[
+  {
+    "name": "lints",
+    "repository": "cig-script",
+    "commit": "0db153a4ccf27fb32089f8a89347bf6f69c191bf",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "cargo fmt --all --check\ncargo clippy --locked --workspace --all-targets -- -D warnings\nsudo apt-get update -q > /dev/null; sudo apt-get install -y -q gcc-mingw-w64-x86-64 gcc-arm-linux-gnueabihf libc6-dev-armhf-cross > /dev/null\nrustup target add x86_64-pc-windows-gnu armv7-unknown-linux-musleabihf\ncargo clippy --locked --workspace --lib --bins --target x86_64-pc-windows-gnu -- -D warnings\nCC_armv7_unknown_linux_musleabihf=arm-linux-gnueabihf-gcc cargo check --locked --lib --bins --target armv7-unknown-linux-musleabihf"
+  },
+  {
+    "name": "units",
+    "repository": "cig-script",
+    "commit": "0db153a4ccf27fb32089f8a89347bf6f69c191bf",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "cargo test --locked --no-fail-fast --workspace --lib --bins\ncargo test --locked --workspace --doc"
+  },
+  {
+    "name": "files-l",
+    "repository": "cig-script",
+    "commit": "0db153a4ccf27fb32089f8a89347bf6f69c191bf",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true\ncargo test --locked --no-fail-fast --workspace --test 'l*'"
+  },
+  {
+    "name": "files-rest",
+    "repository": "cig-script",
+    "commit": "0db153a4ccf27fb32089f8a89347bf6f69c191bf",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true\ncargo test --locked --no-fail-fast --workspace --test '[!l]*'"
+  },
+  {
+    "name": "release",
+    "repository": "cig-script",
+    "commit": "0db153a4ccf27fb32089f8a89347bf6f69c191bf",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true\ncargo test --locked --no-fail-fast --release"
+  },
+  {
+    "name": "miri-stacked",
+    "repository": "cig-script",
+    "commit": "0db153a4ccf27fb32089f8a89347bf6f69c191bf",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "rustup toolchain install nightly --profile minimal --component miri,rust-src\ncargo +nightly miri setup\nMIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri test --locked -p cig-native --lib -- text"
+  },
+  {
+    "name": "miri-tree",
+    "repository": "cig-script",
+    "commit": "0db153a4ccf27fb32089f8a89347bf6f69c191bf",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "rustup toolchain install nightly --profile minimal --component miri,rust-src\ncargo +nightly miri setup\nMIRIFLAGS='-Zmiri-disable-isolation -Zmiri-tree-borrows' cargo +nightly miri test --locked -p cig-native --lib -- text"
+  }
+]
