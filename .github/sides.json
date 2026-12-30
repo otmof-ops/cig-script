@@ -1,26 +1,9 @@
 [
-  {
-    "name": "s3-walk",
-    "repository": "cig-script",
-    "commit": "33ba5d1b16cb800a7ea16e96f1a34c3fd51a342f",
-    "bins": "cig",
-    "trained": true,
-    "layouts": {
-      "plain": [],
-      "n32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5"
-      ],
-      "l64": [
-        "-Cllvm-args=-align-loops=64"
-      ],
-      "n16-l32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=4",
-        "-Cllvm-args=-align-loops=32"
-      ],
-      "n32-l64": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5",
-        "-Cllvm-args=-align-loops=64"
-      ]
+    {
+        "name": "s15-walk",
+        "repository": "cig-compile",
+        "commit": "af8817486f84c1bf8ae3f7cb2458beed26cb44c8",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
     }
-  }
 ]
