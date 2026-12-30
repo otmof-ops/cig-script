@@ -90,6 +90,7 @@ use crate::syntax::ast::BinOp;
 use crate::syntax::span::Span;
 use crate::value::{takes_items, text_of, Builtin, FnBody, Function, List, Text, Value};
 use cig_bytecode::opcode::{note, Fmt};
+use cig_bytecode::quiet::Takes;
 use cig_bytecode::{
     decode_table, verify_function, verify_upvalues, CalleeHead, Constant, DecodedInstr, FuncKind,
     Function as BcFunction, HandlerEntry, LineEntry, Op, Operand, ParseError, Quiet, Reader,
@@ -404,7 +405,8 @@ struct Proto {
     handlers: Vec<HandlerEntry>,
     /// Which of them takes an error, by the pc it was raised at: of a function whose
     /// tries need no record ([`Machine::tries`]). Its `try.enter`s and `try.leave`s do
-    /// nothing, and the fast loop hardly reads them ([`Word::leave_out_tries`]).
+    /// nothing, and the fast loop hardly reads them ([`Word::leave_out_tries`]): but for
+    /// the `try.leave`s that end a `finally` in which an error waits.
     quiet: Option<Quiet>,
     /// A bare `burn.op` is allowed anywhere in it (the caller's burn).
     requires_burn: bool,
@@ -435,14 +437,16 @@ impl Proto {
     }
 
     /// A frame of it holds its registers and nothing beside them: no cell, no
-    /// try, no burn and no nesting, since it has no loop. (One that always ends
-    /// in its first turn has no way back and is a loop all the same.) A body may
-    /// have a call of it in place ([`cig_native::Placed`]).
+    /// record of a try, no burn and no nesting, since it has no loop. (One that
+    /// always ends in its first turn has no way back and is a loop all the
+    /// same.) A body may have a call of it in place ([`cig_native::Placed`]).
+    /// An error in there is offered to its own tries first, once its frame is
+    /// made.
     fn is_bare(&self) -> bool {
         let back = |d: &DecodedInstr| jump_target(d).is_some_and(|to| to <= d.pc as usize);
         self.plain
             && !self.loops
-            && self.handlers.is_empty()
+            && (self.handlers.is_empty() || self.quiet.is_some())
             && self.regions.is_empty()
             && !self.code.iter().flatten().any(back)
     }
@@ -2714,8 +2718,9 @@ impl Host for $Host<'_, '_, '_> {
         let new = self.m.frames.iter().rev().take_while(|f| f.called_at().is_some());
         let first = number + 1 - new.count();
         // The calls that ended since let go of the closures they ran. (A call of
-        // a function that captured nothing holds none, and a function that has a
-        // try or a burn is not called by machine code.)
+        // a function that captured nothing holds none. Nothing else is left of one:
+        // machine code calls no function that has a burn or records of its tries,
+        // and an error that waits in a `finally` is gone before the function ends.)
         let ended = self.m.frames.ever(first, known).iter();
         if let Some(ended) = { ended }.find(|f| f.up != NO_UPVALUES) {
             self.m.closures.truncate(ended.up as usize);
@@ -3334,8 +3339,8 @@ fn build(
     let quiet = quiet.filter(|_| !EVERY_TRY_KEPT.with(std::cell::Cell::get));
     let mut words = Word::table(&code, &celled, &f.lists);
     let mut paired = Word::paired(&code, &celled, &f.lists);
-    if quiet.is_some() {
-        Word::leave_out_tries(&mut words, &mut paired);
+    if let Some(quiet) = &quiet {
+        Word::leave_out_tries(&mut words, &mut paired, quiet);
     }
     for d in code.iter_mut().flatten() {
         if d.op == Op::CALLF {
@@ -3720,7 +3725,8 @@ struct Comp {
     line: u32,
 }
 
-/// A try the frame has entered and not yet left.
+/// A try the frame has entered and not yet left. In a function that is quiet
+/// ([`Proto::quiet`]): one with an error that waits in its `finally`.
 struct Open {
     /// Index into the function's handlers.
     handler: usize,
@@ -4053,9 +4059,9 @@ struct Machine<'i, T: Tier> {
     /// While a body runs, the calls that machine code made by itself since its
     /// host last looked are missing here ([`Host::stand`]).
     frames: Frames,
-    /// The tries open in every frame, frame after frame, innermost last. None of a
-    /// frame whose function is quiet ([`Proto::quiet`]): which one takes an error is
-    /// found when there is one ([`Machine::offer`]).
+    /// The tries open in every frame, frame after frame, innermost last. Of a frame
+    /// whose function is quiet ([`Proto::quiet`]) only those in whose `finally` an error
+    /// waits: which one takes an error is found when there is one ([`Machine::offer`]).
     tries: Vec<Open>,
     /// The burns open in every frame, frame after frame, innermost last.
     burns: Vec<OpenBurn>,
@@ -5157,8 +5163,17 @@ impl<T: Tier> Machine<'_, T> {
     /// raised at `pc`.
     fn catches(&self, proto: &Proto, pc: usize) -> bool {
         match &proto.quiet {
-            Some(quiet) => quiet.at(pc).is_some(),
+            Some(quiet) => self.lands(quiet, pc).is_some(),
             None => self.frame_tries() != 0,
+        }
+    }
+
+    /// Where what is raised at `pc` lands in a function that is quiet. Once the script has
+    /// asked for its end no catch takes it.
+    fn lands<'q>(&self, quiet: &'q Quiet, pc: usize) -> Option<&'q Takes> {
+        match self.interp.exit_requested {
+            None => quiet.at(pc),
+            Some(_) => quiet.after_exit(pc),
         }
     }
 
@@ -6992,16 +7007,21 @@ impl<T: Tier> Machine<'_, T> {
         next: usize,
         span: Span,
     ) -> Result<Flow, Fault> {
+        // In a function that is quiet there is nothing to close but a `finally` that an
+        // error came into.
+        if proto
+            .quiet
+            .as_ref()
+            .is_some_and(|q| !q.ends_a_finally(d.pc))
+        {
+            return Ok(Flow::Next(next));
+        }
         let open = match self.frame_tries() {
             0 => None,
             _ => self.tries.pop(),
         };
         let Some(open) = open else {
-            // A function that is quiet has none, and there is nothing to close.
-            return match proto.quiet {
-                Some(_) => Ok(Flow::Next(next)),
-                None => Err(misuse(d.op, "found no open try in its frame", span).into()),
-            };
+            return Err(misuse(d.op, "found no open try in its frame", span).into());
         };
         // Out of the burns opened inside the try first, as `break`,
         // `continue` and `snuff` leave them in the tree-walker; their own
@@ -7090,18 +7110,36 @@ impl<T: Tier> Machine<'_, T> {
     fn offer(&mut self, proto: &Proto, pc: usize, e: Fault) -> Result<Option<Fault>, Fault> {
         let span = e.span.unwrap_or_default();
         if let Some(quiet) = &proto.quiet {
-            // An error that leaves the function closes nothing, and one after `exit()`
-            // is taken by no catch.
-            debug_assert_eq!(self.frame_tries(), 0, "a quiet function has a record");
-            let Some(takes) = quiet.at(pc) else {
+            // What waits in the frame of an error that leaves it goes with the frame.
+            let Some(takes) = self.lands(quiet, pc) else {
                 return Ok(Some(e));
             };
-            if self.interp.exit_requested.is_some() {
-                return Ok(Some(e));
-            }
             let Some(h) = proto.handlers.get(takes.handler as usize) else {
                 return Err(broken("a handler past the table", span).into());
             };
+            // It comes out of the `finally`s that others wait in, and is raised instead of
+            // them.
+            let from = self.frames.last().map_or(0, |f| f.tries as usize);
+            let still = from.saturating_add(takes.others as usize);
+            debug_assert!(still <= self.tries.len(), "fewer wait than the table says");
+            self.tries.truncate(still);
+            if takes.waits {
+                #[cfg(test)]
+                WAITED.with(|n| n.set(n.get() + 1));
+                let open = Open {
+                    handler: takes.handler as usize,
+                    nest: takes.nest,
+                    burns: self.frame_burns(),
+                    stage: Stage::Finally,
+                    pending: Pending::Next(pc),
+                    payload: None,
+                };
+                let to = self.enter_finally(open, h, Pending::Raise(e));
+                if let Some(f) = self.frames.last_mut() {
+                    f.pc = to;
+                }
+                return Ok(None);
+            }
             #[cfg(test)]
             CAUGHT.with(|n| n.set([n.get()[0] + 1, n.get()[1]]));
             self.caught(h, takes.nest, e, span)?;
@@ -8488,28 +8526,28 @@ fn quick_closure<T: Tier>(
 /// `try.enter` and `try.leave` between two runs of the fast loop: a loop with a
 /// `try` in it went the general way twice a turn, though mostly nothing is raised.
 /// `None`, with nothing changed, for a `try.leave` with more to do than to close the
-/// try: it has a `finally`, or a burn was opened inside and not closed.
+/// try: it goes into a `finally` or stands at the end of one, or a burn was opened inside
+/// and not closed.
 ///
 /// Of a function that is quiet there is nothing to do. The loop goes on over a `try`
 /// by itself ([`Word::leave_out_tries`]) and comes here for one of two words, which
-/// nothing writes, and where the steps behind one would pass the budget.
+/// nothing writes, where the steps behind one would pass the budget, and at the end of a
+/// `finally` that an error waits in, which has more to do.
 fn quick_try<T: Tier>(m: &mut Machine<'_, T>, proto: &Proto, d: &DecodedInstr) -> Option<()> {
+    if let Some(quiet) = &proto.quiet {
+        return (!quiet.ends_a_finally(d.pc)).then_some(());
+    }
     if d.op == Op::TRY_ENTER {
-        if proto.quiet.is_none() {
-            m.open_try(d);
-        }
+        m.open_try(d);
         return Some(());
     }
     let open = match m.frame_tries() {
-        // Any function but a quiet one has one here, or an error to raise.
-        0 => return proto.quiet.is_some().then_some(()),
+        0 => return None,
         _ => m.tries.last()?,
     };
-    let only_closes = d.a == 0
-        && open.stage != Stage::Finally
-        && proto.handlers.get(open.handler)?.finally_pc == RESERVED_U32
-        && m.frame_burns() == open.burns;
-    if !only_closes {
+    let has_a_finally = proto.handlers.get(open.handler)?.finally_pc != RESERVED_U32;
+    let goes_on_there = d.a == 0 && (has_a_finally || open.stage == Stage::Finally);
+    if goes_on_there || m.frame_burns() != open.burns {
         return None;
     }
     m.tries.pop();
@@ -8669,6 +8707,8 @@ thread_local! {
     /// How many errors the catches of this thread's functions took: of quiet ones,
     /// by where each was raised, and of the others, by a record.
     pub(crate) static CAUGHT: std::cell::Cell<[u64; 2]> = const { std::cell::Cell::new([0; 2]) };
+    /// How many errors came into a `finally` of a quiet one, and waited there.
+    pub(crate) static WAITED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// How often this thread's machines opened or closed a `try` between two
     /// runs of the fast loop ([`quick_try`]).
     pub(crate) static QUICK_TRIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -8915,16 +8955,22 @@ impl Word {
     /// (Nothing writes a `try.enter` of two words. The general path would run it, and
     /// do nothing.)
     ///
+    /// The end of a `finally` that an error waits in stays what it is.
+    ///
     /// Only here are they `nop`s. In the decoded code one of those says something of the
     /// instruction before it ([`said_after`], [`reads_to_store`]).
-    fn leave_out_tries(words: &mut [Word], paired: &mut [Word]) {
+    fn leave_out_tries(words: &mut [Word], paired: &mut [Word], quiet: &Quiet) {
         const NOTHING: Word = Word::new(Op::NOP, 0, 0, 0);
         for pc in 0..words.len() {
             let behind = words.get(pc + 1).copied().unwrap_or(NOTHING);
             let (Some(word), Some(both)) = (words.get_mut(pc), paired.get_mut(pc)) else {
                 continue;
             };
-            if !word.is(Op::TRY_ENTER) && !word.is(Op::TRY_LEAVE) {
+            let is_nothing = match word.is(Op::TRY_LEAVE) {
+                true => !quiet.ends_a_finally(pc as u32),
+                false => word.is(Op::TRY_ENTER),
+            };
+            if !is_nothing {
                 continue;
             }
             *word = NOTHING;

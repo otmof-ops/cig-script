@@ -23,7 +23,7 @@ That is so where, on every way through the function:
 
 - each instruction is reached with the same tries open;
 - each `try.enter` is reached in as many loops;
-- no `try` has a `finally`: what that goes on to when it ends is only known when it begins;
+- only an error comes into a `finally` (section 6). What one goes on to that others come into is only known when it begins;
 - no burn is opened in a `try`, which would have to close what was left open;
 - no `pack` stands in one, which asks whether a `try` is open;
 - a handler is opened by one `try.enter`, and what is open is inside its range.
@@ -32,7 +32,7 @@ In such a function `try.enter` and `try.leave` do nothing. The fast loop isn't l
 
 An error looks in a table of the function, made once when the function is loaded: pcs from and to, the handler, and in how many loops its catch goes on. It's asked with the pc the error was raised at, and in each caller with the pc of the call. Both were asked before too: a `try` whose range doesn't have the pc takes nothing.
 
-### 2. Everything a lowering writes is quiet, but for a `finally` and a burn in a `try`
+### 2. Everything a lowering writes is quiet, but for a burn in a `try` and some a `finally` is in
 
 Of any other function the VM keeps records, as before, for all of its tries. That's a module written by hand, whose code may come to one instruction with a `try` open and without. The function that makes the table finds that out by following the code. It believes nothing about who wrote it.
 
@@ -52,7 +52,27 @@ A tail call puts the new function into the frame of the old one. It did that bef
 
 A quiet function has no records. An error in it comes back to the machine code that called it as a stop with its pc. The runtime makes the frames of the calls then, finds the catch by the pc, and runs the function on from there. The caller goes on behind its call.
 
-The VM opens a function to machine code where it enters its body the first time, and asks whether anything beside registers belongs to its frame (`Proto::can_be_called`). A `try` with a record does, and one without doesn't. So a function with a `finally` stays the VM's to call.
+The VM opens a function to machine code where it enters its body the first time, and asks whether anything beside registers belongs to its frame (`Proto::can_be_called`). A `try` with a record does, and one without doesn't. For the same reason a body may have a call of such a function in place ([0018](0018-a-call-in-place-has-a-frame-when-somebody-looks.md)): where an error is raised in there, the runtime makes the frames first and then offers it to them, the innermost first.
+
+### 6. A `finally` is written out, once for each way
+
+(Amended on 30 December 2026.) One `finally` kept records for every `try` of its function. It goes on behind whoever came into it, and only a record that is made then can say who that was.
+
+But the script says what comes next for every way out of a `try`: the end of its block, the end of its `ashtray`, and each `snuff`, `break` and `continue` that leaves it. So the lowering writes the `finally` again for each of them. Such a way closes the `try` (`try.leave 1`), runs its copy of the block, which stands outside of the `try` and of the loops in it, and goes where it was going.
+
+What's left is an error. For errors the block stands where it always did, and nobody else comes into it. So what it goes on to is known as well: the error is raised again. The table says of a pc whether an error raised there goes to a catch or to a `finally`. In a `finally` it waits, in the one record that is still made, until the `try.leave 0` at the end raises it again, or a `break` in the block drops it.
+
+An error can come out of a `finally` that another one waits in. It is raised instead of that one, which is dropped, and maybe there are more of them if the block had a `try` in it. The table says how many are left: as many as there are `finally`s for errors around the `try` that takes it. After `exit()` a `finally` takes what no catch does, so the table has a second answer for that.
+
+**What keeps its one block.** A `try` keeps the `finally` it had, with its records, if
+
+- the copies would have more than 256 statements and expressions together. People write some five to twenty in one, and two or three ways out;
+- a function is written in the block. Its copies would be as many functions;
+- a burn or a `pack` stands in the `try` or in the block, or the `try` in a burn. Somebody has to close the burn, and that keeps records anyway.
+
+**A script sees none of this.** Each copy has the block's own lines and columns, and its steps are counted as the tree-walker counts them. An error in a copy leaves the `try`, as one in the block did.
+
+**No instruction is new, and none means anything else.** `try.leave 1` closed a `try` before. An older cig runs what this one writes, by its records, and this one runs what an older one wrote. What a home has kept is made again all the same, since the lowering has a version of its own there (10 now).
 
 ## What it gives
 
@@ -78,7 +98,8 @@ A function that has a `try` gets its table when it's loaded. That takes 11 to 19
 ## What was considered
 
 - **The handlers' ranges alone as the table.** A handler says from where to where its body goes, and that would do for a body that is only left at its end. `break`, `continue` and `snuff` leave it in the middle, and code written by hand may enter it there. So the code is followed.
-- **Quiet by the `try`, not by the function.** One `finally` keeps records for every `try` of its function. With both kinds in one function an error would have to know which came first, a row of the table or a record. Of the 141 tries in cigo's script one has a `finally`, and in this repository only tests have any.
+- **Quiet by the `try`, not by the function.** One `try` with a record keeps records for every `try` of its function. With both kinds in one function an error would have to know which came first, a row of the table or a record. Of the 141 tries in cigo's script one has a `finally`, and in this repository only tests have any.
+- **One block for all ways out, and a register that says where it goes on.** That's as long as before, and a few instructions more for each way. But whoever reads the code, a compiler above all, would have every way in go on to every way out: a variable that one of them had written would be anything behind all of them. Copies say it as it is. They're what the compilers of Java and Python write, too.
 - **Both a `nop` in the code itself,** from when the function is loaded. Then nobody else in the VM would have to ask whether it's quiet. But a `nop` behind a read says what the read is for: `try { t = o.name }` would have raised the error of a store. Only the fast loop's own words have them as `nop`s.
 - **A short door for machine code** to the runtime's records, built first (I198). It makes both ends of a `try` cheaper there, and they'd still be two calls.
 
@@ -86,7 +107,7 @@ A function that has a `try` gets its table when it's loaded. That takes 11 to 19
 
 - **Each instruction of the tests' scripts raises an error in its turn,** in place of what it did. The run is the same with the table and with a record of every `try`, which a switch of the tests keeps.
 - **Random code.** Scripts with tries in loops, calls and catches, run by the tree-walker, by the VM with the table, by the VM with records, and under the tests' bodies, with budgets that end anywhere. And functions that no lowering writes: a `try.leave` left out, a range one instruction off, a jump into the middle.
-- **Every script in this repository:** each function with a `try` is quiet, unless it has a `finally` or a burn.
+- **Every script in this repository:** each function with a `try` is quiet, unless it has a burn or a `finally` that keeps its one block.
 
 ## What would undo it
 

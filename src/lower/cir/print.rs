@@ -294,11 +294,12 @@ fn block(m: &Module, b: &Block, depth: usize, out: &mut String) {
                 close(out, depth, "} burn.end");
             }
             Kind::Try {
+                id,
                 body,
                 catch,
                 finally,
             } => {
-                line(out, depth, "try {", i);
+                line(out, depth, &format!("try t{} {{", id.0), i);
                 block(m, body, depth + 1, out);
                 if let Some((v, c)) = catch {
                     close(
@@ -349,6 +350,12 @@ fn block(m: &Module, b: &Block, depth: usize, out: &mut String) {
             }
             Kind::Yield(v) => line(out, depth, &format!("yield %{}", v.0), i),
             Kind::Ret(v) => line(out, depth, &format!("ret %{}", v.0), i),
+            Kind::LeaveTry { of, run: None } => line(out, depth, &format!("leave t{}", of.0), i),
+            Kind::LeaveTry { of, run: Some(run) } => {
+                line(out, depth, &format!("leave t{} finally {{", of.0), i);
+                block(m, run, depth + 1, out);
+                close(out, depth, "}");
+            }
             Kind::Break => line(out, depth, "break", i),
             Kind::Continue => line(out, depth, "continue", i),
             Kind::Throw(v) => line(out, depth, &format!("throw %{}", v.0), i),

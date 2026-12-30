@@ -7,7 +7,7 @@
 //! body. Here it is said that it does, and the same run with a record kept of
 //! every `try`, as of any other function, is set beside it.
 
-use super::super::{CAUGHT, EVERY_TRY_KEPT, QUICK_TRIES};
+use super::super::{CAUGHT, EVERY_TRY_KEPT, QUICK_TRIES, WAITED};
 use super::*;
 use cig_bytecode::{decode_table, parse_module, Quiet};
 
@@ -166,7 +166,7 @@ fn the_budgets_end_finds_its_try_at_every_step() {
 #[test]
 fn a_try_in_which_nothing_is_raised_is_nothing_to_the_vm() {
     let src = "roll t = 0\nfor i in 0..1000 {\n  try {\n    t += i\n  } ashtray e {\n    t = -1\n  }\n}\nexhale t\n";
-    let runs = || {
+    let runs = |src: &str| {
         let p = script_program(src);
         let before = (QUICK_TRIES.get(), super::super::DRIVEN.get());
         run_script(&mut interp(), &p).expect("runs");
@@ -176,16 +176,26 @@ fn a_try_in_which_nothing_is_raised_is_nothing_to_the_vm() {
         )
     };
     // Not even a stop of the loop.
-    let (tries, turns) = runs();
-    assert_eq!(tries, 0);
-    assert!(turns < 20, "{turns} turns of the driver's loop");
-    assert_eq!(kept(runs).0, 2000);
-    // A function that isn't quiet has its records whatever others are.
-    let src = format!("{src}try {{\n  t = 1\n}} finally {{\n  t = 2\n}}\n");
-    let p = script_program(&src);
-    let before = QUICK_TRIES.get();
-    run_script(&mut interp(), &p).expect("runs");
-    assert!(QUICK_TRIES.get() - before >= 2000);
+    let of = |src: &str| {
+        let ((tries, turns), waited) = (runs(src), WAITED.get());
+        assert_eq!((tries, waited), (0, WAITED.get()));
+        assert!(turns < 20, "{turns} turns of the driver's loop");
+        assert_eq!(kept(|| runs(src)).0, 2000);
+    };
+    of(src);
+    // Nor with a `finally`, whose block is just what comes next: behind the body, behind the
+    // `ashtray`, and in front of a `continue`.
+    let finally = "} finally {\n    t += 1\n  }";
+    of(&src.replace("  }\n}\n", &format!("  {finally}\n}}\n")));
+    of(&src.replace("} ashtray e {\n    t = -1\n  }", finally));
+    of(&src.replace(
+        "  } ashtray e {\n    t = -1\n  }",
+        &format!("    continue\n  {finally}"),
+    ));
+    // A function that isn't quiet has its records whatever others are. One function is written
+    // in this `finally`, so it can't be there more than once.
+    let makes = "try {\n  t = 1\n} finally {\n  t = [2].map(pack(x) => x)[0]\n}\n";
+    assert!(runs(&format!("{src}{makes}")).0 >= 2000);
 }
 
 /// What the fast loop reads of a `try` in a function that is quiet: nothing, and what
@@ -211,8 +221,51 @@ fn the_fast_loop_runs_what_stands_behind_a_try_in_one() {
     ];
     let (_, code) = cig_bytecode::decode_table(&code).expect("decodes");
     let was = Word::table(&code, &[], &[]);
-    let (mut words, mut paired) = (was.clone(), Word::paired(&code, &[], &[]));
-    Word::leave_out_tries(&mut words, &mut paired);
+    let left_out = |quiet: &Quiet| {
+        let (mut words, mut paired) = (was.clone(), Word::paired(&code, &[], &[]));
+        Word::leave_out_tries(&mut words, &mut paired, quiet);
+        (words, paired)
+    };
+    // The table of some function whose `try` has a `finally` for its errors. The end of that
+    // is at `pc 2`.
+    let mut other = main_fn(
+        1,
+        vec![
+            Instr::abx(Op::TRY_ENTER, 0, 0),
+            Instr::asbx(Op::JMP, 0, 1),
+            leave,
+            abc(Op::TRY_LEAVE, 1, 0, 0),
+            ret(0),
+        ],
+    );
+    let of = |f: &BcFunction| {
+        let (_, code) = cig_bytecode::decode_table(&f.instrs).expect("decodes");
+        Quiet::of(f, &code).expect("quiet")
+    };
+    other.handlers = vec![HandlerEntry {
+        finally_pc: 2,
+        ..takes(1, 4, 2)
+    }];
+    let (words, paired) = left_out(&of(&other));
+    for pc in 0..code.len() {
+        let (same, both) = (words[pc] == was[pc], paired[pc] == was[pc]);
+        let is_try = matches!(was[pc].opcode(), Op::TRY_ENTER | Op::TRY_LEAVE);
+        assert_eq!(
+            (same, both),
+            (!is_try || pc == 2, !is_try || pc == 2),
+            "pc {pc}"
+        );
+    }
+    // And of one whose `try` has a catch alone.
+    other.instrs = vec![
+        Instr::abx(Op::TRY_ENTER, 0, 0),
+        leave,
+        ret(0),
+        leave,
+        ret(0),
+    ];
+    other.handlers = vec![takes(1, 2, 3)];
+    let (words, paired) = left_out(&of(&other));
     let nothing = Word::new(Op::NOP, 0, 0, 0);
     let is_try = |pc: usize| matches!(was[pc].opcode(), Op::TRY_ENTER | Op::TRY_LEAVE);
     for pc in 0..code.len() {
@@ -343,10 +396,10 @@ fn an_error_at_any_instruction_goes_where_a_record_sends_it() {
     );
 }
 
-/// Writes a function of tries inside each other, in loops and in catches, with
-/// errors that are raised in some turns and not in others, and now and then a thing
-/// that no lowering writes: a `try.leave` that is missing, a range that is one
-/// instruction off, a jump into or out of the middle of something.
+/// Writes a function of tries inside each other, in loops, in catches and in `finally`s
+/// that errors come into, with errors that are raised in some turns and not in others, and
+/// now and then a thing that no lowering writes: a `try.leave` that is missing, a range that
+/// is one instruction off, a jump into or out of the middle of something.
 struct Weaver<'r> {
     rng: &'r mut Rng,
     code: Vec<Instr>,
@@ -411,22 +464,53 @@ impl Weaver<'_> {
         let h = self.handlers.len();
         self.handlers.push(takes(0, 0, 0));
         self.code.push(Instr::abx(Op::TRY_ENTER, 0, h as u16));
+        // It has a catch, or a `finally` for errors alone, or both.
+        let has = self.rng.below(4);
+        let (has_a_catch, has_a_finally) = (has != 1, has % 3 != 0);
+        // A way out closes one with a `finally`, or goes into that.
+        let closes = u8::from(has_a_finally) ^ u8::from(self.slip());
         let mut from = self.code.len() as u32;
         self.block(depth + 1, nest);
         if !self.slip() {
-            self.code.push(abc(Op::TRY_LEAVE, 0, 0, 0));
+            self.code.push(abc(Op::TRY_LEAVE, closes, 0, 0));
         }
         let mut to = self.code.len() as u32;
-        let over = self.code.len();
+        let mut over = vec![self.code.len()];
         self.code.push(Instr::asbx(Op::JMP, 0, 0));
-        let catch = self.code.len() as u32;
-        self.code.push(abc(Op::EXHALE, 2, 1, 0));
-        self.block(depth + 1, nest);
-        if !self.slip() {
-            self.code.push(abc(Op::TRY_LEAVE, 0, 0, 0));
+        let mut catch = self.code.len() as u32;
+        if has_a_catch {
+            self.code.push(abc(Op::EXHALE, 2, 1, 0));
+            self.block(depth + 1, nest);
+            if !self.slip() {
+                self.code.push(abc(Op::TRY_LEAVE, closes, 0, 0));
+            }
         }
-        let by = self.code.len() - over - 1;
-        self.code[over] = Instr::asbx(Op::JMP, 0, by as i16);
+        let mut finally = RESERVED_U32;
+        if has_a_finally {
+            if has_a_catch {
+                over.push(self.code.len());
+                self.code.push(Instr::asbx(Op::JMP, 0, 0));
+            }
+            finally = self.code.len() as u32;
+            catch = if has_a_catch { catch } else { finally };
+            self.code.push(abc(Op::EXHALE, 2, 1, 0));
+            self.block(depth + 1, nest);
+            // In some turns it drops the error, and goes on behind the `try`.
+            if self.rng.below(2) == 0 {
+                self.now_and_then();
+                self.code.push(Instr::asbx(Op::TESTN, 3, 2));
+                self.code.push(abc(Op::TRY_LEAVE, 1, 0, 0));
+                over.push(self.code.len());
+                self.code.push(Instr::asbx(Op::JMP, 0, 0));
+            }
+            if !self.slip() {
+                self.code.push(abc(Op::TRY_LEAVE, 0, 0, 0));
+            }
+        }
+        for at in over {
+            let by = self.code.len() - at - 1;
+            self.code[at] = Instr::asbx(Op::JMP, 0, by as i16);
+        }
         if self.slip() {
             match self.rng.below(3) {
                 0 => from += 1,
@@ -434,7 +518,10 @@ impl Weaver<'_> {
                 _ => to += 1,
             }
         }
-        self.handlers[h] = takes(from, to, catch);
+        self.handlers[h] = HandlerEntry {
+            finally_pc: finally,
+            ..takes(from, to, catch)
+        };
     }
 
     /// The module whose top level the function is, or whose top level calls it: then
@@ -486,9 +573,9 @@ fn any_module_runs_the_same_whether_its_tries_are_recorded_or_not() {
     let all: Vec<Style> = styles().collect();
     let mut rng = Rng(0x51AF_D7ED_558C_CD25);
     let (mut quiet_ones, mut others, mut refused) = (0u64, 0u64, 0);
-    let (mut taken, mut by_others) = (0, 0);
+    let (mut taken, mut by_others, mut waited) = (0, 0, 0);
     while quiet_ones + others < rounds(6_000) {
-        let slips = [30, 200][rng.below(2) as usize];
+        let slips = [50, 300][rng.below(2) as usize];
         let m = Weaver {
             rng: &mut rng,
             code: Vec::new(),
@@ -507,7 +594,9 @@ fn any_module_runs_the_same_whether_its_tries_are_recorded_or_not() {
         }
         let budget = 1 + rng.below(200);
         let by = |p: &Rc<Program>| left_by(&mut interp(), p, budget);
+        let before = WAITED.get();
         let (quiet, [by_place, by_record]) = caught(|| by(&program(&m)));
+        waited += WAITED.get() - before;
         let recorded = kept(|| by(&program(&m)));
         assert_eq!(quiet, recorded, "{m:?}");
         assert!(by_place == 0 || is_quiet && by_record == 0, "{m:?}");
@@ -521,9 +610,10 @@ fn any_module_runs_the_same_whether_its_tries_are_recorded_or_not() {
         let bodies = in_style(style, || by(&with_bodies(program(&m), alone)));
         assert_eq!(bodies, recorded, "{}, {alone}: {m:?}", style.0);
     }
-    let said = format!("{quiet_ones} {others} {refused} {taken} {by_others}");
+    let said = format!("{quiet_ones} {others} {refused} {taken} {by_others} {waited}");
     assert!(quiet_ones > others && others > rounds(600), "{said}");
-    assert!(taken > 2 * quiet_ones && by_others > others, "{said}");
+    assert!(taken > quiet_ones && by_others > others, "{said}");
+    assert!(waited > rounds(1_000), "{said}");
 }
 
 /// The handler of `from..to`, with its catch at `catch` and what it reads in `R1`.
@@ -595,10 +685,12 @@ fn a_way_in_behind_an_error_in_each_turn_is_given_up() {
             times
         })
     };
-    // Out of a function that it called, and of its own. With a `finally` the VM keeps a
-    // record of the `try`.
+    // Out of a function that it called, and of its own. With a `finally`, too: one that is
+    // written out, and one in which a function is, so that the VM keeps a record of the `try`.
     let finally = " finally {\n    t += 0\n  }";
-    for (raises, last) in [("f(i, 0)", ""), ("none[i]", ""), ("none[i]", finally)] {
+    let kept = " finally {\n    t += [0].map(pack(v) => v)[0]\n  }";
+    let (called, own) = ("f(i, 0)", "none[i]");
+    for (raises, last) in [(called, ""), (own, ""), (own, finally), (own, kept)] {
         let entries = |steps, impatient| entries(raises, last, 0, steps, impatient);
         // A body that is there to be tested is entered whatever it's left for.
         assert_eq!(entries(0, false), 500, "{raises}");
@@ -785,7 +877,13 @@ struct Writer<'r> {
     names: u32,
     /// How many statements it is still to have, about.
     left: u32,
-    /// Some of its tries have a `finally`, and some of its burns are in others.
+    /// So many of eight tries have a `finally`.
+    finallys: u64,
+    /// None of those has a function or a burn in it, so it can be written out.
+    are_plain: bool,
+    /// In so many of those is what is being written.
+    in_plain: u32,
+    /// Some of its burns are in tries.
     loud: bool,
 }
 
@@ -830,7 +928,9 @@ impl Writer<'_> {
                 let f = self.rng.below(self.functions);
                 let (x, y) = (self.number(deep - 1), self.number(deep - 1));
                 match self.rng.below(3) {
-                    0 => format!("[{x}, {k}].map(pack(v) => f{f}(v, {k}))[{}]", k % 3),
+                    0 if self.in_plain == 0 => {
+                        format!("[{x}, {k}].map(pack(v) => f{f}(v, {k}))[{}]", k % 3)
+                    }
                     1 => format!("m.f({x}, {y})"),
                     _ => format!("f{f}({x}, {y})"),
                 }
@@ -846,6 +946,43 @@ impl Writer<'_> {
                 return;
             }
         }
+    }
+
+    /// In a `finally`: a loop with a `try` in it, whose own `finally` drops what comes to
+    /// it in some turns. What came to the one around goes on behind all that.
+    fn another_in_a_loop(&mut self, inside: Inside) {
+        let in_the_loop = Inside {
+            depth: inside.depth + 1,
+            a_loop: true,
+            ..inside
+        };
+        let in_the_try = Inside {
+            depth: inside.depth + 2,
+            ..in_the_loop
+        };
+        let i = self.name("i");
+        self.line(inside, &format!("for {i} in 0..3 {{"));
+        self.line(in_the_loop, "try {");
+        self.block(in_the_try);
+        if inside.function {
+            let n = self.number(1);
+            self.line(
+                in_the_try,
+                &format!("if {n} % 2 == 0 {{ snuff [{i}, {n}] }}"),
+            );
+        }
+        if self.rng.below(2) == 0 {
+            let e = self.name("e");
+            self.line(in_the_loop, &format!("}} ashtray {e} {{"));
+            self.block(in_the_try);
+        }
+        self.line(in_the_loop, "} finally {");
+        let (out, which) = (self.rng.below(2) as usize, self.rng.below(3));
+        let out = ["break", "continue"][out];
+        self.line(in_the_try, &format!("if {i} >= {which} {{ {out} }}"));
+        self.block(in_the_try);
+        self.line(in_the_loop, "}");
+        self.line(inside, "}");
     }
 
     /// One statement. Whether it leaves its block whatever happens.
@@ -881,7 +1018,9 @@ impl Writer<'_> {
                 return true;
             }
             6..=8 => {
-                if self.rng.below(60) == 0 {
+                // It goes through each `finally` around it, and past every catch.
+                let seldom = if self.finallys == 0 { 60 } else { 20 };
+                if self.rng.below(seldom) == 0 {
                     self.line(inside, "exit(4)");
                 } else {
                     self.line(inside, &format!("m.k{} = {n}", self.names % 2));
@@ -890,15 +1029,27 @@ impl Writer<'_> {
             9..=16 => {
                 self.line(inside, "try {");
                 self.block(within);
-                let e = self.name("e");
-                self.line(inside, &format!("}} ashtray {e} {{"));
-                if self.rng.below(3) > 0 {
-                    self.line(within, &format!("exhale {e}.message, {e}.line, {e}.code"));
-                }
-                self.block(within);
-                if self.loud && self.rng.below(4) == 0 {
-                    self.line(inside, "} finally {");
+                let has_a_finally = self.rng.below(8) < self.finallys;
+                if !has_a_finally || self.rng.below(2) == 0 {
+                    let e = self.name("e");
+                    self.line(inside, &format!("}} ashtray {e} {{"));
+                    if self.rng.below(3) > 0 {
+                        self.line(within, &format!("exhale {e}.message, {e}.line, {e}.code"));
+                    }
                     self.block(within);
+                }
+                if has_a_finally {
+                    self.line(inside, "} finally {");
+                    let at = self.name("finally ");
+                    self.line(within, &format!("exhale \"{at}\", t"));
+                    self.in_plain += u32::from(self.are_plain);
+                    if !ends && self.rng.below(3) == 0 {
+                        self.another_in_a_loop(within);
+                    }
+                    if self.rng.below(4) > 0 {
+                        self.block(within);
+                    }
+                    self.in_plain -= u32::from(self.are_plain);
                 }
                 self.line(inside, "}");
             }
@@ -932,6 +1083,7 @@ impl Writer<'_> {
                 });
                 self.line(inside, "}");
             }
+            22 | 23 if self.in_plain > 0 => self.line(inside, &format!("t += {n} % 5")),
             22 if self.loud || !inside.burn => {
                 self.line(inside, "burn {");
                 self.block(Inside {
@@ -993,8 +1145,12 @@ struct Came {
     scripts: u64,
     quiet: u64,
     others: u64,
+    /// Of the quiet ones, those that have a `finally`, whose copies are written out.
+    written: u64,
     /// By where they were raised, and by a record.
     caught: [u64; 2],
+    /// Errors that waited in a `finally` of a quiet one.
+    waited: u64,
 }
 
 /// So many random scripts from `seed` on, each run by the tree-walker, by the VM, by the
@@ -1006,6 +1162,8 @@ fn random_scripts(seed: u64, rounds: u64) -> Came {
     let all: Vec<Style> = styles().collect();
     while came.scripts < rounds {
         let loud = rng.below(4) == 0;
+        let finallys = [0, 2, 5][rng.below(3) as usize];
+        let are_plain = rng.below(4) > 0;
         let more = rng.below(60) as u32;
         let src = Writer {
             rng: &mut rng,
@@ -1013,22 +1171,27 @@ fn random_scripts(seed: u64, rounds: u64) -> Came {
             functions: 0,
             names: 0,
             left: 20 + more,
+            finallys,
+            are_plain,
+            in_plain: 0,
             loud,
         }
         .script();
         let ast = crate::syntax::parse(&src).unwrap_or_else(|e| panic!("{src}\n{}", e.message));
         let report = crate::check::check(&ast, &[]);
         assert!(report.ok(), "{src}\n{:?}", report.errors);
-        let bytes = crate::lower::module_bytes(&ast, "t.cig").expect("lowers");
+        let lowered = crate::lower::module_bytes(&ast, "t.cig");
+        let bytes = lowered.unwrap_or_else(|e| panic!("{src}\n{e:?}"));
         let (quiet, others) = {
             let m = parse_module(&bytes).expect("a module");
             let (quiet, others) = with_tries(&m.main);
             // Whatever a lowering writes without a `finally` and a burn is quiet.
+            let has_one =
+                |f: &&BcFunction| (f.handlers.iter()).any(|h| h.finally_pc != RESERVED_U32);
             for f in &others {
-                let is_loud = |h: &HandlerEntry| h.finally_pc != RESERVED_U32;
-                let why = f.handlers.iter().any(is_loud) || !f.regions.is_empty();
-                assert!(why, "{src}");
+                assert!(has_one(f) || !f.regions.is_empty(), "{src}");
             }
+            came.written += quiet.iter().filter(|f| has_one(f)).count() as u64;
             (quiet.len() as u64, others.len() as u64)
         };
         let run_one = |p: Rc<Program>, budget: u64| {
@@ -1046,8 +1209,10 @@ fn random_scripts(seed: u64, rounds: u64) -> Came {
         let mut budget = MOST;
         for _ in 0..3 {
             let want = walked(&src, budget);
+            let waited = WAITED.get();
             let ((got, steps), by) = caught(|| run_one(open(), budget));
             assert_eq!(got, want, "{src}(budget {budget})");
+            came.waited += WAITED.get() - waited;
             came.caught = [came.caught[0] + by[0], came.caught[1] + by[1]];
             let recorded = kept(|| run_one(open(), budget));
             assert_eq!((got, steps), recorded, "{src}(budget {budget})");
@@ -1070,4 +1235,18 @@ fn random_scripts_with_tries_run_as_the_tree_walker_runs_them() {
     let n = came.scripts;
     assert!(came.quiet > n && came.others > n / 4, "{came:?}");
     assert!(came.caught[0] > 3 * n && came.caught[1] > n, "{came:?}");
+    assert!(came.written > n / 5 && came.waited > n / 4, "{came:?}");
+}
+
+/// So many of them as somebody has time for.
+#[test]
+#[ignore = "as many as asked for: CIG_RANDOM_TRIES=<seed>:<count> cargo test --release --lib -- --ignored --nocapture so_many_random"]
+fn so_many_random_scripts_with_tries_run_as_the_tree_walker_runs_them() {
+    let asked = std::env::var("CIG_RANDOM_TRIES").unwrap_or_default();
+    let (seed, count) = asked.split_once(':').unwrap_or(("1", "2000"));
+    let (seed, count) = (
+        seed.parse().expect("a seed"),
+        count.parse().expect("a count"),
+    );
+    println!("{:?}", random_scripts(seed, count));
 }

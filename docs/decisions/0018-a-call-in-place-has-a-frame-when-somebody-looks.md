@@ -22,7 +22,7 @@ A `callf`'s callee has its `R(0)` in the caller's `R(A + 1)`: the arguments don'
 
 ### 2. The body's tables say which calls it has in place
 
-Each body in a `native` section now has a row for each such call: the call it is inside of, and the `callf`'s pc there. That is all of it. The VM works out the rest from the bytecode when the body is first needed, and holds the rows against it: there is a `callf` at that pc, and a frame of the function it names holds its registers and nothing beside them (no register shared with a closure, no `try`, no burn, no loop's nesting). A body with a row that isn't so is not used.
+Each body in a `native` section now has a row for each such call: the call it is inside of, and the `callf`'s pc there. That is all of it. The VM works out the rest from the bytecode when the body is first needed, and holds the rows against it: there is a `callf` at that pc, and a frame of the function it names holds its registers and nothing beside them (no register shared with a closure, no `try` with a record ([0038](0038-a-try-is-found-when-something-is-raised.md)), no burn, no loop's nesting). A body with a row that isn't so is not used.
 
 When a body is entered, the VM sees to it once that the frames could be made: that so many calls may still nest, and that the register stack reaches far enough. If not, the bytecode has the function, and meets each limit where it always was. Machine code asks nothing on its way into such a call.
 
