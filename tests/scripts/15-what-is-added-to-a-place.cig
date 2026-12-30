@@ -18,6 +18,33 @@ was = m.out
 m.out = m.out + "!"
 exhale tail(m.out), tail(was), was == m.out
 
+# A float, a list or a map says only when it's written how long it is. The last ones hold the place.
+stick w = {out: long, l: [1.5, "é"], in: {}}
+for i in 0..4 {
+  w.out = "${w.out}${i / 8},${i > 1}"
+  w.out = "${w.out}${w.l}${[i, 0.5]}"
+  w.out = "${w.out}${{i: i}}${null}${w.l[1]}"
+}
+stick upto = w.out
+w.in.up = w.l
+w.out = "${w.out}${w.in}${0.1 + 0.2}"
+exhale w.out.slice(-60), upto.slice(-30), upto.len()
+stick held = {t: "0123456789".repeat(250)}
+held.t = "${held.t}${held}"
+exhale held.t.len(), held.t.slice(2498, 2512), held.t.slice(-8)
+held.t = "${held.t}${[held]}${held.t}"
+exhale held.t.len()
+stick deep = ["ab".repeat(1500)]
+deep[0] = "${deep[0]}${deep}"
+exhale deep[0].len(), deep[0].slice(2996, 3006)
+roll said = "s".repeat(3000)
+stick sees = {s: said}
+for i in 0..3 { said = "${said}${sees.s.len() / 7}${pack() => said}" }
+exhale said.len(), sees.s.len(), said.slice(2998, 3030)
+roll line = ""
+for i in 0..6 { line = "${line}${i / 4};${[line.len(), i]}" }
+exhale line
+
 # Two fields and two maps with one text.
 stick two = {a: m.out, b: m.out}
 stick other = {a: two.a}

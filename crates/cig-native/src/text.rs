@@ -199,6 +199,8 @@ pub enum Part<'a> {
     Int(i64),
     /// This word, of one byte a character.
     Word(&'static str),
+    /// What was written for it: a float, or all of a list.
+    Written(&'a str),
 }
 
 /// How many bytes `i` takes in decimal, with its sign.
@@ -262,6 +264,10 @@ fn measured<'a>(
             }
             Part::Int(i) => width(i),
             Part::Word(word) => word.len(),
+            Part::Written(said) => {
+                known &= said.is_ascii();
+                said.len()
+            }
         };
         len = match len.checked_add(more) {
             Some(len) => len,
@@ -363,6 +369,7 @@ impl<'b> Rest<'b> {
                 Part::Text(text) => self.put(text.as_bytes()),
                 Part::Int(i) => self.int(i),
                 Part::Word(word) => self.put(word.as_bytes()),
+                Part::Written(said) => self.put(said.as_bytes()),
             }
         }
         Some(())

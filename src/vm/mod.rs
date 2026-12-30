@@ -5225,20 +5225,33 @@ impl<T: Tier> Machine<'_, T> {
             Some(Value::List(list)) => List::strong_count(list) == 2,
             _ => false,
         };
-        let Some(own) = self.stack.get_mut(i).filter(|_| has_one_more) else {
+        if !has_one_more {
+            return false;
+        }
+        // A part that says only when it's written how long it is may be a list or a map that
+        // holds the place, and that's open below.
+        let said = match &more {
+            More::Parts(parts) => self.said_beforehand(proto, d, base, parts),
+            More::One(_) => None,
+        };
+        let Some(own) = self.stack.get_mut(i) else {
             return false;
         };
         // Out of its register for that long, and back.
         let mut own = std::mem::replace(own, Value::Null);
         let regs = self.stack.get(base..).unwrap_or_default();
         let grown = self.where_it_goes(proto, base, d, |place| match (&mut own, &more) {
-            (Value::Str(text), _) if matches!(place, Value::Str(is) if Text::ptr_eq(is, text)) => {
+            (Value::Str(text), _) if is_this(place, text) => {
                 // It may move when it grows. So the place lets go of it for that.
                 *place = Value::Null;
-                let grown = match more {
-                    More::One(Value::Str(more)) => Text::push_text(text, more),
-                    More::One(_) => false,
-                    More::Parts(parts) => {
+                let grown = match (more, &said) {
+                    (More::One(Value::Str(more)), _) => Text::push_text(text, more),
+                    (More::One(_), _) => false,
+                    (More::Parts(_), Some(said)) => Text::push(
+                        text,
+                        std::iter::once(Some(cig_native::text::Part::Written(said))),
+                    ),
+                    (More::Parts(parts), None) => {
                         let parts = parts.iter().map(|o| operand(regs, &proto.consts, *o));
                         Text::push(text, parts.map(crate::value::part_of))
                     }
@@ -5261,7 +5274,33 @@ impl<T: Tier> Machine<'_, T> {
         if let Some(place) = self.stack.get_mut(i) {
             *place = own;
         }
+        if let Some(said) = said {
+            crate::value::no_longer_needed(said);
+        }
         grown == Some(true)
+    }
+
+    /// What `parts` say, where one of them doesn't say beforehand how long that is, and the
+    /// text in `R(a)` lies where it goes.
+    fn said_beforehand(
+        &self,
+        proto: &Proto,
+        d: &DecodedInstr,
+        base: usize,
+        parts: &[Operand],
+    ) -> Option<String> {
+        let regs = self.stack.get(base..)?;
+        let Some(Value::Str(text)) = regs.get(d.a as usize) else {
+            return None;
+        };
+        let parts = parts.iter().map(|o| operand(regs, &proto.consts, *o));
+        let says_it = |part: Option<&Value>| crate::value::part_of(part).is_some();
+        if parts.clone().all(says_it)
+            || self.where_it_goes(proto, base, d, |place| is_this(place, text)) != Some(true)
+        {
+            return None;
+        }
+        crate::value::written(parts)
     }
 
     /// What `f` says of the place into which the instruction behind `d` puts what `d` makes:
@@ -6524,12 +6563,6 @@ impl<T: Tier> Machine<'_, T> {
             .list()
             .and_then(|l| proto.lists.get(l as usize))
             .ok_or_else(|| broken("a list past the function's table", span))?;
-        if d.op == Op::INTERP_L && is_its_own(d, list) {
-            let rest = More::Parts(list.get(1..).unwrap_or_default());
-            if self.grows_where_it_goes(proto, d, base, rest) {
-                return Ok(Flow::Next(next));
-            }
-        }
         let carries = |o: &Operand| match o {
             Operand::Reg(r) => matches!(
                 self.cells.get(base.saturating_add(usize::from(*r))),
@@ -6537,7 +6570,15 @@ impl<T: Tier> Machine<'_, T> {
             ),
             Operand::Const(_) => false,
         };
-        let v = if !proto.plain && list.iter().any(carries) {
+        // What such a register has lies in its cell, and in its place anything.
+        let one_carries = !proto.plain && list.iter().any(carries);
+        if d.op == Op::INTERP_L && !one_carries && is_its_own(d, list) {
+            let rest = list.get(1..).unwrap_or_default();
+            if self.grows_where_it_goes(proto, d, base, More::Parts(rest)) {
+                return Ok(Flow::Next(next));
+            }
+        }
+        let v = if one_carries {
             let row = list
                 .iter()
                 .map(|o| match *o {
@@ -10351,6 +10392,11 @@ fn fast_interp_l<R: FrameRegs + ?Sized>(
     Some(Ok(next))
 }
 
+/// Whether `place` has this very text.
+fn is_this(place: &Value, text: &Text) -> bool {
+    matches!(place, Value::Str(is) if Text::ptr_eq(is, text))
+}
+
 /// What a text or a list is made longer by ([`Machine::grows_where_it_goes`]).
 enum More<'a> {
     One(&'a Value),
@@ -10407,7 +10453,7 @@ fn takes_in<R: FrameRegs + ?Sized>(
     let mut taken = std::mem::replace(place, Value::Null);
     let parts = rest.iter().map(|o| operand(regs, consts, *o));
     let grown = match &mut taken {
-        Value::Str(text) => Text::push(text, parts.map(crate::value::part_of)),
+        Value::Str(text) => crate::value::grows(text, parts),
         _ => false,
     };
     *regs.reg_mut(a)? = taken;

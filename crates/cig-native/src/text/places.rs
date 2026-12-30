@@ -177,8 +177,14 @@ impl Kept {
     /// `text`'s marks, where it has some.
     #[inline]
     fn marks_of(&mut self, text: &Text) -> Option<&mut Marks> {
-        let mut all = self.marks.iter_mut();
-        all.find(|m| m.of.as_ref().is_some_and(|of| Text::ptr_eq(of, text)))
+        self.place_of(text).map(|(_, marks)| marks)
+    }
+
+    /// The same, and which of the places it is.
+    #[inline]
+    fn place_of(&mut self, text: &Text) -> Option<(usize, &mut Marks)> {
+        let mut all = self.marks.iter_mut().enumerate();
+        all.find(|(_, m)| m.of.as_ref().is_some_and(|of| Text::ptr_eq(of, text)))
     }
 
     /// Whether `text` was asked often enough by now to get marks.
@@ -262,17 +268,21 @@ pub(super) fn growing(text: &mut Text, grow: impl FnOnce(&mut Text) -> bool) -> 
     // It may have been read since, and be one byte a character: no matter.
     let taken = KEPT.try_with(|kept| {
         let mut kept = kept.try_borrow_mut().ok()?;
-        kept.marks_of(text).map(std::mem::take)
+        let (place, marks) = kept.place_of(text)?;
+        Some((place, std::mem::take(marks)))
     });
-    let Some(mut marks) = taken.ok().flatten() else {
+    let Some((place, mut marks)) = taken.ok().flatten() else {
         return false;
     };
     // This lets go of it, and it has one holder left.
     marks.of = None;
     let grown = grow(text);
+    // Back where they were: a text that grows all day takes nobody else's place.
     let _ = KEPT.try_with(|kept| {
-        if let Ok(mut kept) = kept.try_borrow_mut() {
-            kept.put(marks, text);
+        if let (Ok(mut kept), Some(marks)) = (kept.try_borrow_mut(), marks.hold(text)) {
+            if let Some(place) = kept.marks.get_mut(place) {
+                *place = marks;
+            }
         }
     });
     grown
@@ -474,6 +484,21 @@ mod tests {
             }
             assert!(Text::push_text(&mut text, &more));
         }
+    }
+
+    /// As many texts as can have marks, and one of them grows: the others keep theirs.
+    #[test]
+    fn a_text_that_grows_takes_no_other_ones_place() {
+        let_all_go();
+        let said: Vec<String> = (0..TEXTS).map(|i| "é".repeat(LONG + i)).collect();
+        let mut texts: Vec<Text> = said.iter().map(|s| marked(s)).collect();
+        let before = made();
+        for turn in 0..3 * TEXTS {
+            assert!(Text::push_text(&mut texts[1], &Text::new("ü")));
+            assert_eq!(characters(&texts[1]), LONG + 2 + turn);
+            assert!(texts.iter().all(has), "{turn}");
+        }
+        assert_eq!(made(), before);
     }
 
     /// What can't be put behind a text leaves it, and its marks, as they were.
