@@ -290,3 +290,27 @@ fn a_methods_registers_hold_nothing_that_was_there() {
         assert!(seen.iter().all(|held| *held == 3), "{said}: {seen:?}");
     });
 }
+
+/// A call that a cell sends to the general path runs on a machine of its own. By then
+/// nothing is left of the last call's registers, which lie above its caller's on this one: a
+/// function that pushed to a list has it there once more, and nobody would write over that
+/// for as long as the next call takes.
+#[test]
+fn the_last_call_leaves_nothing_while_the_next_runs_on_a_machine_of_its_own() {
+    let src = "pull rows(n) {\n  roll all = []\n  for i in 0..n { all.push([i]) }\n  snuff all\n}\npull size(n) { snuff rows(n).len() }\npull twice(o) {\n  roll seen = 0\n  stick sees = pack() { seen += 1 }\n  roll sum = size(100)\n  sees()\n  sum += o.size(100)\n  snuff [sum, seen]\n}\nexhale twice({size: size})\n";
+    let p = script_program(src);
+    p.has_bodies.set(true);
+    let buf = Buf::default();
+    let mut i = interp();
+    i.out = Box::new(buf.clone());
+    crate::drops::most_alive();
+    let before = crate::drops::alive();
+    let end = cells_general(|| run_script(&mut i, &p));
+    let most = crate::drops::most_alive() - before;
+    assert!(end.is_ok(), "{:?}", end.err().map(|e| e.message));
+    assert_eq!(buf.text(), "[200, 1]\n");
+    assert!(
+        (101..160).contains(&most),
+        "{most}, and a list of a hundred rows is 101"
+    );
+}
