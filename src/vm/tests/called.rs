@@ -198,15 +198,17 @@ fn calls_of_a_bodys_own_nest_as_deep_as_calls_do_and_no_deeper() {
                 super::super::stack_starts_here(256 << 20);
                 let p = program(&m);
                 p.attach_test_bodies_for_every_pc();
-                counted(|| in_style(style, || deepest(&mut interp(), &p)))
+                let (got, did) = counted(|| in_style(style, || deepest(&mut interp(), &p)));
+                (got, (did, native::BY_THE_LOOP.get()))
             });
             run.expect("a thread").join().expect("it ends")
         });
         assert_eq!(got, want, "{}", style.0);
         // The functions count no steps, so nothing else tells whether machine
-        // code went deeper than calls may nest before the VM was asked.
-        let [made, back, _] = did.0;
-        let calls = made + back;
+        // code went deeper than calls may nest before the VM was asked. A body that
+        // stops at its call has the VM's loop make it, and that has a body run it.
+        let (([made, back, _], _), [returned, stopped, _]) = did;
+        let calls = made + back + returned + stopped;
         assert!((1..4_000).contains(&calls), "{}: {did:?}", style.0);
     }
 }
@@ -228,9 +230,9 @@ fn every_body_is_credited_with_the_steps_it_counted_itself() {
         let body = native.held_body(func_named(&p, name));
         body.expect("a body").own_steps()
     };
-    // What the VM entered counts its steps through it. The others count their
-    // own: one a call, and four and eight a turn.
-    assert_eq!((own("inc"), own("many")), (99, 9 * 84));
+    // Each counts its own steps, whoever called it: one a call, and four and eight a
+    // turn.
+    assert_eq!((own("inc"), own("many")), (100, 10 * 84));
     // A call that comes right after a step of the caller's, which nobody has
     // asked the runtime about: `one` takes nothing.
     let src = "pull one() {\n  snuff 1\n}\npull many(n) {\n  roll t = 0\n  for i in 0..n {\n    t = one()\n  }\n  snuff t\n}\nroll u = 0\nfor k in 0..10 {\n  u = many(10)\n}\nexhale u\n";
@@ -243,7 +245,9 @@ fn every_body_is_credited_with_the_steps_it_counted_itself() {
             .held_body(func_named(&p, name))
             .map(|b| b.own_steps())
     };
-    assert_eq!((own("one"), own("many")), (Some(99), Some(9 * 22)));
+    // The first call of `many` is the VM's, which counts all of it. The last step of any
+    // other is the caller's: nobody asks the runtime about it before that one goes on.
+    assert_eq!((own("one"), own("many")), (Some(100), Some(23 + 9 * 22)));
 }
 
 #[test]
@@ -638,7 +642,7 @@ fn the_loop_calls_a_body_with_no_frame() {
         // each is entered at its start as well.
         if style.0 == CALLED[2].0 {
             assert_eq!(returned, 0, "{}", style.0);
-            assert_eq!((stopped, entered), (110 - 3, 110 + 19 + 3));
+            assert_eq!((stopped, entered), (110 - 3, 110 + 20 + 3));
         }
     }
     // With bodies that make no call so, no row is open.
@@ -674,6 +678,46 @@ fn a_body_finds_nothing_of_what_the_vm_ran_before() {
         assert_eq!(printed, want, "{}", style.0);
         assert!(calls[0] + calls[1] > 10, "{}: {calls:?}", style.0);
     }
+}
+
+/// What a function leaves that a body has in place lies above the registers of the function
+/// that called it. The runtime lets go of it before it carries out a call for that body:
+/// whoever is called may be a body, or call one, whose registers lie there. A body of these
+/// tests looks at each of its registers when another one calls it.
+#[test]
+fn a_call_that_the_runtime_carries_finds_nothing_of_one_in_place() {
+    let each = |value: &str| {
+        (0..20)
+            .map(|n| format!("  roll v{n} = {value}\n"))
+            .collect()
+    };
+    let (lists, numbers): (String, String) = (each("[i]"), each("i"));
+    // The top level has `outer` in place, and `keeps` in that. `shares` is the runtime's to
+    // call: a function inside it writes its variable. The body of `goes_on` has `between` in
+    // place, and calls `deep` from there by itself, since that has a loop.
+    let src = format!(
+        "pull keeps(i) {{\n{lists}  snuff len(v0) + len(v19)\n}}\n\
+         pull deep(i) {{\n{numbers}  for j in 0..2 {{ v19 = v19 + j }}\n  snuff i + v19\n}}\n\
+         pull between(i) {{\n  snuff deep(i)\n}}\n\
+         pull goes_on(i) {{\n  snuff between(i)\n}}\n\
+         pull shares(i) {{\n  roll n = i\n  pull more() {{ n = n + 1 }}\n  more()\n  snuff goes_on(n)\n}}\n\
+         pull outer(i) {{\n  stick a = keeps(i)\n  snuff a + shares(i)\n}}\n\
+         roll s = 0\n\
+         for i in 0..5 {{\n  s = s + outer(i)\n}}\n\
+         exhale s\n"
+    );
+    for style in [CALLED[6], CALLED[7]] {
+        let before = native::PLACED.get().0;
+        let (printed, (calls, _)) = called(&src, style);
+        assert_eq!(printed, "45\n", "{}", style.0);
+        let placed = native::PLACED.get().0 - before;
+        assert!(
+            placed >= 10 && calls[0] >= 3,
+            "{}: {placed}, {calls:?}",
+            style.0
+        );
+    }
+    assert_eq!(script_agrees_under_bodies(&src, 0), "45\n");
 }
 
 /// A builtin that is called through a value copies what it is given and leaves it in its

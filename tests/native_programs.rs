@@ -448,12 +448,13 @@ fn the_program_says_what_its_native_section_holds() {
 /// bytecode goes on at pc 0".
 const AT_ZERO: &[u8] = &[0x31, 0xC0, 0xC3];
 
-/// How the body of a function that others call begins, where it makes no call
-/// by itself: entered as a call it answers `REFUSED` with nothing done, and the
-/// runtime makes the call and enters it at pc 0. `cmp esi, CALLED; jne +8;
-/// mov rax, REFUSED; ret`.
+/// How the body of a function that takes no call begins. Called, by the
+/// runtime or by another body, it is lent the arguments, which lie in none of its
+/// registers. This one answers `REFUSED` with nothing done, and the runtime puts them
+/// there and enters it at pc 0. A call has the highest bit of `esi` (`CALLED`):
+/// `cmp esi, 0; jge +8; mov rax, REFUSED; ret`.
 const REFUSES_CALLS: &[u8] = &[
-    0x83, 0xFE, 0xFF, 0x75, 0x08, 0x48, 0xC7, 0xC0, 0xFE, 0xFF, 0xFF, 0xFF, 0xC3,
+    0x83, 0xFE, 0x00, 0x7D, 0x08, 0x48, 0xC7, 0xC0, 0xEF, 0xFF, 0xFF, 0xFF, 0xC3,
 ];
 
 /// A body that reports a defect at pc 3: `movabs rax, (2 << 32) | 3; ret`.
@@ -513,12 +514,12 @@ fn a_compiled_program_says_what_its_native_code_did_and_the_points_it_closed() {
     assert_eq!(native::Context::LEFT_ON_A_GUESS, 1 << 1, "the bit it sets");
     assert_eq!(
         native::layout::CALLED,
-        u32::MAX,
-        "what a call enters it with"
+        1 << 31,
+        "the bit that a call enters it with"
     );
     assert_eq!(
         native::layout::REFUSED,
-        u64::MAX - 1,
+        -17_i64 as u64,
         "what it answers to one"
     );
     let s = Sandbox::new();
@@ -819,7 +820,8 @@ exhale work({levels}) == null
     );
     let s = Sandbox::new();
     let work = lower(&format!("{SCRIPT}{rest}")).index["work"];
-    let exe = program_with_body(&s, &rest, work, RUNS_THEN_CLEARS, &[0]);
+    let clears = [REFUSES_CALLS, RUNS_THEN_CLEARS].concat();
+    let exe = program_with_body(&s, &rest, work, &clears, &[0]);
     let run = |native_on: bool| {
         let mut c = s.command(&exe);
         c.args(["--max-steps", "0"]);
