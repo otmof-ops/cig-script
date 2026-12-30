@@ -44,7 +44,9 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          bash -eo pipefail -c "$RUN" 2>&1 | tee check.log
+          # The commands are no part of what a check sees: a test reads its whole environment as lines.
+          commands=$RUN; unset RUN
+          bash -eo pipefail -c "$commands" 2>&1 | tee check.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
