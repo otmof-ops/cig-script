@@ -1,9 +1,40 @@
 [
   {
-    "name": "cig-grow2",
+    "name": "blocks-whole2-layouts",
     "repository": "cig-script",
-    "commit": "68f1d9196ccd292b154e540b102dbfa86bddc1fc",
+    "commit": "6e8e6b59aa0b591b22c7904ca4b2f282a2e31ae0",
     "bins": "cig",
-    "trained": true
+    "trained": true,
+    "layouts": {
+      "plain": [],
+      "n16": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=4"
+      ],
+      "n32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5"
+      ],
+      "l32": [
+        "-Cllvm-args=-align-loops=32"
+      ],
+      "l64": [
+        "-Cllvm-args=-align-loops=64"
+      ],
+      "n16-l32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=4",
+        "-Cllvm-args=-align-loops=32"
+      ],
+      "n16-l64": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=4",
+        "-Cllvm-args=-align-loops=64"
+      ],
+      "n32-l32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5",
+        "-Cllvm-args=-align-loops=32"
+      ],
+      "n32-l64": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5",
+        "-Cllvm-args=-align-loops=64"
+      ]
+    }
   }
 ]
