@@ -1,8 +1,8 @@
 [
     {
-        "name": "pair-13-1",
+        "name": "pair-13-alone",
         "repository": "cig-compile",
-        "commit": "71b15fba311e7f40b9d76739ea53466c2c6220da",
+        "commit": "f478c12e9e13000deba94a2fc32349df5a10c7e5",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
