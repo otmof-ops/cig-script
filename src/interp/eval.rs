@@ -1261,15 +1261,47 @@ impl Interp {
         if self.is_out(line.as_bytes())? {
             return Ok(());
         }
-        if let Err(e) = self.out.write_all(line.as_bytes()) {
-            if e.kind() == std::io::ErrorKind::BrokenPipe {
-                // The reader went away (e.g. `| head`): stop quietly.
-                self.exit_requested = Some(0);
-                return Err(runtime("output pipe closed").code("E513"));
+        let wrote = self.out.write_all(line.as_bytes());
+        wrote.map_err(|e| self.is_not_written(e))
+    }
+
+    /// What the script has said is written, before it does anything that somebody else
+    /// could see ([`crate::said`]).
+    pub(crate) fn has_said_it_all(&mut self) -> Result<(), Diagnostic> {
+        let wrote = self.out.flush();
+        wrote.map_err(|e| self.is_not_written(e))
+    }
+
+    /// The run is over and ended with `result`. What the script said last is written now, and
+    /// where that can't be, it's an error as it is for any line: a script whose lines are
+    /// nowhere hasn't ended well, also if it asked to end. An error of its own comes first.
+    pub(crate) fn has_ended<T, E: From<Diagnostic>>(
+        &mut self,
+        result: Result<T, E>,
+    ) -> Result<T, E> {
+        let asked_to = self.exit_requested;
+        match (result, self.has_said_it_all()) {
+            (Err(own), _) if asked_to.is_none() => {
+                self.exit_requested = None;
+                Err(own)
             }
-            return Err(runtime(format!("could not write output: {e}")));
+            (_, Err(e)) => {
+                if e.code != "E513" {
+                    self.exit_requested = None;
+                }
+                Err(e.into())
+            }
+            (result, Ok(())) => result,
         }
-        Ok(())
+    }
+
+    fn is_not_written(&mut self, e: std::io::Error) -> Diagnostic {
+        if e.kind() == std::io::ErrorKind::BrokenPipe {
+            // The reader went away (e.g. `| head`): stop quietly.
+            self.exit_requested = Some(0);
+            return runtime("output pipe closed").code("E513");
+        }
+        runtime(format!("could not write output: {e}"))
     }
 }
 
