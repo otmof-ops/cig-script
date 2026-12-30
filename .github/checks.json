@@ -1,10 +1,58 @@
 [
   {
-    "name": "reads-faults",
-    "repository": "cig-script",
-    "commit": "d4df06ba706d236bdfe4671a14fec050d889d1b3",
+    "name": "x7-own-tests",
+    "repository": "cig-compile",
+    "commit": "31b55ed5656e2c64a2229a68a09fc6d966d0bff1",
     "os": "ubuntu-latest",
-    "minutes": 100,
-    "run": "echo aW1wb3J0IHN1YnByb2Nlc3MscmUsb3MKVD0nY3JhdGVzL2NpZy1uYXRpdmUvc3JjL3RleHQucnMnOyBQPSdzcmMvc3RkbGliL3BpZWNlcy5ycyc7IEZfPSdzcmMvc3RkbGliL2ZzLnJzJwpGPVsoVCwnYW55IGJ5dGVzIGFyZSBhIHRleHQnLCIgICAgICAgIGlmICFrbm93biAmJiBjb3JlOjpzdHI6OmZyb21fdXRmOChzZWxmLmJ5dGVzKCkpLmlzX2VycigpIHtcbiAgICAgICAgICAgIHJldHVybiBOb25lO1xuICAgICAgICB9XG4iLCIiKSwKKFQsJ2V2ZXJ5IHRleHQgaXMgb25lIGJ5dGUgYSBjaGFyYWN0ZXInLCJsZXQga25vd24gPSBzZWxmLmJ5dGVzKCkuaXNfYXNjaWkoKTsiLCJsZXQga25vd24gPSB0cnVlOyIpLAooVCwndGhlIGJsb2NrIHN0YXlzIGFzIGxvbmcgYXMgaXQgd2FzJywiICAgICAgICByb29tLnJlc2l6ZShsZW4pO1xuICAgICAgICBPayhyb29tLnRleHQoKSkiLCIgICAgICAgIHJvb20uMC5sZW4gPSBsZW47XG4gICAgICAgIE9rKHJvb20udGV4dCgpKSIpLAooVCwnd2hhdCBjYW1lIGJlZm9yZSBpcyBsb3N0IHdoZW4gaXQgZ3Jvd3MnLCJsZXQgYmxvY2sgPSB1bnNhZmUgeyByZWFsbG9jKGF0LmFzX3B0cigpLmNhc3Q6Ojx1OD4oKSwgd2FzLCBpcy5zaXplKCkpIH07IiwibGV0IGJsb2NrID0gdW5zYWZlIHsgbGV0IGIgPSBhbGxvY196ZXJvZWQoaXMpOyBkZWFsbG9jKGF0LmFzX3B0cigpLmNhc3Q6Ojx1OD4oKSwgd2FzKTsgYiB9OyIpLAooVCwnYSBwaWVjZSBpcyB3cml0dGVuIG92ZXIgdGhlIG9uZSBiZWZvcmUnLCJsZXQgKF8sIGxlZnQpID0gcm9vbS5ieXRlcygpLnNwbGl0X2F0X211dChsZW4pOyIsImxldCAoXywgbGVmdCkgPSByb29tLmJ5dGVzKCkuc3BsaXRfYXRfbXV0KGxlbi5zYXR1cmF0aW5nX3N1YigxKSk7IiksCihULCdtb3JlIHRoYW4gdGhlcmUgd2FzIHJvb20gZm9yJywiICAgICAgICAgICAgYXNzZXJ0ISh3cm90ZSA8PSBtb3N0LCBcIm1vcmUgd2FzIHJlYWQgdGhhbiB0aGVyZSB3YXMgcm9vbSBmb3JcIik7XG4iLCIiKSwKKFQsJ2FuIGVtcHR5IHBpZWNlIGlzIG5vdCB0aGUgZW5kJywiICAgICAgICAgICAgaWYgd3JvdGUgPT0gMCB7XG4gICAgICAgICAgICAgICAgYnJlYWs7XG4gICAgICAgICAgICB9XG4gICAgICAgICAgICBsZW4gKz0gd3JvdGU7IiwiICAgICAgICAgICAgbGVuICs9IHdyb3RlO1xuICAgICAgICAgICAgaWYgd3JvdGUgPCBtb3N0IHtcbiAgICAgICAgICAgICAgICBicmVhaztcbiAgICAgICAgICAgIH0iKSwKKFQsJ3RoZSBuZXcgcm9vbSBpcyBub3Qgd3JpdHRlbicsIiAgICAgICAgICAgICAgICBmaXJzdC53cml0ZV9ieXRlcygwLCBtb3JlKTsiLCIgICAgICAgICAgICAgICAgbGV0IF8gPSAoZmlyc3QsIG1vcmUpOyIpLAooUCwnYSBsaW5lIGtlZXBzIGl0cyByZXR1cm4nLCIgICAgICAgICAgICAgICAgU29tZShbLi4sIGInXFxyJ10pID0+IGF0IC0gMSxcbiIsIiAgICAgICAgICAgICAgICBTb21lKFtiJ1xcciddKSA9PiBhdCAtIDEsXG4iKSwKKFAsJ3RoZSBsYXN0IGxpbmUgaXMgbG9zdCcsIiAgICAgICAgaWYgaXNfb3BlbiB7XG4gICAgICAgICAgICB0by5wdXNoKHBpZWNlKHRleHQsIGZyb20sIGJ5dGVzLmxlbigpKSk7XG4gICAgICAgIH1cbiIsIiIpLAooUCwnYW4gZW5kIGhhcyBhIGxpbmUgYmVoaW5kIGl0JywibGV0IGlzX29wZW4gPSAhbWF0Y2hlcyEoYnl0ZXMubGFzdCgpLCBOb25lIHwgU29tZShiJ1xcbicpKTsiLCJsZXQgaXNfb3BlbiA9ICFieXRlcy5pc19lbXB0eSgpOyIpLAooRl8sJ2Egc2lnbmFsIGVuZHMgdGhlIHJlYWRpbmcnLCIgICAgICAgICAgICBFcnIoZSkgaWYgZS5raW5kKCkgPT0gaW86OkVycm9yS2luZDo6SW50ZXJydXB0ZWQgPT4ge31cbiIsIiIpLAooRl8sJ2Fub3RoZXIgd29yZCBmb3Igd2hhdCBpcyBubyB0ZXh0JywibGV0IG5vX3RleHQgPSBcInN0cmVhbSBkaWQgbm90IGNvbnRhaW4gdmFsaWQgVVRGLThcIjsiLCJsZXQgbm9fdGV4dCA9IFwiaW52YWxpZCBVVEYtOFwiOyIpLAooRl8sJ29ubHkgc28gbXVjaCBhcyB3YXMgZXhwZWN0ZWQnLCIgICAgbGV0IG1hZGUgPSBUZXh0Ojpmcm9tX3JlYWRlcihleHBlY3RlZCwgfHJvb218IGxvb3Age1xuICAgICAgICBtYXRjaCBmcm9tLnJlYWQocm9vbSkgeyIsIiAgICBsZXQgbXV0IGxlZnQgPSBleHBlY3RlZDtcbiAgICBsZXQgbWFkZSA9IFRleHQ6OmZyb21fcmVhZGVyKGV4cGVjdGVkLCB8cm9vbXwgbG9vcCB7XG4gICAgICAgIGxldCBuID0gbGVmdC5taW4ocm9vbS5sZW4oKSk7IGxlZnQgLT0gbjtcbiAgICAgICAgbWF0Y2ggZnJvbS5yZWFkKCZtdXQgcm9vbVsuLm5dKSB7IiksXQplbnY9eyoqb3MuZW52aXJvbiwnQ0FSR09fUFJPRklMRV9ERVZfT1BUX0xFVkVMJzonMScsJ1JVU1RGTEFHUyc6Jy1Bd2FybmluZ3MnfQpkZWYgcnVuKCk6CiAgICBzdWJwcm9jZXNzLnJ1bigiY2FyZ28gdGVzdCAtLWxpYiAtLW5vLXJ1bjsgY2FyZ28gdGVzdCAtcCBjaWctbmF0aXZlIC0tbGliIC0tbm8tcnVuIixzaGVsbD1UcnVlLGNhcHR1cmVfb3V0cHV0PVRydWUsZW52PWVudikKICAgIHRyeTogcmV0dXJuIHN1YnByb2Nlc3MucnVuKCJ1bGltaXQgLXYgNjAwMDAwMDsgY2FyZ28gdGVzdCAtLWxpYiAtLSBzdGRsaWI6OmZzIHN0ZGxpYjo6cGllY2VzIDI+JjE7IGE9JD87IGNhcmdvIHRlc3QgLXAgY2lnLW5hdGl2ZSAtLWxpYiAtLSB0ZXh0OjogMj4mMSB8fCBhPTE7IGV4aXQgJGEiLHNoZWxsPVRydWUsY2FwdHVyZV9vdXRwdXQ9VHJ1ZSx0ZXh0PVRydWUsZW52PWVudix0aW1lb3V0PTYwMCkKICAgIGV4Y2VwdCBzdWJwcm9jZXNzLlRpbWVvdXRFeHBpcmVkOiByZXR1cm4gc3VicHJvY2Vzcy5Db21wbGV0ZWRQcm9jZXNzKFtdLDEyNCwicnVubmluZywgYW5kIGl0IGRvZXMgbm90IGVuZCIsIiIpCnI9cnVuKCk7IHByaW50KCdjb250cm9sJyxyLnJldHVybmNvZGUscmUuZmluZGFsbChyJ3Rlc3QgcmVzdWx0LionLHIuc3Rkb3V0KVstMjpdLGZsdXNoPVRydWUpOyBzZWVuPTAKZm9yIFNfLG4sYSxiIGluIEY6CiAgICB0PW9wZW4oU18pLnJlYWQoKQogICAgaWYgdC5jb3VudChhKSE9MTogcHJpbnQoJz8/Pz8gICcsbiwnc3RhbmRzIHRoZXJlJyx0LmNvdW50KGEpLCd0aW1lcycsZmx1c2g9VHJ1ZSk7IGNvbnRpbnVlCiAgICBvcGVuKFNfLCd3Jykud3JpdGUodC5yZXBsYWNlKGEsYikpOyByPXJ1bigpOyBmYWlsZWQ9cmUuZmluZGFsbChyJ150ZXN0IChcUyspIFwuXC5cLiBGQUlMRUQnLHIuc3Rkb3V0LHJlLk0pOyBjcmFzaD1yZS5maW5kYWxsKHInXChzaWduYWw6IFteKV0qXCknLHIuc3Rkb3V0K3Iuc3RkZXJyKTsgb3BlbihTXywndycpLndyaXRlKHQpCiAgICBpZiByLnJldHVybmNvZGUgYW5kICdydW5uaW5nJyBub3QgaW4gci5zdGRvdXQ6IHByaW50KCdOT0NPTVAnLG4scmUuZmluZGFsbChyJ15lcnJvci4qJyxyLnN0ZG91dCxyZS5NKVs6Ml0sZmx1c2g9VHJ1ZSk7IGNvbnRpbnVlCiAgICBvaz1yLnJldHVybmNvZGUhPTA7IHNlZW4rPW9rOyBwcmludCgnU0VFTiAgJyBpZiBvayBlbHNlICdNSVNTRUQnLG4sW3guc3BsaXQoJzo6JylbLTFdIGZvciB4IGluIGZhaWxlZF1bOjNdIG9yIGNyYXNoWzoxXSxmbHVzaD1UcnVlKQpwcmludChzZWVuLCdvZicsbGVuKEYpKQo= | base64 -d > /tmp/f.py && python3 /tmp/f.py"
+    "minutes": 90,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e\ncargo test --manifest-path $CIGSCRIPT_SRC/Cargo.toml --locked --lib --test warm --test native_programs --test native_cache --test tin_native --test feedback --test docs --test steps\ncargo test --no-fail-fast -p cig-codegen\ncargo clippy --workspace --all-targets -- -D warnings"
+  },
+  {
+    "name": "x7-late-walk",
+    "repository": "cig-compile",
+    "commit": "31b55ed5656e2c64a2229a68a09fc6d966d0bff1",
+    "os": "ubuntu-latest",
+    "minutes": 90,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e\nDIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_WARMED=only DIFF_FILTER=corpus/walk cargo test --release --features fence-heap --test differential"
+  },
+  {
+    "name": "x7-late-others",
+    "repository": "cig-compile",
+    "commit": "31b55ed5656e2c64a2229a68a09fc6d966d0bff1",
+    "os": "ubuntu-latest",
+    "minutes": 90,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e\nDIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_WARMED=only DIFF_FILTER=corpus/through cargo test --release --features fence-heap --test differential\nDIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_WARMED=only DIFF_FILTER=corpus/called cargo test --release --features fence-heap --test differential\nDIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_WARMED=only DIFF_FILTER=corpus/placed cargo test --release --features fence-heap --test differential\nDIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_WARMED=only DIFF_FILTER=corpus/methods cargo test --release --features fence-heap --test differential\nDIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_WARMED=only DIFF_FILTER=corpus/pushes cargo test --release --features fence-heap --test differential\nDIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_WARMED=only DIFF_FILTER=corpus/shapes cargo test --release --features fence-heap --test differential"
+  },
+  {
+    "name": "x7-late-families",
+    "repository": "cig-compile",
+    "commit": "31b55ed5656e2c64a2229a68a09fc6d966d0bff1",
+    "os": "ubuntu-latest",
+    "minutes": 90,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e\nDIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_WARMED=only DIFF_FILTER=random/ DIFF_RANDOM=350001:16 DIFF_TYPED_RANDOM=350001:16 DIFF_NESTED_RANDOM=350001:16 DIFF_CALLED_RANDOM=350001:16 DIFF_PLACED_RANDOM=350001:16 DIFF_THROUGH_RANDOM=350001:16 DIFF_SHARED_RANDOM=350001:16 DIFF_OBJECTS_RANDOM=350001:16 DIFF_FIELDS_RANDOM=350001:16 DIFF_BUILTINS_RANDOM=350001:16 DIFF_HELD_RANDOM=350001:16 DIFF_LARGE_RANDOM=350001:16 DIFF_LENDERS_RANDOM=350001:16 DIFF_TREES_RANDOM=350001:16 DIFF_TURNING_RANDOM=350001:16 DIFF_GRIDS_RANDOM=350001:16 DIFF_MIXED_RANDOM=350001:16 DIFF_WRAPPED_RANDOM=350001:16 cargo test --release --features fence-heap --test differential"
+  },
+  {
+    "name": "x7-turning",
+    "repository": "cig-compile",
+    "commit": "31b55ed5656e2c64a2229a68a09fc6d966d0bff1",
+    "os": "ubuntu-latest",
+    "minutes": 90,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e\nDIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_LATE=0 DIFF_PROFILE=seen,some DIFF_FILTER=random/ DIFF_TURNING_RANDOM=310001:1400 DIFF_TREES_RANDOM=310001:500 cargo test --release --features fence-heap --test differential"
+  },
+  {
+    "name": "x7-turning-every",
+    "repository": "cig-compile",
+    "commit": "31b55ed5656e2c64a2229a68a09fc6d966d0bff1",
+    "os": "ubuntu-latest",
+    "minutes": 90,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e\nDIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_LATE=0 DIFF_WARMED=0 DIFF_BODIES=every DIFF_PROFILE=seen,lies DIFF_FILTER=random/ DIFF_TURNING_RANDOM=320001:1400 DIFF_TREES_RANDOM=320001:500 cargo test --release --features fence-heap --test differential"
+  },
+  {
+    "name": "p2-counted",
+    "repository": "cig-compile",
+    "commit": "31b55ed5656e2c64a2229a68a09fc6d966d0bff1",
+    "os": "ubuntu-latest",
+    "minutes": 90,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nDIFF_WARMED=only DIFF_BUDGETS=0 DIFF_CALLED_RANDOM=94000000:40 DIFF_PLACED_RANDOM=94000000:40 DIFF_THROUGH_RANDOM=94000000:40 DIFF_SHARED_RANDOM=94000000:40 DIFF_OBJECTS_RANDOM=94000000:40 DIFF_FIELDS_RANDOM=94000000:40 DIFF_BUILTINS_RANDOM=94000000:40 DIFF_HELD_RANDOM=94000000:40 DIFF_MIXED_RANDOM=94000000:40 DIFF_WRAPPED_RANDOM=94000000:40 DIFF_TURNING_RANDOM=94000000:40 DIFF_TREES_RANDOM=94000000:40 DIFF_KEYED_RANDOM=94000000:40 cargo test --release --features count-values --test differential"
   }
 ]
