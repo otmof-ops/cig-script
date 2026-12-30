@@ -2083,6 +2083,13 @@ impl $Host<'_, '_, '_> {
     fn run_range(&mut self, from: u32, to: u32) -> NativeStop {
         let (from, to) = (from as usize, to as usize);
         let mut pc = from;
+        // The registers of the calls that the body has in place lie above those of its
+        // function, and one may hold what nobody reads again. A function that is called from
+        // here may lie over it, and be a body, which takes its registers for empty.
+        if let Some(calls) = self.body.calls() {
+            let own = self.own.map_or(self.base, |((_, base), _)| base);
+            self.m.reaches(own.saturating_add(calls.regs));
+        }
         loop {
             // The pc left the range, by its end or back past its start:
             // stop At the new pc. What lies outside the range is the
@@ -3954,7 +3961,8 @@ struct Machine<'i, T: Tier> {
     closures: Vec<Rc<Function>>,
     /// Of a machine with bodies: no register from this one on owns anything, but
     /// for those of a body that runs, which knows of them. It is never below the end
-    /// of the frame that the VM runs, whose registers may.
+    /// of the frame that the VM runs, whose registers may, and goes up to the end of a
+    /// body's before anything is run for that one ([`BodyHost::run_range`]).
     ///
     /// A frame leaves in its registers what they held when it ended, for whoever is
     /// called there next. A body looks at none of its registers before it writes to
