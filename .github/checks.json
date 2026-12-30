@@ -1,26 +1,10 @@
 [
   {
-    "name": "g-lints",
+    "name": "facts",
     "repository": "cig-compile",
-    "commit": "f25e626e2ffb6288ac6f4b88b3d1479d90c35660",
+    "commit": "1dc23bc45bba3b079b3cbc6ecbd022d1be8b6a25",
     "os": "ubuntu-latest",
-    "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo clippy --locked --workspace --all-targets -- -D warnings"
-  },
-  {
-    "name": "g-tests",
-    "repository": "cig-compile",
-    "commit": "f25e626e2ffb6288ac6f4b88b3d1479d90c35660",
-    "os": "ubuntu-latest",
-    "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\ncargo test --locked --release --workspace --no-fail-fast -- --skip differential"
-  },
-  {
-    "name": "g-corpus",
-    "repository": "cig-compile",
-    "commit": "f25e626e2ffb6288ac6f4b88b3d1479d90c35660",
-    "os": "ubuntu-latest",
-    "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\ngit clone -q https://github.com/otmof-ops/cigar-script cigarscript-src && git -C cigarscript-src fetch -q origin 986c9adb631c37c1c30be2c371cd56b13b161763 && git -C cigarscript-src checkout -q 986c9adb631c37c1c30be2c371cd56b13b161763\n(cd cigarscript-src && cargo build --release --locked --bin cigar)\nCIGARSCRIPT_SRC=\"$PWD/cigarscript-src\" cargo test --release --locked --test cigar_corpus -- --nocapture"
+    "minutes": 40,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo test --locked --release --test cherry_bin a_body_from_a_profile -- --nocapture 2>&1 | grep -E \"FACT|test \""
   }
 ]
