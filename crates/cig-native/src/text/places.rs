@@ -327,7 +327,8 @@ mod tests {
     /// wide ones are.
     fn samples() -> Vec<String> {
         let mut out = Vec::new();
-        let some = [1, 2, 64, 129, 700];
+        // Miri takes some thousand times as long for a step.
+        let some = [1, 2, 64, 129, 260];
         let lengths = [0, 1, 2, 63, 64, 65, 127, 128, 129, 191, 192, 193, 700];
         for n in if cfg!(miri) { &some[..] } else { &lengths[..] } {
             let n = *n;
@@ -371,11 +372,14 @@ mod tests {
     /// it, by the marks and without them.
     #[test]
     fn a_place_is_where_a_walk_from_the_start_finds_it() {
-        for s in samples() {
+        for s in samples()
+            .into_iter()
+            .step_by(if cfg!(miri) { 9 } else { 1 })
+        {
             let want = places(&s);
             let n = want.len();
             let hold = |order: &mut dyn Iterator<Item = usize>, text: &Text| {
-                for i in order {
+                for i in order.step_by(if cfg!(miri) { 17 } else { 1 }) {
                     assert_eq!(byte_of(text, i), want.get(i).copied(), "{i} of {s:?}");
                     assert_eq!(characters(text), n - 1, "{s:?}");
                 }
@@ -410,7 +414,7 @@ mod tests {
                 assert_eq!(characters(&text), chars);
                 assert_eq!((made(), Text::count(&text)), (before, 1), "{chars}: {i}");
             }
-            for i in 0..chars {
+            for i in (0..chars).step_by(if cfg!(miri) { 97 } else { 1 }) {
                 assert_eq!(byte_of(&text, i), Some(2 * i));
                 assert_eq!((made(), Text::count(&text)), (before + 1, 2), "{chars}");
             }
@@ -459,7 +463,7 @@ mod tests {
             let mut text = marked(&said);
             let more = Text::new(more);
             let before = made();
-            for turn in 0..if cfg!(miri) { 20 } else { 300 } {
+            for turn in 0..if cfg!(miri) { 3 } else { 300 } {
                 // By both ways, and with a look at its end or its middle in between.
                 assert!(match turn % 3 {
                     0 => Text::push(&mut text, [Some(Part::Text(&more))].into_iter()),
