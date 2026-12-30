@@ -17,6 +17,8 @@ use cig_bytecode::{
 use cig_native::tagset::TagSet;
 use indexmap::IndexMap;
 
+/// Calls that a builtin makes.
+mod again;
 /// Calls a body makes by itself.
 mod called;
 /// Everyday forms in the second tier: two lists joined, and a method
@@ -1788,7 +1790,11 @@ fn the_host_says_where_what_a_closure_captured_lies() {
                 let (_, code) = decode_table(&m.main.instrs).expect("decodes");
                 let mut calls = code.iter().flatten().filter(|d| d.op == Op::CALL);
                 let last = calls.next_back().expect("a call of a value");
-                asked(&m, last.pc, Ask::CapturedIn(last.a, up), 0)
+                let ask = match up & cig_native::layout::OWN_CELL {
+                    0 => Ask::CapturedIn(last.a, up),
+                    _ => Ask::Captured(up),
+                };
+                asked(&m, last.pc, ask, 0)
             }
         };
         let at = super::native::CAPTURED.with(std::cell::Cell::take);
@@ -1821,10 +1827,15 @@ fn the_host_says_where_what_a_closure_captured_lies() {
             Capture::Cell(_) => panic!("nobody writes it"),
         }
     }
-    // Written by the function: what its cell holds, there and after.
-    for inside in [true, false] {
+    // Written by the function: what its cell holds, there and after. The function that has
+    // the variable finds the same cell in its register, and none in one that has the
+    // value itself or that there isn't.
+    let own = |r: u32| cig_native::layout::OWN_CELL | r;
+    for (up, inside) in [(0, true), (0, false), (own(0), false)] {
         let source = "roll n = 3\npull f() {\n  n += 1\n}\nf()\nf()\nexhale n\n";
-        let (at, names) = ask_where(source, 0, inside);
+        let none = [own(1), own(9_999)].map(|r| ask_where(source, r, false).0);
+        assert_eq!(none, [0, 0]);
+        let (at, names) = ask_where(source, up, inside);
         match &captures_of(&closure(&names))[0] {
             Capture::Cell(cell) => {
                 assert_eq!(at, cell.as_ptr() as usize);
@@ -15561,6 +15572,45 @@ fn only_these_builtins_are_not_called_a_second_time() {
 }
 
 // ----- a run that lasts tries its functions (decision 0017) -----
+
+/// A body has so many steps at a time, and what it has the VM run in between gives it none
+/// back. Machine code that asks the VM for something in every turn of a loop would go on to
+/// the loop's end otherwise, and the run would never look whether anything is due.
+#[test]
+fn a_body_is_left_after_its_share_of_steps_whatever_it_has_the_vm_run() {
+    super::stack_starts_here(2 << 20);
+    let src = "roll t = 0\nfor i in 0..2000 {\n  t += i % 7\n}\nexhale t\n";
+    let entered_by = |share: Option<u32>| {
+        let p = script_program(src);
+        p.attach_test_bodies_for_every_pc();
+        if let Some(steps) = share {
+            p.in_slices(steps);
+        }
+        let buf = Buf::default();
+        let mut i = interp();
+        i.out = Box::new(buf.clone());
+        let before = super::native::ENTERED.get();
+        super::native::GOES_ON.set(true);
+        let ran = run_script(&mut i, &p);
+        super::native::GOES_ON.set(false);
+        ran.expect("runs");
+        assert_eq!(buf.text(), "5995\n");
+        (super::native::ENTERED.get() - before, i.steps())
+    };
+    let (entered, steps) = entered_by(None);
+    assert_eq!(entered, 1, "nothing ends it");
+    assert!((4_000..4_010).contains(&steps), "{steps}");
+    for share in [100, 250] {
+        let (entered, counted) = entered_by(Some(share));
+        assert_eq!(counted, steps, "each step counts once");
+        // The step that it had no more for is the VM's, and then it's entered again.
+        let turns = steps / (u64::from(share) + 1);
+        assert!(
+            entered.abs_diff(turns) <= 1 + turns / 50,
+            "{entered}, {turns}"
+        );
+    }
+}
 
 /// A function called 4,000 times with a loop of its own, and another beside it.
 const TRIED: &str = "pull work(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\npull rest(n) { snuff n }\nroll all = 0\nfor k in 0..4000 {\n  all += work(9) + rest(k)\n}\nexhale all\n";

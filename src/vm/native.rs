@@ -40,7 +40,7 @@ use cig_native::frames::NEW;
 use cig_native::frames::{signature, Functions};
 use cig_native::layout;
 use cig_native::{
-    op, Code, Context, Exit, Host, Placed, Record, Rule, Site, Stop, Tables, Ty, MAX_ARGS,
+    op, Code, Context, Exit, Host, InTurn, Placed, Record, Rule, Site, Stop, Tables, Ty, MAX_ARGS,
     MAX_BODY_FRAME, MAX_FRAME,
 };
 use std::cell::{Cell, OnceCell, Ref, RefCell};
@@ -381,6 +381,37 @@ impl BodyEntry {
     #[inline]
     pub(super) fn calls(&self) -> Option<&Calls> {
         self.calls.as_deref()
+    }
+
+    /// What machine code does that has the VM run each of the function's instructions and
+    /// counts the steps itself: it goes on from `pc` until it has no more of them, or the VM
+    /// says that it isn't to.
+    #[cfg(test)]
+    fn goes_on<H: Host>(&self, mut pc: u32, ctx: &mut Context, host: &mut H) -> Stop {
+        loop {
+            let d = match self.at(pc as usize) {
+                Some(at) => self.taken[at as usize].expect("a way in").0,
+                None => {
+                    let between = self.between().expect("no loop runs in a body's turn");
+                    between.code[pc as usize].expect("an instruction")
+                }
+            };
+            let next = pc + d.width;
+            if d.op == Op::STEPS {
+                let steps = i64::from(d.b_u);
+                if ctx.steps_left < steps {
+                    return Stop::At(pc);
+                }
+                ctx.steps_left -= steps;
+                pc = next;
+                continue;
+            }
+            match host.run(ctx, pc, next) {
+                // What it leaves to the driver, as a return, it stops at.
+                Stop::At(on) if on != pc => pc = on,
+                stop => return stop,
+            }
+        }
     }
 
     /// The pc of the instruction after the one at `pc`: one word on, or two
@@ -1460,11 +1491,11 @@ impl Native {
                     };
                     body.calls = Some(Box::new(calls));
                 }
+                body.give(self.slice.get());
                 #[cfg(test)]
                 if self.every_pc {
                     return Some(body);
                 }
-                body.give(self.slice.get());
                 // A compiled program's bodies are in its one mapping,
                 // each at its index in the tables: there is nothing to
                 // load. A body of an entry is read, checked, sealed and
@@ -1727,6 +1758,9 @@ impl Native {
                             _ => host.run(ctx, pc, pc.saturating_add(1)),
                         };
                     }
+                    if GOES_ON.with(Cell::get) {
+                        return body.goes_on(pc, ctx, host);
+                    }
                     let to = match ONE_AT_A_TIME.with(Cell::get) {
                         true => pc.saturating_add(1),
                         false => body.code_len(),
@@ -1789,6 +1823,50 @@ impl Native {
             }
         };
         bits.unwrap_or(layout::REFUSED)
+    }
+
+    /// [`Native::call_body`] on a frame of the VM's, for one of the `calls` after another
+    /// ([`Code::enter_each`]): `None` where they are over, or what the last one gave back.
+    #[inline(always)]
+    pub(super) fn call_each<H: Host<Value = Value>>(
+        &self,
+        body: &BodyEntry,
+        closure: Option<*const u8>,
+        calls: &mut impl InTurn<H>,
+        ctx: &mut Context,
+        host: &mut H,
+    ) -> Option<u64> {
+        // The tests' bodies are called one at a time.
+        #[cfg(test)]
+        if CALLING.with(|c| c.borrow().is_some()) {
+            loop {
+                let mut lent = [const { Value::Null }; layout::ARGUMENTS];
+                for (arg, its) in lent.iter_mut().zip(calls.lent()) {
+                    *arg = its.clone();
+                }
+                let mut gives = Value::Null;
+                let on = Record::Ours(closure);
+                let bits = self.call_body(body, on, (&lent, &mut gives), ctx, host);
+                if layout::returned(bits).is_none() {
+                    return Some(bits);
+                }
+                if !calls.gave(gives, ctx, host) {
+                    return None;
+                }
+            }
+        }
+        let code = match &self.code {
+            Some(code) => Some((code, body.code_index)),
+            // A body of an entry of the native cache is alone in its code.
+            None => {
+                let own = self.own.get(body.code_index).and_then(OnceCell::get);
+                own.map(|own| (own, 0))
+            }
+        };
+        match code {
+            Some((code, at)) => code.enter_each(at, closure, calls, ctx, host),
+            None => Some(layout::REFUSED),
+        }
     }
 
     /// What the section has for function `func`: neither an entry nor
@@ -2098,6 +2176,8 @@ thread_local! {
     /// back, instead of the rest of the function: the body and the
     /// bytecode then take turns at every instruction.
     pub(crate) static ONE_AT_A_TIME: Cell<bool> = const { Cell::new(false) };
+    /// A test's body goes on by itself ([`BodyEntry::goes_on`]).
+    pub(crate) static GOES_ON: Cell<bool> = const { Cell::new(false) };
     /// The tests' bodies run the instruction they are entered at
     /// through `Host::again`, as a guess that failed, and come back.
     pub(crate) static THROUGH_AGAIN: Cell<bool> = const { Cell::new(false) };
@@ -2167,6 +2247,9 @@ thread_local! {
     /// How many calls this thread's bodies had in place, and in how many of
     /// them they stopped with the call's frame open.
     pub(crate) static PLACED: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    /// The kind of a first argument that the tests' bodies refuse to be called with, as machine
+    /// code does that was made for others.
+    pub(crate) static REFUSES: Cell<Option<u8>> = const { Cell::new(None) };
     /// The tests' bodies call functions by themselves ([`Calling`]).
     pub(crate) static CALLING: RefCell<Option<Calling>> = const { RefCell::new(None) };
     /// How many calls this thread's bodies made by themselves: that returned,
@@ -2183,6 +2266,22 @@ thread_local! {
     /// The most closures this thread's frames held at a time when a call of one
     /// was taken in.
     pub(crate) static CLOSURES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// A body is entered or called: the tests count that, and their bodies read the program.
+#[cfg(test)]
+pub(super) fn called_in_tests(program: &Rc<super::Program>) {
+    ENTERED.with(|n| n.set(n.get() + 1));
+    PLACING.with(|p| {
+        if let Some(placing) = &mut *p.borrow_mut() {
+            placing.program = Some(Rc::clone(program));
+        }
+    });
+    CALLING.with(|c| {
+        if let Some(calling) = &mut *c.borrow_mut() {
+            calling.program = Some(Rc::clone(program));
+        }
+    });
 }
 
 /// How the tests' bodies call functions by themselves: what machine code does
@@ -2345,7 +2444,8 @@ impl Calling {
         let of = self.program().funcs.get(func);
         let of = of.expect("a function that was entered");
         let functions = &self.program().functions;
-        if !by_hand::enters(ctx, functions, func, (r0, of.reg_count), marks) {
+        let is_expected = REFUSES.with(Cell::get) != Some(args[0].0);
+        if !is_expected || !by_hand::enters(ctx, functions, func, (r0, of.reg_count), marks) {
             return (layout::REFUSED, none);
         }
         for reg in (0..args.len()).chain(of.arity..of.reg_count) {
@@ -2553,10 +2653,13 @@ impl Placing {
         };
         let calls = |func: usize| {
             let _ = program.ready(func, Span::default());
-            let of = program.funcs.get(func).filter(|of| of.plain);
-            let code = of.into_iter().flat_map(|of| of.code.iter().flatten());
+            let of = program.funcs.get(func);
+            let code = of.map(|of| of.code.iter().flatten().map(move |d| (of, d)));
             let mut calls = Vec::new();
-            for d in code {
+            for (of, d) in code.into_iter().flatten() {
+                if of.ends_a_cell(d) {
+                    continue;
+                }
                 let named = d.c as usize;
                 let funcs = match d.op {
                     Op::CALLF if program.can_be_in_place(named) => vec![named],

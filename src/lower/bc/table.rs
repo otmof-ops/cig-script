@@ -19,10 +19,14 @@
 
 use super::values::Readers;
 use super::Error;
-use crate::lower::cir::ir::{self, Block, Instr, InstrId, Kind, ValueId, VarId};
+use crate::lower::cir::ir::{self, Block, Instr, InstrId, Kind, TryId, ValueId, VarId};
 use crate::lower::ids::Table;
 
 /// The outermost loop (`while` or `for`) around an instruction.
+///
+/// The copy of a `finally` on a way out of its `try` stands in the loops around that `try`, not
+/// in those that the way leaves. A constant that is made in front of one of these would lie in a
+/// register that nobody keeps on that way: another `finally` may run before the copy does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Around {
     /// The instruction is in a burn's compensation, which the writer does
@@ -109,6 +113,8 @@ struct Gathered {
     /// order the reads are met.
     reads: Vec<(ValueId, InstrId)>,
     fors: Vec<ForAt>,
+    /// The tries around the block, each with what is around it.
+    tries: Vec<(TryId, Around)>,
 }
 
 impl<'m> Places<'m> {
@@ -170,8 +176,15 @@ impl<'m> Places<'m> {
                 }
                 let inner = match (&i.kind, around) {
                     (Kind::Loop { .. } | Kind::ForEach { .. }, Around::Open) => Around::Loop(i.id),
+                    (Kind::LeaveTry { of, .. }, _) => {
+                        let open = got.tries.iter().rfind(|(id, _)| id == of);
+                        open.map_or(around, |(_, around)| *around)
+                    }
                     _ => around,
                 };
+                if let Kind::Try { id, .. } = &i.kind {
+                    got.tries.push((*id, around));
+                }
                 // The blocks themselves say which is a loop's condition
                 // and which a burn's compensation.
                 let (cond, compensation) = match &i.kind {
@@ -186,6 +199,9 @@ impl<'m> Places<'m> {
                         _ => inner,
                     };
                     self.fill(func, nested, is_cond, Some(i.id), inner, got)?;
+                }
+                if let Kind::Try { .. } = &i.kind {
+                    got.tries.pop();
                 }
             } else if matches!((&i.kind, around), (Kind::Const(_), Around::Loop(_))) {
                 got.loop_consts.push(i.id);

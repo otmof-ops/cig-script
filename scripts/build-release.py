@@ -57,7 +57,11 @@ STARTS = 60
 # here to train it with, and "never ran" is not what is true of it: with no counts at
 # all it is compiled as in a plain build. (With counts of zero, a compiled program that
 # goes back and forth between its machine code and the VM took 1.17 of the time.)
-UNTRAINED = "8BodyHost|8LateHost|11call_native|host_[a-z]+_c|6native6Native|10cig_native6loader|11nativecache"
+UNTRAINED = (
+    "8BodyHost|8LateHost|11call_native|host_[a-z]+_c|6native6Native|10cig_native6loader|11nativecache"
+    # A builtin's calls of a function that has a body (`src/vm/again.rs`).
+    "|2vm5again.*6Bodied"
+)
 
 
 # Targets rustc links at a fixed address, though their code may lie anywhere:
