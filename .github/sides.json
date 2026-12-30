@@ -1,8 +1,8 @@
 [
     {
-        "name": "calls-p6",
+        "name": "frameless-base",
         "repository": "cig-compile",
-        "commit": "864d60fc9d05c36bfa21fb376c201c6fc606bb45",
+        "commit": "2e138a7837db28dfd81b8c56d3ab2f578b82b22a",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
