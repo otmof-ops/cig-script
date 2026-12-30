@@ -144,6 +144,7 @@
 use crate::burn::{modcache, nativecache};
 use crate::diagnostics::{Diagnostic, Kind};
 use crate::native::Unused;
+use crate::room::{room, Room};
 use cig_native::cache::{self, Versions};
 use cig_native::{Arch, Rule, Tables};
 use std::io::{Read, Write};
@@ -1252,8 +1253,12 @@ pub(crate) fn listed(functions: &[u32]) -> String {
 
 /// How many functions a compiler may make at a time: as many as there are processors for this
 /// process, less the one of a run that goes on meanwhile. The compiler has no way to see it, since
-/// it opens no file. On one processor that's one, and nothing is said.
-fn side_by_side(a_run_goes_on: bool) -> usize {
+/// it opens no file. On one processor that's one, and so it is where there's little memory left:
+/// each function that's being made takes some. Then nothing is said.
+fn side_by_side(a_run_goes_on: bool, room: Room) -> usize {
+    if room != Room::Many {
+        return 1;
+    }
     let all = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     all.saturating_sub(usize::from(a_run_goes_on)).max(1)
 }
@@ -2780,7 +2785,7 @@ fn answered(question: &Question<'_>) -> Result<Answered, Stopped> {
         running,
         tries,
         threads: match known.threads {
-            true => side_by_side(!running.is_empty()),
+            true => side_by_side(!running.is_empty(), room()),
             false => 1,
         },
         unasked: auto,
@@ -3128,15 +3133,17 @@ pub(crate) enum Looked {
 /// `running` is what the run that asked has a frame of, where it is not over
 /// ([`How::running`]).
 pub(crate) fn warm_unasked(script: &Path, running: &[u32]) -> Looked {
-    warm_unasked_as(script, crate::program::privileged(), running)
+    warm_unasked_as(script, crate::program::privileged(), room(), running)
 }
 
 /// [`warm_unasked`], told whether the process runs with more than its
 /// caller's rights. In order:
 ///
 /// 1. With raised rights, on a system this cig loads no native code on,
-///    with the `warm` or the `profile` setting off, or with native code
-///    turned off (`CIG_NATIVE=0`): nothing.
+///    with the `warm` or the `profile` setting off, with native code
+///    turned off (`CIG_NATIVE=0`), or with next to no memory left
+///    ([`crate::room`]): nothing. No try is counted: a later run may have
+///    more.
 /// 2. **One at a time in a home** ([`nativecache::warming`]): the lock is
 ///    tried and not waited for. Held, this ends at once with no try
 ///    counted, and a later run asks again. A lock that cannot be taken
@@ -3164,7 +3171,7 @@ pub(crate) fn warm_unasked(script: &Path, running: &[u32]) -> Looked {
 /// 8. A failure is kept as one line for `cig doctor`
 ///    ([`nativecache::note_failure`]); a look that did not fail removes
 ///    an earlier failure of the same compiler.
-pub(crate) fn warm_unasked_as(script: &Path, raised: bool, running: &[u32]) -> Looked {
+pub(crate) fn warm_unasked_as(script: &Path, raised: bool, room: Room, running: &[u32]) -> Looked {
     use crate::burn::profiles::{self, Judging, Verdict, MOST_TRIES};
     if raised {
         return Looked::NotAsked("raised rights");
@@ -3178,6 +3185,9 @@ pub(crate) fn warm_unasked_as(script: &Path, raised: bool, running: &[u32]) -> L
     }
     if !crate::program::native_by_env() {
         return Looked::NotAsked("native code is turned off");
+    }
+    if room == Room::None {
+        return Looked::NotAsked("there is too little memory left");
     }
     let lock = nativecache::warming();
     if let Ok(None) = lock {
@@ -3317,7 +3327,7 @@ pub(crate) fn warm_unasked_as(script: &Path, raised: bool, running: &[u32]) -> L
 /// answer it gave, with that function's body beside it, and the entry that
 /// is kept says that the body is there to be tried. It prints nothing.
 pub(crate) fn try_unasked(script: &Path, running: &[u32], func: u32) -> Looked {
-    try_unasked_as(script, crate::program::privileged(), running, func)
+    try_unasked_as(script, crate::program::privileged(), room(), running, func)
 }
 
 /// [`try_unasked`], told whether the process runs with more than its
@@ -3325,8 +3335,8 @@ pub(crate) fn try_unasked(script: &Path, running: &[u32], func: u32) -> Looked {
 ///
 /// 1. What stops [`warm_unasked_as`] stops this: raised rights, a system
 ///    with no native code, the `warm` or the `profile` setting off, native
-///    code turned off, another process at work, no kept module, no kept
-///    profile, no compiler a run may start.
+///    code turned off, too little memory left, another process at work, no
+///    kept module, no kept profile, no compiler a run may start.
 /// 2. **The model has said all it can.** The compiler is the one this cig
 ///    trusts, it takes `--try`, and the kept profile's header holds that
 ///    compiler's verdict on the profile as it stands. Anything less, and
@@ -3340,7 +3350,13 @@ pub(crate) fn try_unasked(script: &Path, running: &[u32], func: u32) -> Looked {
 /// 5. **A function that cannot be built is not asked about again.** Where
 ///    the answer has no body for it, or the compiler fails on it for good,
 ///    its mark says no, as one says whose trial found it no faster.
-pub(crate) fn try_unasked_as(script: &Path, raised: bool, running: &[u32], func: u32) -> Looked {
+pub(crate) fn try_unasked_as(
+    script: &Path,
+    raised: bool,
+    room: Room,
+    running: &[u32],
+    func: u32,
+) -> Looked {
     use crate::burn::profiles::{self, By, Judging, Verdict};
     use cig_native::profile::{Bucket, Function, Profile, Tried};
     if raised {
@@ -3355,6 +3371,9 @@ pub(crate) fn try_unasked_as(script: &Path, raised: bool, running: &[u32], func:
     }
     if !crate::program::native_by_env() {
         return Looked::NotAsked("native code is turned off");
+    }
+    if room == Room::None {
+        return Looked::NotAsked("there is too little memory left");
     }
     // One at a time in a home. A lock that cannot be taken is no reason to
     // start a compiler for something nobody waits for.
@@ -4314,7 +4333,7 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
         running: &[],
         tries: None,
         threads: match known.threads {
-            true => side_by_side(false),
+            true => side_by_side(false, room()),
             false => 1,
         },
         unasked: false,
@@ -6509,8 +6528,9 @@ mod tests {
     #[test]
     fn a_run_that_goes_on_keeps_a_processor_to_itself() {
         let all = std::thread::available_parallelism().map_or(1, |n| n.get());
-        assert_eq!(side_by_side(false), all);
-        assert_eq!(side_by_side(true), (all - 1).max(1));
+        assert_eq!(side_by_side(false, Room::Many), all);
+        assert_eq!(side_by_side(true, Room::Many), (all - 1).max(1));
+        assert_eq!(side_by_side(false, Room::One), 1);
     }
 
     #[test]
@@ -6935,7 +6955,7 @@ mod tests {
         let script = home.tmp.path().join("s.cig");
         fs::write(&script, SCRIPT).expect("writes");
         assert_eq!(
-            warm_unasked_as(&script, true, &[]),
+            warm_unasked_as(&script, true, Room::Many, &[]),
             Looked::NotAsked("raised rights")
         );
         assert!(!home.tmp.path().join("home").exists());
@@ -6943,13 +6963,20 @@ mod tests {
         // With ordinary rights and nothing kept for the script: the lock
         // is taken and let go, and nothing else is made.
         assert_eq!(
-            warm_unasked_as(&script, false, &[]),
+            warm_unasked_as(&script, false, Room::One, &[]),
             Looked::NotAsked("no module is kept")
         );
-        assert!(
-            matches!(nativecache::warming(), Ok(Some(_))),
-            "the lock was let go"
-        );
+        // Without room for a compiler it goes no further than its settings.
+        let full = Looked::NotAsked("there is too little memory left");
+        assert_eq!(warm_unasked_as(&script, false, Room::None, &[]), full);
+        assert_eq!(try_unasked_as(&script, false, Room::None, &[], 0), full);
+        // A process that a test beside this one starts has it too, until it is another program.
+        let began = std::time::Instant::now();
+        while !matches!(nativecache::warming(), Ok(Some(_))) {
+            let waited = began.elapsed();
+            assert!(waited < Duration::from_secs(10), "the lock was let go");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(nativecache::last_failure().is_none());
     }
 

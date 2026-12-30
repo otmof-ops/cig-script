@@ -46,15 +46,24 @@
 //! made).
 //!
 //! **What the `unsafe` rests on.** Every `Text` holds a pointer that
-//! [`Text::filled`] got from the allocator for a block of [`layout_of`] its
+//! [`Blank::new`] got from the allocator for a block of [`layout_of`] its
 //! length, with the header written and every byte of the text written as
-//! UTF-8 before the `Text` was made. The text is never written again, so
-//! shared reads of it are sound. The two words of the header are only read
-//! and written through a [`Cell`], by one thread: a `Text` is neither `Send`
-//! nor `Sync`. Of the second only the lowest bit is ever changed, and every
-//! reader of the length shifts it out ([`Head::bytes`]). The block is freed by the holder that finds the count at one, once. The
-//! pointer to the text is made from the pointer to the block and not from a
-//! reference to the header, which covers the header alone.
+//! UTF-8 before the `Text` was made: [`Blank::whole`] makes it, and only of a
+//! block that is written to its end. No byte of a text is ever written again,
+//! so shared reads of it are sound. Behind its end a block may have room, and
+//! the only holder of it may write there and say then that the text is longer
+//! ([`Text::push`]). A `&str` into a text is borrowed from one of its holders,
+//! so there is none while the only one is lent to be changed. The two words of
+//! the header are only read and written through a [`Cell`], by one thread: a
+//! `Text` is neither `Send` nor `Sync`. Every reader of the length shifts the
+//! lowest bit of the second word out ([`Head::bytes`]). The block is freed by
+//! the holder that finds the count at one, once. The pointer to the text is
+//! made from the pointer to the block and not from a reference to the header,
+//! which covers the header alone.
+//!
+//! **Whoever remembers a text by its address has to hold it.** A text that
+//! nobody else holds may be another one at the same address a moment later,
+//! as an address that was given back may be.
 
 use core::borrow::Borrow;
 use core::cell::Cell;
@@ -62,7 +71,7 @@ use core::cmp::Ordering;
 use core::fmt;
 use core::hash::{Hash, Hasher};
 use core::marker::PhantomData;
-use core::mem::{align_of, size_of};
+use core::mem::{align_of, size_of, MaybeUninit};
 use core::ops::Deref;
 use core::ptr::NonNull;
 use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
@@ -97,10 +106,10 @@ impl Head {
 
 /// Where the text begins in its block.
 ///
-/// The block is as long as the text needs and no longer. It lies at a multiple
-/// of eight, as this does: whoever compares texts a word at a time reads a few
-/// bytes behind the end of one, in the last word that has a byte of it, and
-/// leaves them out.
+/// The block is as long as the text needs, and on to the next of the sizes that
+/// blocks have. It lies at a multiple of eight, as this does: whoever compares
+/// texts a word at a time reads a few bytes behind the end of one, in the last
+/// word that has a byte of it, and leaves them out.
 pub const BYTES: usize = size_of::<Head>();
 
 // The header is what the page above says, on every target cig is built
@@ -117,7 +126,8 @@ const _: () = {
     assert!(size_of::<Option<Text>>() == size_of::<usize>());
 };
 
-/// A string that is never changed, shared by counting: one word.
+/// A string shared by counting: one word. As long as more than one hold it, it's never
+/// changed. Whoever holds it alone may make it longer ([`Text::push`]).
 ///
 /// It is read as a `&str` wherever one is asked for. Two texts are equal
 /// when their characters are, and are compared by their pointers first.
@@ -128,11 +138,36 @@ pub struct Text {
     own: PhantomData<Rc<str>>,
 }
 
-/// The block of a text of `len` bytes, or `None` where there is no such
-/// block: its size is past what an allocation may have.
+/// How long the block of a text of `len` bytes is: as long as it has to be, and on to the
+/// next of the sizes that blocks have. Those are 16 bytes apart up to 128, and four for
+/// each doubling from there on. They are the allocator's own sizes, so this takes no memory
+/// that a shorter block wouldn't take, and a text that is made longer again and again
+/// ([`Text::push`]) moves once for each of them. `None` where there is no such block: its
+/// size is past what an allocation may have.
+#[inline]
+const fn size_of_block(len: usize) -> Option<usize> {
+    let size = match BYTES.checked_add(len) {
+        Some(size) if size <= LARGEST.size() => size,
+        _ => return None,
+    };
+    let step = match size {
+        ..=128 => 16,
+        _ => 1usize << ((size - 1).ilog2() - 2),
+    };
+    // No text is so long that this goes past what an address can say.
+    let size = (size + step - 1) & !(step - 1);
+    Some(if size > LARGEST.size() {
+        LARGEST.size()
+    } else {
+        size
+    })
+}
+
+/// The block of a text of `len` bytes, or `None` where there is none
+/// ([`size_of_block`]).
+#[inline]
 fn layout_of(len: usize) -> Option<Layout> {
-    let size = BYTES.checked_add(len)?;
-    Layout::from_size_align(size, align_of::<Head>()).ok()
+    Layout::from_size_align(size_of_block(len)?, align_of::<Head>()).ok()
 }
 
 /// The largest block there is a layout for.
@@ -153,30 +188,207 @@ fn too_long() -> ! {
     handle_alloc_error(LARGEST)
 }
 
-impl Text {
-    /// A text of its own with what `s` says.
-    #[inline]
-    pub fn new(s: &str) -> Text {
-        Text::filled([s])
-    }
+/// One of the things that a text is put together from ([`Text::of`]).
+#[derive(Clone, Copy)]
+pub enum Part<'a> {
+    /// What this text says.
+    Text(&'a Text),
+    /// This number in decimal.
+    Int(i64),
+    /// This word, of one byte a character.
+    Word(&'static str),
+}
 
-    /// The text of `a` and then `b`, copied once each into its block.
-    #[inline]
-    pub fn joined(a: &str, b: &str) -> Text {
-        Text::filled([a, b])
-    }
+/// How many bytes `i` takes in decimal, with its sign.
+#[inline]
+fn width(i: i64) -> usize {
+    digits_in(i.unsigned_abs()) + usize::from(i < 0)
+}
 
-    /// The text of `parts`, one after another.
-    #[inline]
-    fn filled<const N: usize>(parts: [&str; N]) -> Text {
-        let mut len = 0usize;
-        for part in parts {
-            // Parts that together are longer than an address can say.
-            len = match len.checked_add(part.len()) {
-                Some(len) => len,
-                None => too_long(),
-            };
+/// How many digits `n` has.
+#[inline]
+fn digits_in(n: u64) -> usize {
+    /// The first number of so many digits and one more. (That of twenty has no more.)
+    const NEXT: [u64; 20] = {
+        let mut all = [u64::MAX; 20];
+        let mut at = 0;
+        let mut ten = 1u64;
+        while at < 19 {
+            ten *= 10;
+            all[at] = ten;
+            at += 1;
         }
+        all
+    };
+    // As many as its highest bit tells, 1233 being 4096 times the decimal logarithm of two,
+    // or one more.
+    let least = ((n | 1).ilog2() as usize + 1) * 1233 >> 12;
+    match NEXT.get(least.wrapping_sub(1)) {
+        Some(next) => least + usize::from(n >= *next),
+        // Below 8.
+        None => 1,
+    }
+}
+
+/// The eight digits of `n`, which is below 100,000,000, zeros in front among them: the first
+/// one in the word's lowest byte.
+#[inline]
+fn eight_digits(n: u32) -> u64 {
+    // Twice four digits side by side, then four times two, then each by itself. The factors
+    // are 1/100 and 1/10 for numbers of so few digits.
+    let fours = u64::from(n / 10_000) | u64::from(n % 10_000) << 32;
+    let hundreds = (fours * 10_486 >> 20) & 0x7f_0000_007f;
+    let twos = hundreds | (fours - hundreds * 100) << 16;
+    let tens = (twos * 103 >> 10) & 0x000f_000f_000f_000f;
+    let ones = tens | (twos - tens * 10) << 8;
+    ones | 0x3030_3030_3030_3030
+}
+
+/// How long the text of `parts` is behind one of `had` bytes, and whether all of it is known
+/// to be one byte a character, where `known` says so of the one in front. `None` where one of
+/// them is.
+#[inline]
+fn measured<'a>(
+    (mut len, mut known): (usize, bool),
+    parts: impl Iterator<Item = Option<Part<'a>>>,
+) -> Option<(usize, bool)> {
+    for part in parts {
+        let more = match part? {
+            Part::Text(text) => {
+                known &= Text::is_known_one_byte(text);
+                text.len()
+            }
+            Part::Int(i) => width(i),
+            Part::Word(word) => word.len(),
+        };
+        len = match len.checked_add(more) {
+            Some(len) => len,
+            None => too_long(),
+        };
+    }
+    Some((len, known))
+}
+
+/// `s` into `place`, which is as long. Most parts of a text are short, and calling the C
+/// library's `memcpy` takes longer than they do.
+#[inline]
+fn copy(s: &[u8], place: &mut [MaybeUninit<u8>]) {
+    /// The first `N` bytes and the last `N`, which may be some of the same, if there are
+    /// so many.
+    #[inline(always)]
+    fn ends<const N: usize>(s: &[u8], place: &mut [MaybeUninit<u8>]) -> bool {
+        let (Some(first), Some(last)) = (s.first_chunk::<N>(), s.last_chunk::<N>()) else {
+            return false;
+        };
+        if let Some(to) = place.first_chunk_mut::<N>() {
+            *to = first.map(MaybeUninit::new);
+        }
+        if let Some(to) = place.last_chunk_mut::<N>() {
+            *to = last.map(MaybeUninit::new);
+        }
+        true
+    }
+    assert!(s.len() == place.len(), "a text longer than its room");
+    if s.len() > 16 {
+        // SAFETY: both are so long, and what is lent to be read is never lent to be written.
+        unsafe {
+            let to = place.as_mut_ptr().cast::<u8>();
+            core::ptr::copy_nonoverlapping(s.as_ptr(), to, s.len());
+        }
+        return;
+    }
+    let _ =
+        ends::<8>(s, place) || ends::<4>(s, place) || ends::<2>(s, place) || ends::<1>(s, place);
+}
+
+/// The bytes of a text that nobody has written yet, up to its end.
+struct Rest<'b>(&'b mut [MaybeUninit<u8>]);
+
+impl<'b> Rest<'b> {
+    /// Those behind the first `from` bytes of a text of `len`, in the block at `at`.
+    ///
+    /// # Safety
+    ///
+    /// The block is as long as such a text's, and nobody reads or writes these bytes while the
+    /// result lives.
+    #[inline]
+    unsafe fn of(at: NonNull<Head>, from: usize, len: usize) -> Rest<'b> {
+        // SAFETY: what the caller says. The bytes may hold anything, as `MaybeUninit` may.
+        Rest(unsafe {
+            let first = at.as_ptr().cast::<u8>().add(BYTES + from);
+            core::slice::from_raw_parts_mut(first.cast(), len - from)
+        })
+    }
+
+    /// The next of them are `s`.
+    ///
+    /// # Panics
+    ///
+    /// Where there are not so many.
+    #[inline]
+    fn put(&mut self, s: &[u8]) {
+        let all = core::mem::take(&mut self.0);
+        assert!(s.len() <= all.len(), "a text longer than its room");
+        let (now, later) = all.split_at_mut(s.len());
+        copy(s, now);
+        self.0 = later;
+    }
+
+    /// `i` in decimal.
+    #[inline]
+    fn int(&mut self, i: i64) {
+        const EIGHT: u64 = 100_000_000;
+        if i < 0 {
+            self.put(b"-");
+        }
+        let n = i.unsigned_abs();
+        // Its first digits, one to eight of them, and then eight at a time.
+        let after = (digits_in(n) - 1) / 8;
+        let first = (0..after).fold(n, |n, _| n / EIGHT);
+        let many = digits_in(first);
+        self.put(&eight_digits(first as u32).to_le_bytes()[8 - many..]);
+        for left in (0..after).rev() {
+            let these = (0..left).fold(n, |n, _| n / EIGHT) % EIGHT;
+            self.put(&eight_digits(these as u32).to_le_bytes());
+        }
+    }
+
+    /// Each of `parts`, one after another, and `None` where one of them is.
+    #[inline]
+    fn parts<'a>(&mut self, parts: impl Iterator<Item = Option<Part<'a>>>) -> Option<()> {
+        for part in parts {
+            match part? {
+                Part::Text(text) => self.put(text.as_bytes()),
+                Part::Int(i) => self.int(i),
+                Part::Word(word) => self.put(word.as_bytes()),
+            }
+        }
+        Some(())
+    }
+
+    /// All of the text is written.
+    ///
+    /// # Panics
+    ///
+    /// Where it isn't.
+    #[inline]
+    fn is_done(self) {
+        assert!(self.0.is_empty(), "a text shorter than its room");
+    }
+}
+
+/// The block of a text that isn't written yet. Nobody else has it.
+struct Blank {
+    at: NonNull<Head>,
+    /// How long the text is to be.
+    len: usize,
+}
+
+impl Blank {
+    /// A block for a text of `len` bytes, its header written. `known` says that it's one
+    /// byte a character.
+    #[inline]
+    fn new((len, known): (usize, bool)) -> Blank {
         let Some(layout) = layout_of(len) else {
             too_long()
         };
@@ -185,27 +397,167 @@ impl Text {
         let Some(at) = NonNull::new(block.cast::<Head>()) else {
             handle_alloc_error(layout)
         };
-        // SAFETY: the block is `BYTES + len` bytes, aligned for a header,
-        // and nobody else's yet. The header is written whole, and then the
-        // parts, each a `&str` and so UTF-8, one after another: their
-        // lengths add up to `len`, so the last ends where the block does,
-        // and none of them overlaps a block this moment's allocation made.
+        // SAFETY: the block begins with room for a header and is aligned for one.
         unsafe {
             // A length whose double is no word has no layout.
             at.as_ptr().write(Head {
                 count: Cell::new(1),
-                said: Cell::new(len << 1),
+                said: Cell::new(len << 1 | usize::from(known)),
             });
-            let mut to = block.add(BYTES);
-            for part in parts {
-                core::ptr::copy_nonoverlapping(part.as_ptr(), to, part.len());
-                to = to.add(part.len());
-            }
         }
+        Blank { at, len }
+    }
+
+    /// All of its text, to be written.
+    #[inline]
+    fn rest(&mut self) -> Rest<'_> {
+        // SAFETY: the block is one of a text of `len` bytes, and nobody else has a reference
+        // into it while this one lives.
+        unsafe { Rest::of(self.at, 0, self.len) }
+    }
+
+    /// The text.
+    ///
+    /// # Safety
+    ///
+    /// Each byte of it was written, and all are UTF-8.
+    #[inline]
+    unsafe fn whole(self) -> Text {
+        let at = self.at;
+        core::mem::forget(self);
         Text {
             at,
             own: PhantomData,
         }
+    }
+}
+
+/// Only a panic drops one: the block goes with it.
+impl Drop for Blank {
+    fn drop(&mut self) {
+        if let Some(layout) = layout_of(self.len) {
+            // SAFETY: the block of this layout, which nobody else has.
+            unsafe { dealloc(self.at.as_ptr().cast::<u8>(), layout) };
+        }
+    }
+}
+
+impl Text {
+    /// A text of its own with what `s` says.
+    #[inline]
+    pub fn new(s: &str) -> Text {
+        let mut blank = Blank::new((s.len(), false));
+        let mut rest = blank.rest();
+        rest.put(s.as_bytes());
+        rest.is_done();
+        // SAFETY: nothing is left of what there was to write, and what was written is a text.
+        unsafe { blank.whole() }
+    }
+
+    /// The text of `parts`, one after another: how long it is comes first, and then each is
+    /// written once, where it stays. `None` where one of them is, and nothing is made. The
+    /// text is known to be one byte a character where each part is.
+    ///
+    /// # Panics
+    ///
+    /// Where the parts are others when they are written than when they were measured.
+    #[inline]
+    pub fn of<'a>(parts: impl Iterator<Item = Option<Part<'a>>> + Clone) -> Option<Text> {
+        let mut blank = Blank::new(measured((0, true), parts.clone())?);
+        let mut rest = blank.rest();
+        rest.parts(parts)?;
+        rest.is_done();
+        // SAFETY: nothing is left of what there was to write, and all that was written was a
+        // text, a number or a word.
+        Some(unsafe { blank.whole() })
+    }
+
+    /// Puts `parts` behind what `this` says, where it lies. Only the one holder of a text can
+    /// do that: nobody can tell then that it isn't a new text. The block is a little longer
+    /// than its text mostly ([`size_of_block`]), and when it's full, the text moves to one of
+    /// the next size. So a text that grows by a little each time is copied a few times in all,
+    /// and not each time.
+    ///
+    /// `false`, and nothing is changed, where somebody else holds the text too, or where a
+    /// part is `None`.
+    ///
+    /// # Panics
+    ///
+    /// Where the parts are others when they are written than when they were measured. The
+    /// text is what it was then.
+    #[inline]
+    pub fn push<'a>(
+        this: &mut Text,
+        parts: impl Iterator<Item = Option<Part<'a>>> + Clone,
+    ) -> bool {
+        if Text::count(this) != 1 {
+            return false;
+        }
+        let had = this.len();
+        let before = (had, Text::is_known_one_byte(this));
+        let Some((len, known)) = measured(before, parts.clone()) else {
+            return false;
+        };
+        if size_of_block(len) != size_of_block(had) {
+            let mut blank = Blank::new((len, known));
+            let mut rest = blank.rest();
+            rest.put(this.as_bytes());
+            if rest.parts(parts).is_none() {
+                return false;
+            }
+            rest.is_done();
+            // SAFETY: as in [`Text::of`].
+            *this = unsafe { blank.whole() };
+            return true;
+        }
+        // SAFETY: the block is one of a text of `len` bytes, too. This is the only holder, and
+        // it is lent to this function to change, so nobody has a reference into the block.
+        // What lies behind `had` is no part of any text yet.
+        let mut rest = unsafe { Rest::of(this.at, had, len) };
+        if rest.parts(parts).is_none() {
+            return false;
+        }
+        rest.is_done();
+        // Each byte up to `len` is written now, and it's UTF-8.
+        this.head().said.set(len << 1 | usize::from(known));
+        true
+    }
+
+    /// [`Text::push`] of one text, which is what `t = t + x` is.
+    #[inline]
+    pub fn push_text(this: &mut Text, more: &Text) -> bool {
+        if Text::count(this) != 1 {
+            return false;
+        }
+        let had = this.len();
+        // Two texts that are there are shorter together than an address can say.
+        let len = had + more.len();
+        if size_of_block(had).is_none_or(|size| BYTES + len > size) {
+            return Text::push(this, core::iter::once(Some(Part::Text(more))));
+        }
+        let known = Text::is_known_one_byte(this) && Text::is_known_one_byte(more);
+        // SAFETY: a text of `len` bytes, which isn't shorter than this one, fits into the
+        // block, so its own block is no other size. The rest is as in [`Text::push`].
+        let mut rest = unsafe { Rest::of(this.at, had, len) };
+        rest.put(more.as_bytes());
+        rest.is_done();
+        this.head().said.set(len << 1 | usize::from(known));
+        true
+    }
+
+    /// The text of `a` and then `b`, copied once each into its block. It's known to be one
+    /// byte a character where both are.
+    #[inline]
+    pub fn joined(a: &Text, b: &Text) -> Text {
+        let known = Text::is_known_one_byte(a) && Text::is_known_one_byte(b);
+        // Two texts that are there are shorter together than an address can say.
+        let mut blank = Blank::new((a.len() + b.len(), known));
+        let mut rest = blank.rest();
+        rest.put(a.as_bytes());
+        rest.put(b.as_bytes());
+        rest.is_done();
+        // SAFETY: as in [`Text::of`].
+        unsafe { blank.whole() }
     }
 
     /// The block's header.
@@ -524,12 +876,252 @@ mod tests {
 
     #[test]
     fn two_texts_are_joined_in_one_block() {
-        for a in samples() {
-            for b in samples() {
-                let t = Text::joined(&a, &b);
+        let texts: Vec<Text> = samples().iter().map(|s| Text::new(s)).collect();
+        for a in &texts {
+            for b in &texts {
+                let t = Text::joined(a, b);
                 assert_eq!(&*t, format!("{a}{b}").as_str());
                 assert_eq!(Text::count(&t), 1);
+                let both = Text::is_known_one_byte(a) && Text::is_known_one_byte(b);
+                assert_eq!(Text::is_known_one_byte(&t), both);
+                assert!(!both || t.is_ascii());
             }
+            // From here on this one knows it, if it is so.
+            Text::is_one_byte(a);
+        }
+    }
+
+    /// Every count of digits, at its first and last number, and both signs.
+    fn numbers() -> Vec<i64> {
+        let mut out = vec![0, i64::MAX, i64::MIN, i64::MIN + 1];
+        let tens = std::iter::successors(Some(1i64), |ten| ten.checked_mul(10));
+        for ten in tens {
+            out.extend([ten - 1, ten, ten + 1, 1 - ten, -ten, -ten - 1]);
+        }
+        out
+    }
+
+    #[test]
+    fn a_text_of_parts_is_what_they_say_one_after_another() {
+        for i in numbers() {
+            let one = Text::of([Some(Part::Int(i))].into_iter()).expect("a text");
+            assert_eq!(&*one, i.to_string());
+            assert_eq!(width(i), i.to_string().len());
+            assert!(Text::is_known_one_byte(&one));
+        }
+        assert_eq!(&*Text::of(std::iter::empty()).expect("a text"), "");
+        let texts: Vec<Text> = samples().iter().map(|s| Text::new(s)).collect();
+        for (a, i) in texts.iter().zip(numbers().iter().cycle()) {
+            for b in &texts {
+                let parts = [Part::Text(a), Part::Int(*i), Part::Text(b), Part::Text(a)];
+                let made = Text::of(parts.into_iter().map(Some)).expect("a text");
+                assert_eq!(&*made, format!("{a}{i}{b}{a}"));
+                assert_eq!(Text::count(&made), 1);
+                // Known where both are, and then it's so.
+                let both = Text::is_known_one_byte(a) && Text::is_known_one_byte(b);
+                assert_eq!(Text::is_known_one_byte(&made), both);
+                assert!(!both || made.is_ascii());
+            }
+            // From here on this one knows it, if it is so.
+            Text::is_one_byte(a);
+        }
+    }
+
+    /// A number is written by the word, and the last of them ends where the block does.
+    #[test]
+    fn a_number_is_the_same_wherever_the_block_ends() {
+        for i in numbers() {
+            for before in (0..34).step_by(if cfg!(miri) { 11 } else { 1 }) {
+                let before = Text::new(&"x".repeat(before));
+                let parts = [Part::Text(&before), Part::Int(i), Part::Text(&before)];
+                for some in [&parts[..2], &parts[..]] {
+                    let made = Text::of(some.iter().copied().map(Some)).expect("a text");
+                    let after = if some.len() == 3 { &*before } else { "" };
+                    assert_eq!(&*made, format!("{}{i}{after}", &*before));
+                }
+            }
+        }
+        // All of up to five digits, and a stride through the ones of eight.
+        let (few, stride) = if cfg!(miri) {
+            (200, 9_999_973)
+        } else {
+            (100_000, 9_973)
+        };
+        for n in (0..few)
+            .chain((0..100_000_000).step_by(stride))
+            .chain([99_999_999])
+        {
+            let said = eight_digits(n).to_le_bytes();
+            assert_eq!(std::str::from_utf8(&said), Ok(format!("{n:08}").as_str()));
+            assert_eq!(digits_in(u64::from(n)), n.to_string().len());
+        }
+        assert_eq!(digits_in(u64::MAX), 20);
+    }
+
+    #[test]
+    fn a_part_that_is_not_there_makes_no_text() {
+        let back = || GIVEN_BACK.with(Cell::get);
+        let (a, before) = (Text::new("a"), back());
+        for at in 0..3 {
+            let mut parts = [
+                Some(Part::Text(&a)),
+                Some(Part::Int(7)),
+                Some(Part::Text(&a)),
+            ];
+            parts[at] = None;
+            assert!(Text::of(parts.into_iter()).is_none(), "{at}");
+        }
+        assert_eq!((Text::count(&a), back()), (1, before));
+    }
+
+    /// The sizes that blocks have, up to which a text may grow where it lies.
+    #[test]
+    fn a_text_grows_in_its_block_and_moves_when_that_is_full() {
+        for start in samples() {
+            let mut text = Text::new(&start);
+            let mut want = start.clone();
+            let (mut moved, mut blocks) = (0, 0);
+            for i in 0..if cfg!(miri) { 200 } else { 3000 } {
+                let (at, size) = (text.at, size_of_block(text.len()));
+                let more = Text::new(["ab", "", "é", "c"][i % 4]);
+                let number = i as i64 - 1500;
+                assert!(Text::push(
+                    &mut text,
+                    [Part::Text(&more), Part::Int(number)].into_iter().map(Some)
+                ));
+                want.push_str(&format!("{}{number}", &*more));
+                assert_eq!((Text::count(&text), text.len()), (1, want.len()));
+                if i % 100 == 0 {
+                    assert_eq!(&*text, want.as_str());
+                }
+                moved += usize::from(text.at != at);
+                blocks += usize::from(size_of_block(text.len()) != size);
+            }
+            assert_eq!(&*text, want.as_str());
+            // Not once in between, and no more often than there are sizes on the way.
+            assert!(moved <= blocks, "{moved} moves for {blocks} sizes");
+            assert!(blocks < 60, "{blocks}");
+        }
+    }
+
+    #[test]
+    fn a_text_that_another_holds_stays_as_it_is() {
+        let back = || GIVEN_BACK.with(Cell::get);
+        let before = back();
+        let mut text = Text::new("abc");
+        let other = text.clone();
+        let more = Text::new("d");
+        assert!(!Text::push(
+            &mut text,
+            [Some(Part::Text(&more))].into_iter()
+        ));
+        assert_eq!((&*text, &*other, Text::count(&text)), ("abc", "abc", 2));
+        drop(other);
+        assert!(!Text::push(
+            &mut text,
+            [Some(Part::Int(1)), None].into_iter()
+        ));
+        assert_eq!(&*text, "abc");
+        assert!(Text::push(&mut text, [Some(Part::Text(&more))].into_iter()));
+        assert_eq!((&*text, Text::count(&more), back()), ("abcd", 1, before));
+        // Its block is another one when it's this much longer, and the old one goes back.
+        assert!(Text::push(
+            &mut text,
+            std::iter::repeat_n(Some(Part::Int(77)), 100)
+        ));
+        assert_eq!((text.len(), back()), (204, before + 1));
+    }
+
+    /// One text behind another, of every length around the sizes of short copies and of small
+    /// blocks, says the same whichever way it's put there.
+    #[test]
+    fn a_text_goes_behind_another_in_every_way() {
+        let of = |n: usize| -> String { ('a'..='z').cycle().skip(n % 7).take(n).collect() };
+        let step = if cfg!(miri) { 5 } else { 1 };
+        for had in (0..150).step_by(step) {
+            for adds in (0..40).step_by(step).chain([200]) {
+                let (a, b) = (of(had), of(adds));
+                let (first, second) = (Text::new(&a), Text::new(&b));
+                let want = format!("{a}{b}");
+                assert_eq!(&*Text::joined(&first, &second), want);
+                let mut one = Text::new(&a);
+                assert!(Text::push_text(&mut one, &second));
+                let mut other = Text::new(&a);
+                let parts = [Some(Part::Text(&second))];
+                assert!(Text::push(&mut other, parts.into_iter()));
+                assert_eq!((&*one, &*other), (want.as_str(), want.as_str()));
+                assert_eq!((Text::count(&one), Text::count(&second)), (1, 1));
+                let shared = one.clone();
+                assert!(!Text::push_text(&mut one, &second));
+                assert_eq!((&*one, &*shared), (want.as_str(), want.as_str()));
+            }
+        }
+    }
+
+    /// What is known of a text that grows is what is known of all its parts.
+    #[test]
+    fn a_text_that_grows_knows_whether_it_is_one_byte_a_character() {
+        for (start, more) in [("ab", "cd"), ("ab", "é"), ("é", "cd"), ("", "")] {
+            for (ask, ask_more) in [(false, false), (true, false), (false, true), (true, true)] {
+                let (mut text, more) = (Text::new(start), Text::new(more));
+                let known =
+                    [(ask, &text), (ask_more, &more)].map(|(ask, t)| ask && Text::is_one_byte(t));
+                let mut by_text = Text::joined(&text, &Text::of(std::iter::empty()).unwrap());
+                assert!(Text::push(&mut text, [Some(Part::Text(&more))].into_iter()));
+                assert!(Text::push_text(&mut by_text, &more));
+                for text in [&text, &by_text] {
+                    assert_eq!(Text::is_known_one_byte(text), known == [true, true]);
+                }
+                assert_eq!(Text::is_one_byte(&text), text.is_ascii());
+            }
+        }
+    }
+
+    /// A block is as long as its text needs, in the allocator's own sizes.
+    #[test]
+    fn a_block_is_at_most_a_quarter_longer_than_it_has_to_be() {
+        let mut last = 0;
+        let up_to = if cfg!(miri) { 2_000 } else { 70_000 };
+        for len in (0..up_to).chain([1 << 20, (1 << 20) + 1, 123_456_789]) {
+            let (needs, size) = (BYTES + len, size_of_block(len).expect("a size"));
+            assert!(size >= needs && size % 16 == 0, "{len}");
+            assert!(
+                size - needs < 16 || size * 4 <= needs * 5,
+                "{size} for {needs}"
+            );
+            assert!(size >= last, "{len}");
+            last = size;
+        }
+    }
+
+    /// Parts that are others when they are written than when their lengths were asked.
+    #[test]
+    fn a_text_is_never_shorter_or_longer_than_its_room() {
+        let (long, short) = (Text::new("0123456789"), Text::new("0"));
+        let said = |first: &Text, then: &Text| {
+            let turn = Cell::new(0);
+            let part = |_| {
+                turn.set(turn.get() + 1);
+                Some(Part::Text(if turn.get() == 1 { first } else { then }))
+            };
+            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                Text::of((0..1).map(part))
+            }));
+            made.err()
+                .and_then(|why| why.downcast_ref::<&str>().copied())
+        };
+        assert_eq!(said(&short, &long), Some("a text longer than its room"));
+        assert_eq!(said(&long, &short), Some("a text shorter than its room"));
+        assert_eq!(said(&long, &long), None);
+        // And a number in a room of another width.
+        for (i, left) in [(12345, 4), (12345, 6), (-1, 1), (0, 2), (i64::MIN, 19)] {
+            let mut room = [MaybeUninit::uninit(); 40];
+            let wrong = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut rest = Rest(&mut room[..left]);
+                rest.int(i);
+                rest.is_done();
+            }));
+            assert!(wrong.is_err(), "{i} in {left}");
         }
     }
 
@@ -636,11 +1228,8 @@ mod tests {
         assert!(layout_of(isize::MAX as usize).is_none());
         assert_eq!(layout_of(LARGEST.size() - BYTES), Some(LARGEST));
         assert!(layout_of(LARGEST.size() - BYTES + 1).is_none());
-        let most = layout_of(100).expect("a block");
-        assert_eq!(
-            (most.size(), most.align()),
-            (BYTES + 100, align_of::<Head>())
-        );
+        let some = layout_of(128 - BYTES).expect("a block");
+        assert_eq!((some.size(), some.align()), (128, align_of::<Head>()));
     }
 
     #[test]

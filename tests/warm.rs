@@ -1527,20 +1527,28 @@ fn priority(stat: &str) -> (i64, u32) {
     )
 }
 
+/// How early the kernel ends a process when memory runs out, from -1000 to 1000. A process it
+/// starts has the same.
+#[cfg(target_os = "linux")]
+const GOES: &str = "/proc/self/oom_score_adj";
+
 // Linux's: it reads the niceness and the scheduling class in `/proc`.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_process_gives_way_before_it_starts_a_compiler_unless_somebody_waits_for_it() {
     let own = priority(&fs::read_to_string("/proc/self/stat").expect("this test's stat"));
+    let own_goes = fs::read_to_string(GOES).expect("this test's place in the line");
     let place = Place::new(HOT);
     place.settle();
     let stat = place.at("stat");
+    let goes = place.at("goes");
     // `cat` is the compiler's child: it has what the compiler inherited.
     place.stand_in(
         &format!(
-            "cat /proc/self/stat > '{0}.new'\nmv '{0}.new' '{0}'\n{1}",
+            "cat {GOES} > '{2}'\ncat /proc/self/stat > '{0}.new'\nmv '{0}.new' '{0}'\n{1}",
             stat.display(),
-            print(&versions(true))
+            print(&versions(true)),
+            goes.display()
         ),
         &place.answer(&stopping(HOT)),
     );
@@ -1550,6 +1558,8 @@ fn the_process_gives_way_before_it_starts_a_compiler_unless_somebody_waits_for_i
     wait_for(&stat, "the compiler");
     let unwaited = priority(&fs::read_to_string(&stat).expect("the stat"));
     assert_eq!(unwaited, (19, 5), "nice and policy of an unasked compiler");
+    let unwaited = fs::read_to_string(&goes).expect("its place in the line");
+    assert_eq!(unwaited, "1000\n", "the first to go when memory runs out");
     let began = Instant::now();
     while place.ended().is_empty() {
         assert!(began.elapsed() < Duration::from_secs(180), "it never ended");
@@ -1560,9 +1570,10 @@ fn the_process_gives_way_before_it_starts_a_compiler_unless_somebody_waits_for_i
     fs::remove_file(&stat).expect("removes");
     place.stand_in(
         &format!(
-            "cat /proc/self/stat > '{0}.new'\nmv '{0}.new' '{0}'\n{1}\n# again",
+            "cat {GOES} > '{2}'\ncat /proc/self/stat > '{0}.new'\nmv '{0}.new' '{0}'\n{1}\n# again",
             stat.display(),
-            print(&versions(true))
+            print(&versions(true)),
+            goes.display()
         ),
         &place.answer(&stopping(HOT)),
     );
@@ -1572,6 +1583,8 @@ fn the_process_gives_way_before_it_starts_a_compiler_unless_somebody_waits_for_i
         waited, own,
         "a process that is waited for keeps its priority"
     );
+    let waited = fs::read_to_string(&goes).expect("its place in the line");
+    assert_eq!(waited, own_goes, "and goes no sooner than others");
     assert_eq!(place.processes(), 2);
 }
 
@@ -1639,7 +1652,12 @@ fn on_one_processor_a_run_shares_it_with_the_compiler_it_asked_until_it_is_over(
         };
         let go = place.at("go").display().to_string();
         place.stand_in(
-            &format!("{}{}", says("began"), print(&versions(true))),
+            &format!(
+                "cat {GOES} > '{}'\n{}{}",
+                place.at("goes").display(),
+                says("began"),
+                print(&versions(true))
+            ),
             &format!(
                 "while [ ! -e '{go}' ]; do sleep 0.05; done\n{}{}",
                 says("later"),
@@ -1662,6 +1680,9 @@ fn on_one_processor_a_run_shares_it_with_the_compiler_it_asked_until_it_is_over(
             expected,
             "alone: {alone}, {script}"
         );
+        // One that shares the processor is the first to go all the same.
+        let goes = fs::read_to_string(place.at("goes")).expect("its place in the line");
+        assert_eq!(goes, "1000\n", "alone: {alone}, {script}");
         let began = Instant::now();
         while place.ended().is_empty() {
             assert!(began.elapsed() < Duration::from_secs(180), "it never ended");

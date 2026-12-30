@@ -1,0 +1,112 @@
+# `t = t + x` and `t = "${t}..."` make a text longer where it lies, if nobody else holds it. Whoever does hold it
+# sees none of that.
+
+# Two names for one text.
+roll t = "a"
+stick same = t
+t = t + "b"
+exhale t, same
+roll all = []
+for i in 0..6 {
+  all.push(t)
+  t = t + str(i)
+}
+exhale t, all
+
+# It's put behind itself, once and twice.
+t = "ab"
+t = t + t
+exhale t
+t = "${t}-${t}"
+exhale t
+t = "${t}|"
+exhale t
+
+# A text of the script's own is the same in each turn.
+for i in 0..3 {
+  roll s = "start"
+  s = s + "-" + str(i)
+  s = "${s}:${i}"
+  exhale s
+}
+
+# What a function is given stays the caller's.
+pull longer(s) {
+  s = s + "!"
+  s = "${s}?"
+  snuff s
+}
+stick given = "given" + str(1)
+exhale longer(given), given, longer(given), given
+
+# A field, an item, a key and a variable that a function shares.
+stick m = {out: "x" + str(0), list: ["y" + str(0)]}
+roll was = m.out
+for i in 1..4 {
+  m.out = m.out + str(i)
+  m.list[0] = m.list[0] + str(i)
+}
+exhale m, was
+roll key = "k" + str(1)
+stick by = {}
+by[key] = 1
+key = key + "1"
+by[key] = 2
+key = "${key}1"
+exhale by, key, by["k1"], by["k11"]
+
+roll shared = "s" + str(0)
+pull add(x) {
+  shared = shared + x
+  snuff shared
+}
+stick before = shared
+stick first = add("a")
+stick second = add("b")
+exhale shared, before, first, second
+
+roll held = "h" + str(0)
+pull later() { snuff held }
+stick then = held
+held = held + "1"
+held = "${held}2"
+exhale held, then, later()
+
+# Parts of every kind, and more than one byte a character.
+roll u = "é" + str(1)
+stick v = u
+u = "${u}${null}${true}${-5}${1.5}${[1, "a"]}€"
+exhale u, v, u.len(), v.len(), u[0], u[1]
+u = u + "x"
+exhale u.len(), u[u.len() - 1]
+
+# An error in between leaves it as it was.
+roll w = "w" + str(0)
+stick kept = w
+try {
+  w = w + 1
+} ashtray e {
+  exhale e.message, w, kept
+}
+try {
+  w = "${w}${[1][5]}"
+} ashtray e {
+  exhale e.message, w, kept
+}
+w = w + "z"
+exhale w, kept
+
+# Long enough to move from block to block.
+roll long = ""
+roll count = 0
+for i in 0..3000 {
+  long = long + "${i},"
+  if i % 500 == 0 {
+    stick now = long
+    long = "${long}."
+    count = count + now.len()
+  }
+}
+exhale long.len(), count, long.slice(0, 20), long.slice(long.len() - 11, long.len())
+stick parts = long.split(",")
+exhale parts.len(), parts[1], parts[2999]

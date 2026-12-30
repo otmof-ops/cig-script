@@ -676,6 +676,39 @@ fn a_body_finds_nothing_of_what_the_vm_ran_before() {
     }
 }
 
+/// What a function leaves that a body has in place lies above the registers of the function
+/// that the body is of. The runtime lets go of it before it carries out a call for that body:
+/// whoever is called may be a body, or call one, whose registers lie there. A body of these
+/// tests looks at each of its registers when it begins.
+#[test]
+fn a_call_that_the_runtime_carries_finds_nothing_of_one_in_place() {
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h", "k", "l", "m", "o"];
+    let each = |of: &dyn Fn(&str) -> String| names.map(of).concat();
+    let lists = each(&|name| format!("  roll {name} = [i]\n"));
+    let numbers = each(&|name| format!("  roll {name} = i\n"));
+    // `shares` is nobody's to call but the runtime's: a function inside it writes its variable.
+    let src = format!(
+        "pull keeps(i) {{\n{lists}  snuff len(a) + len(o)\n}}\n\
+         pull deep(i) {{\n{numbers}  snuff i + o\n}}\n\
+         pull shares(i) {{\n  roll n = i\n  pull more() {{ n = n + 1 }}\n  more()\n  snuff deep(n)\n}}\n\
+         roll s = 0\n\
+         for i in 0..5 {{\n  s = s + keeps(i)\n  s = s + shares(i)\n}}\n\
+         exhale s\n"
+    );
+    for style in [CALLED[6], CALLED[7]] {
+        let (placed, bodies) = (native::PLACED.get().0, native::BY_THE_LOOP.get()[0]);
+        assert_eq!(called(&src, style).0, "40\n", "{}", style.0);
+        let placed = native::PLACED.get().0 - placed;
+        let bodies = native::BY_THE_LOOP.get()[0] - bodies;
+        assert!(
+            placed >= 5 && bodies >= 3,
+            "{}: {placed}, {bodies}",
+            style.0
+        );
+    }
+    assert_eq!(script_agrees_under_bodies(&src, 0), "40\n");
+}
+
 /// A builtin that is called through a value copies what it is given and leaves it in its
 /// registers. The runtime lets go of that before a body goes on, as of whatever a function
 /// of the script left there: the bodies of these tests look at each register behind a call.
