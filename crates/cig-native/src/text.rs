@@ -76,7 +76,7 @@ use core::marker::PhantomData;
 use core::mem::{align_of, size_of, MaybeUninit};
 use core::ops::Deref;
 use core::ptr::NonNull;
-use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
+use std::alloc::{alloc, alloc_zeroed, dealloc, handle_alloc_error, realloc, Layout};
 use std::rc::Rc;
 
 /// What stands before the text in its block.
@@ -111,7 +111,9 @@ impl Head {
 /// The block is as long as the text needs, and on to the next of the sizes that
 /// blocks have. It lies at a multiple of eight, as this does: whoever compares
 /// texts a word at a time reads a few bytes behind the end of one, in the last
-/// word that has a byte of it, and leaves them out.
+/// word that has a byte of it, and leaves them out. And whoever wants the first
+/// byte may read it before it's known that there is one: an empty text has room
+/// for it.
 pub const BYTES: usize = size_of::<Head>();
 
 // The header is what the page above says, on every target cig is built
@@ -144,10 +146,12 @@ pub struct Text {
 /// next of the sizes that blocks have. Those are 16 bytes apart up to 128, and four for
 /// each doubling from there on. They are the allocator's own sizes, so this takes no memory
 /// that a shorter block wouldn't take, and a text that is made longer again and again
-/// ([`Text::push`]) moves once for each of them. `None` where there is no such block: its
-/// size is past what an allocation may have.
+/// ([`Text::push`]) moves once for each of them. An empty text's block is as long as one of a
+/// single byte. `None` where there is no such block: its size is past what an allocation may
+/// have.
 #[inline]
 const fn size_of_block(len: usize) -> Option<usize> {
+    let len = if len == 0 { 1 } else { len };
     let size = match BYTES.checked_add(len) {
         Some(size) if size <= LARGEST.size() => size,
         _ => return None,
@@ -277,8 +281,9 @@ fn measured<'a>(
     Some((len, known))
 }
 
-/// So many bytes lie behind the head in the block of any text that isn't empty, whether or
-/// not all are the text's: a block has a multiple of sixteen ([`size_of_block`]).
+/// So many bytes lie behind the head in the block of any text, whether or not all are the
+/// text's: a block has a multiple of sixteen, and an empty text's is no shorter than another's
+/// ([`size_of_block`]).
 const PIECE: usize = 16 - BYTES % 16;
 
 /// `s` into `place`, which is as long. Most parts of a text are short, and calling the C
@@ -360,10 +365,10 @@ impl<'b> Rest<'b> {
     fn text(&mut self, text: &Text) {
         let len = text.len();
         match self.0.first_chunk_mut::<PIECE>() {
-            Some(piece) if (1..=PIECE).contains(&len) => {
-                // SAFETY: the text isn't empty, so its block has a piece behind the head. It may
-                // have bytes that nobody wrote, as `MaybeUninit` may. No text that is lent to be
-                // read lies in the block of one that isn't written yet.
+            Some(piece) if len <= PIECE => {
+                // SAFETY: a text's block has a piece behind the head. It may have bytes that
+                // nobody wrote, as `MaybeUninit` may. No text that is lent to be read lies in the
+                // block of one that isn't written yet.
                 *piece = unsafe {
                     let first = text.at.as_ptr().cast::<u8>().add(BYTES);
                     first.cast::<[MaybeUninit<u8>; PIECE]>().read()
@@ -484,7 +489,122 @@ impl Drop for Blank {
     }
 }
 
+/// The block of a text that somebody writes from the front and says at the end how long it is.
+/// Every byte of its room is written: with a zero, as long as nobody wrote another one.
+struct Room(Blank);
+
+impl Room {
+    fn new(len: usize) -> Room {
+        let Some(layout) = layout_of(len) else {
+            too_long()
+        };
+        // SAFETY: the layout's size is not zero: it has the header.
+        let block = unsafe { alloc_zeroed(layout) };
+        let Some(at) = NonNull::new(block.cast::<Head>()) else {
+            handle_alloc_error(layout)
+        };
+        // SAFETY: the block begins with room for a header and is aligned for one.
+        unsafe {
+            at.as_ptr().write(Head {
+                count: Cell::new(1),
+                said: Cell::new(0),
+            });
+        }
+        Room(Blank { at, len })
+    }
+
+    fn bytes(&mut self) -> &mut [u8] {
+        // SAFETY: the block is one of a text of `len` bytes, all of which are written, and
+        // nobody else has a reference into it while this one lives.
+        unsafe {
+            let first = self.0.at.as_ptr().cast::<u8>().add(BYTES);
+            core::slice::from_raw_parts_mut(first, self.0.len)
+        }
+    }
+
+    /// It has room for `len` bytes. What was written up to there stays.
+    fn resize(&mut self, len: usize) {
+        let Blank { at, len: had } = &mut self.0;
+        let (Some(was), Some(is)) = (layout_of(*had), layout_of(len)) else {
+            too_long()
+        };
+        if was != is {
+            // SAFETY: the block has the layout `was`, and `is` has a header's size at least.
+            let block = unsafe { realloc(at.as_ptr().cast::<u8>(), was, is.size()) };
+            let Some(new) = NonNull::new(block.cast::<Head>()) else {
+                handle_alloc_error(is)
+            };
+            *at = new;
+        }
+        if let Some(more) = len.checked_sub(*had) {
+            // SAFETY: the block is one of a text of `len` bytes, and these are its last ones.
+            unsafe {
+                let first = at.as_ptr().cast::<u8>().add(BYTES + *had);
+                first.write_bytes(0, more);
+            }
+        }
+        *had = len;
+    }
+
+    /// The text it has, if that is one.
+    fn text(mut self) -> Option<Text> {
+        let known = self.bytes().is_ascii();
+        if !known && core::str::from_utf8(self.bytes()).is_err() {
+            return None;
+        }
+        let said = self.0.len << 1 | usize::from(known);
+        // SAFETY: the block begins with its header, and nobody has a reference to it.
+        unsafe { (*self.0.at.as_ptr()).said.set(said) };
+        // SAFETY: every byte was written, and all of them are UTF-8, as was just asked.
+        Some(unsafe { self.0.whole() })
+    }
+}
+
+/// So much room somebody gets who doesn't know how long the text will be.
+const UNKNOWN: usize = 8 * 1024 - BYTES;
+
 impl Text {
+    /// A text that `read` writes to where it stays. It's given room, writes there from the
+    /// front and says how many bytes it wrote. None is the end. `expected` is how long the
+    /// text will be, as far as anybody knows: if that's right nothing is moved.
+    ///
+    /// `None` where the bytes are no text.
+    ///
+    /// # Errors
+    ///
+    /// What `read` says.
+    ///
+    /// # Panics
+    ///
+    /// Where `read` says that it wrote more than it had room for.
+    pub fn from_reader<E>(
+        expected: usize,
+        mut read: impl FnMut(&mut [u8]) -> Result<usize, E>,
+    ) -> Result<Option<Text>, E> {
+        // One byte more, so that the end shows without more room.
+        let mut room = Room::new(match expected {
+            0 => UNKNOWN,
+            _ => expected.saturating_add(1),
+        });
+        let mut len = 0;
+        loop {
+            let (_, left) = room.bytes().split_at_mut(len);
+            if left.is_empty() {
+                room.resize(len.saturating_mul(2));
+                continue;
+            }
+            let most = left.len();
+            let wrote = read(left)?;
+            assert!(wrote <= most, "more was read than there was room for");
+            if wrote == 0 {
+                break;
+            }
+            len += wrote;
+        }
+        room.resize(len);
+        Ok(room.text())
+    }
+
     /// A text of its own with what `s` says.
     #[inline]
     pub fn new(s: &str) -> Text {
@@ -1232,6 +1352,101 @@ mod tests {
         assert_eq!((text.len(), back()), (204, before + 1));
     }
 
+    /// Texts of all lengths around the first room there is, read in pieces of all sizes, with
+    /// the right length expected, a wrong one and none.
+    #[test]
+    fn a_text_is_read_to_where_it_stays() {
+        let lens: &[usize] = match cfg!(miri) {
+            true => &[0, 1, 17, 300],
+            false => &[
+                0,
+                1,
+                15,
+                16,
+                17,
+                300,
+                UNKNOWN - 1,
+                UNKNOWN,
+                UNKNOWN + 1,
+                40_000,
+            ],
+        };
+        for &len in lens {
+            for letters in ["abc", "aé€\u{1F6AC}", "\0"] {
+                let says: String = letters.chars().cycle().take(len).collect();
+                let bytes = says.as_bytes();
+                for expected in [0, 1, bytes.len(), bytes.len() / 2, 2 * bytes.len() + 9] {
+                    for piece in [1, 7, 4_096, usize::MAX] {
+                        if piece < 100 && len > 1_000 {
+                            continue;
+                        }
+                        let mut left = bytes;
+                        let made = Text::from_reader(expected, |room| {
+                            assert!(!room.is_empty());
+                            let n = piece.min(room.len()).min(left.len());
+                            let (now, later) = left.split_at(n);
+                            room[..n].copy_from_slice(now);
+                            left = later;
+                            Ok::<usize, ()>(n)
+                        });
+                        let mut made = made.expect("no error").expect("a text");
+                        assert_eq!(&*made, says, "{len}, {expected}, {piece}");
+                        assert_eq!(Text::is_known_one_byte(&made), says.is_ascii());
+                        // Its block is what one of this length has: it grows as any other.
+                        assert!(Text::push_text(&mut made, &Text::new("and more")));
+                        assert_eq!(&*made, says.clone() + "and more");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whoever asks such a text for its length goes by what it knows of itself.
+    #[test]
+    fn a_text_of_bytes_knows_whether_each_is_a_character() {
+        for few in (0..70).step_by(if cfg!(miri) { 9 } else { 1 }) {
+            for letter in ["", "a", "\0", "é", "€", "\u{1F6AC}"] {
+                let says = "x".repeat(few) + letter + "y";
+                let text = Text::from_bytes(says.as_bytes()).expect("a text");
+                assert_eq!(&*text, says);
+                assert_eq!(Text::is_known_one_byte(&text), says.is_ascii(), "{says:?}");
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "more was read than there was room for")]
+    fn nobody_says_that_more_was_read_than_there_was_room_for() {
+        let _ = Text::from_reader(10, |room| Ok::<usize, ()>(room.len() + 1));
+    }
+
+    #[test]
+    fn what_is_read_and_is_no_text_is_none_and_an_error_goes_on() {
+        for expected in [0, 3, 100] {
+            for bytes in [
+                &b"ab\xff"[..],
+                b"\xc3",
+                &[b"x".repeat(50), vec![0xe2, 0x82]].concat(),
+            ] {
+                let mut left = bytes;
+                let made = Text::from_reader(expected, |room| {
+                    std::io::Read::read(&mut left, room).map_err(|e| e.to_string())
+                });
+                assert!(made.expect("no error").is_none());
+            }
+            let mut times = 0;
+            let said = Text::from_reader(expected, |room| {
+                times += 1;
+                room[0] = b'a';
+                match times {
+                    3 => Err("the disk is gone"),
+                    _ => Ok(1),
+                }
+            });
+            assert_eq!(said.err(), Some("the disk is gone"));
+        }
+    }
+
     /// One text behind another, of every length around the sizes of short copies and of small
     /// blocks, says the same whichever way it's put there.
     #[test]
@@ -1285,6 +1500,9 @@ mod tests {
         for len in (0..up_to).chain([1 << 20, (1 << 20) + 1, 123_456_789]) {
             let (needs, size) = (BYTES + len, size_of_block(len).expect("a size"));
             assert!(size >= needs && size % 16 == 0, "{len}");
+            // Machine code reads the first byte of a text that may be empty.
+            assert!(size > BYTES, "{len}");
+            let needs = needs.max(BYTES + 1);
             assert!(
                 size - needs < 16 || size * 4 <= needs * 5,
                 "{size} for {needs}"
