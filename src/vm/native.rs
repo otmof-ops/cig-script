@@ -1204,6 +1204,19 @@ impl Native {
         self.bodies.get(func)?.get()?.as_ref()
     }
 
+    /// This build holds `body`, for whichever function. Asked by assertions alone: it
+    /// looks at all of them.
+    fn holds(&self, body: &BodyEntry) -> bool {
+        self.held_bodies().any(|(_, its)| std::ptr::eq(its, body))
+    }
+
+    /// `body` is the one that this build holds for function `func`: this very one, and
+    /// not one that an earlier build of the run had for it.
+    pub(super) fn is_its(&self, func: usize, body: &BodyEntry) -> bool {
+        let its = self.held_body(func);
+        its.is_some_and(|its| std::ptr::eq(its, body))
+    }
+
     /// The functions whose native code can be off for a while with no harm: a
     /// body is held, and a frame meets a way back into it in every turn of
     /// every loop. With each the steps its body counted.
@@ -1489,6 +1502,7 @@ impl Native {
         ctx: &mut Context,
         host: &mut H,
     ) -> Stop {
+        debug_assert!(self.holds(body), "a body is entered in the build it is of");
         match self.own.get(body.code_index).and_then(OnceCell::get) {
             Some(own) => own.enter(0, at, ctx, host).unwrap_or(Stop::Defect(0)),
             None => {
@@ -1542,6 +1556,7 @@ impl Native {
         ctx: &mut Context,
         host: &mut H,
     ) -> Stop {
+        debug_assert!(self.holds(body), "a body is entered in the build it is of");
         match &self.code {
             Some(code) => code
                 .enter(body.code_index, at, ctx, host)

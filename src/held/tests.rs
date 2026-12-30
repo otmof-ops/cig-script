@@ -604,7 +604,7 @@ fn only_one_holder_gets_at_it_without_a_borrow() {
     assert!(List::get_mut(&mut one).is_none());
     drop(two);
     assert_eq!(List::get_mut(&mut one).expect("one again").len(), 2);
-    let ((), all) = one.borrow_mut().let_go();
+    let (_, all) = one.borrow_mut().let_go();
     assert_eq!(shown(&all), ["1", "2"]);
     assert!(one.borrow().is_empty());
 }
@@ -631,7 +631,7 @@ fn a_row_goes_as_a_vector_does_through_any_history() {
             };
             let len = model.len();
             let (mut row, at) = (held.borrow_mut(), rolls.below(len + 1));
-            let room = row.capacity();
+            let room = row.capacity() + row.gone();
             match rolls.below(15) {
                 0..=3 => {
                     row.push(value.clone());
@@ -706,11 +706,8 @@ fn a_row_goes_as_a_vector_does_through_any_history() {
             assert_eq!(row.len(), model.len());
             assert!(row.capacity() >= row.len());
             // It is made longer only where there is no room.
-            assert!(
-                row.capacity() <= room.max(len).max(4) * 2 + 9,
-                "{room} {}",
-                row.capacity()
-            );
+            let whole = row.capacity() + row.gone();
+            assert!(whole <= room.max(len).max(4) * 2 + 9, "{room} {whole}");
             drop(row);
             assert_eq!(shown(&held.borrow()), shown(&model));
             // Where it was made, or for good somewhere else.
@@ -735,6 +732,290 @@ fn a_row_goes_as_a_vector_does_through_any_history() {
         moved > histories / 4 && stayed > 0,
         "{moved} moved, {stayed} stayed"
     );
+}
+
+/// A list that loses its first items is a vector that does, whatever else is done to it. Its
+/// row begins further on then, and every way that wants its memory whole has to know.
+#[test]
+fn a_queue_goes_as_a_vector_does_through_any_history() {
+    let mut rolls = Rolls(0x2545_f491_4f6c_dd1d);
+    let (histories, steps) = if cfg!(miri) { (8, 60) } else { (600, 300) };
+    let (word, ours) = text("ours");
+    let (before, taken) = (alive(), living());
+    // How often the row began further on, had a value put in front again, got places for more
+    // there, went back, and was made longer or handed on while it did.
+    let (mut on, mut again, mut made, mut back, mut whole) = (0, 0, 0, 0, 0);
+    for history in 0..histories {
+        let many = [0, 3, OWN - 1, OWN, OWN + 1, 60, 200][history % 7];
+        let many = if cfg!(miri) { many.min(40) } else { many };
+        let held = List::from(list(many % 5, &[]));
+        let mut model: Vec<Value> = Vec::new();
+        for n in 0..many {
+            let value = if n % 3 == 0 {
+                word.clone()
+            } else {
+                Value::Int(n as i64)
+            };
+            held.borrow_mut().push(value.clone());
+            model.push(value);
+        }
+        // Some take out more than they put in, some as much, some less.
+        let takes = [30, 40, 50][history % 3];
+        for step in 0..steps {
+            let value = if step % 4 == 0 {
+                word.clone()
+            } else {
+                Value::Int(-step)
+            };
+            let (mut row, len) = (held.borrow_mut(), model.len());
+            let (gone, room) = (row.gone(), row.capacity());
+            assert!(gone == 0 || room > 0, "there is no room, and yet memory");
+            let near = rolls.below(len / 4 + 1);
+            match rolls.below(100) {
+                n if n < takes && len > 0 => {
+                    let at = if n % 5 == 0 { near } else { 0 };
+                    assert_eq!(row.remove(at).repr(), model.remove(at).repr());
+                    on += usize::from(row.gone() > gone);
+                }
+                n if n < 80 => {
+                    row.push(value.clone());
+                    model.push(value);
+                }
+                80..=84 => {
+                    row.insert(near.min(len), value.clone());
+                    model.insert(near.min(len), value);
+                    again += usize::from(row.gone() < gone && row.len() == len + 1);
+                    made += usize::from(gone == 0 && row.gone() > 0);
+                }
+                85..=88 => {
+                    let more: Vec<Value> = (0..rolls.below(12)).map(|_| value.clone()).collect();
+                    row.extend(more.iter().cloned());
+                    model.extend(more);
+                }
+                89 if len > 0 => {
+                    let at = rolls.below(len);
+                    assert_eq!(row.remove(at).repr(), model.remove(at).repr());
+                }
+                90 => assert_eq!(row.pop().is_some(), model.pop().is_some()),
+                91 => {
+                    row.truncate(len / 2);
+                    model.truncate(len / 2);
+                }
+                92 => {
+                    let more = rolls.below(80);
+                    row.reserve(more);
+                    assert!(row.capacity() - row.len() >= more);
+                }
+                93 => {
+                    let more = rolls.below(20);
+                    row.reserve_exact(more);
+                    assert!(row.capacity() - row.len() >= more);
+                }
+                94 => {
+                    let mut other = list(0, &[]);
+                    other.append(row.row_mut());
+                    assert!(row.is_empty() && shown(&other) == shown(&model));
+                    row.append(other.row_mut());
+                }
+                95 => {
+                    let all = row.take();
+                    assert_eq!(shown(&all), shown(&model));
+                    assert!(row.is_empty() && row.gone() == 0);
+                    row.put(all);
+                    whole += usize::from(gone > 0);
+                }
+                96 => row.shrink_to(rolls.below(50)),
+                97 => {
+                    row.reverse();
+                    model.reverse();
+                }
+                98 => {
+                    let mut all: Vec<Value> = (0..rolls.below(9)).map(|_| value.clone()).collect();
+                    model.extend(all.iter().cloned());
+                    row.take_from(&mut all, 0);
+                }
+                _ => {
+                    // Somebody else has a copy of it.
+                    let copy = list(0, &row);
+                    assert_eq!(shown(&copy), shown(&model));
+                }
+            }
+            if gone > 0 && row.gone() == 0 && row.capacity() == room + gone {
+                back += 1;
+            } else if gone > 0 && row.gone() == 0 && row.capacity() > room + gone {
+                whole += 1;
+            }
+            assert_eq!(row.len(), model.len());
+            assert!(row.capacity() >= row.len() && (row.gone() == 0 || row.capacity() > 0));
+            drop(row);
+            if step % 7 == 0 || step + 1 == steps {
+                assert_eq!(shown(&held.borrow()), shown(&model), "{history} {step}");
+            }
+        }
+        drop((held, model));
+        assert_eq!(
+            (Text::count(&ours), alive()),
+            (2, before),
+            "all of it is gone"
+        );
+        assert_eq!(living(), taken, "and all the memory it had");
+    }
+    if !cfg!(miri) {
+        let least = histories / 4;
+        assert!(
+            on > 10 * least && [again, made, back, whole].iter().all(|&n| n > least),
+            "{on} times further on, {again} again in front, {made} made, {back} back, {whole} whole"
+        );
+    }
+}
+
+/// Taking the first item out of a long list moves nothing, and a queue moves each item twice
+/// at the most for one that is taken out, whatever its length.
+#[test]
+fn a_queue_moves_few_values() {
+    let moved = |of: &mut dyn FnMut()| {
+        let before = MOVED.with(Cell::get);
+        of();
+        MOVED.with(Cell::get) - before
+    };
+    let most = if cfg!(miri) { 100 } else { 20_000 };
+    let mut long = List::from(list(0, &(0..most).map(Value::Int).collect::<Vec<_>>()));
+    let row = List::get_mut(&mut long).expect("nobody else has it");
+    let emptied = moved(&mut || {
+        for n in 0..most {
+            assert!(matches!(row.remove(0), Value::Int(i) if i == n));
+        }
+    });
+    assert_eq!((emptied, row.len()), (0, 0));
+    for length in [OWN + 1, 100, if cfg!(miri) { 40 } else { 3_000 }] {
+        let mut queue = List::from(list(0, &vec![Value::Null; length]));
+        let row = List::get_mut(&mut queue).expect("nobody else has it");
+        let turns = 10 * length;
+        let more = moved(&mut || {
+            for n in 0..turns {
+                row.push(Value::Int(n as i64));
+                drop(row.remove(0));
+            }
+        });
+        assert_eq!(row.len(), length);
+        assert!(
+            more <= 2 * turns + 2 * length,
+            "{more} moved in {turns} turns of {length}"
+        );
+        assert!(
+            row.capacity() + row.gone() <= 4 * length,
+            "it takes no more and more memory"
+        );
+        // One that is full to the last place, and loses one before it gets one.
+        row.shrink_to(0);
+        assert_eq!((row.capacity(), row.gone()), (length, 0));
+        let more = moved(&mut || {
+            for n in 0..turns {
+                drop(row.remove(0));
+                row.push(Value::Int(n as i64));
+            }
+        });
+        assert!(
+            more <= 2 * turns + 2 * length,
+            "{more} moved in {turns} turns of {length}"
+        );
+        // The other way round, and both ways by turns.
+        let mut rolls = Rolls(0x9e37_79b9_7f4a_7c15);
+        for both in [false, true] {
+            let more = moved(&mut || {
+                for n in 0..turns {
+                    if both && rolls.below(2) == 0 {
+                        row.push(Value::Int(n as i64));
+                        drop(row.remove(0));
+                    } else {
+                        row.insert(0, Value::Int(n as i64));
+                        drop(row.pop());
+                    }
+                }
+            });
+            assert_eq!(row.len(), length);
+            assert!(
+                more <= 4 * turns + 4 * length,
+                "{more} moved in {turns} turns of {length}"
+            );
+            assert!(row.capacity() + row.gone() <= 4 * length, "nor this way");
+        }
+    }
+    // One that is made from its end to its beginning.
+    let mut made = List::from(list(0, &[]));
+    let row = List::get_mut(&mut made).expect("nobody else has it");
+    let more = moved(&mut || (0..most).for_each(|n| row.insert(0, Value::Int(n))));
+    assert!(more <= 6 * most as usize, "{more} moved for {most}");
+    assert!((0..most).all(|n| matches!(row.pop(), Some(Value::Int(i)) if i == n)));
+}
+
+/// A list of one length that gets and loses items at both ends moves a few for each, whatever
+/// comes by turns and however much room it has: neither end is without a free place for long.
+#[test]
+fn both_ends_of_a_list_have_free_places() {
+    let length = if cfg!(miri) { OWN + 1 } else { 64 };
+    let turns = if cfg!(miri) { 80 } else { 2_560 };
+    let half = length / 2;
+    // Four at a time, in every order: two that put one in and two that take one out.
+    for cycle in (0..256_usize).step_by(if cfg!(miri) { 7 } else { 1 }) {
+        let does = |n: usize| cycle >> (2 * (n % 4)) & 3;
+        if (0..4).filter(|&n| does(n) < 2).count() != 2 {
+            continue;
+        }
+        for more in [0, half / 2, half - 1, half, half + 1, half + 2, length] {
+            let mut held = List::from(list(0, &vec![Value::Null; length]));
+            let row = List::get_mut(&mut held).expect("nobody else has it");
+            row.shrink_to(0);
+            row.reserve_exact(more);
+            assert_eq!((row.capacity(), row.gone()), (length + more, 0));
+            let before = MOVED.with(Cell::get);
+            for n in 0..turns {
+                match does(n) {
+                    0 => row.push(Value::Int(n as i64)),
+                    1 => row.insert(0, Value::Int(n as i64)),
+                    2 => drop(row.pop()),
+                    _ => drop(row.remove(0)),
+                }
+            }
+            let moved = MOVED.with(Cell::get) - before;
+            assert!(
+                moved <= 8 * turns + 8 * length,
+                "{moved} moved in {turns} turns of {cycle:08b}, with room for {more} more"
+            );
+            assert_eq!(row.len(), length);
+            assert!(row.capacity() + row.gone() <= 3 * length, "{cycle:08b}");
+        }
+    }
+}
+
+/// One that lost its first items becomes a map's block all the same. A map's row can't say
+/// that places are free in front of its values, so there are none then.
+#[test]
+fn a_queues_block_becomes_a_maps_with_what_is_left() {
+    let (word, ours) = text("ours");
+    let taken = living();
+    for (many, out) in [
+        (OWN + 8, 8),
+        (OWN + 8, 9),
+        (2 * OWN, OWN + 3),
+        (3 * OWN, 3 * OWN),
+    ] {
+        let mut made = list(0, &vec![word.clone(); many]);
+        for _ in 0..out {
+            assert_eq!(made.remove(0).repr(), word.repr());
+        }
+        let left = many - out;
+        assert!(made.gone() > 0 && made.len() == left);
+        let keys = (0..left).map(|n| Text::from(format!("k{n}"))).collect();
+        let map = Map::from(Entries::came_with(&DataKeys::of(keys), made));
+        assert_eq!((map.borrow().len(), map.borrow().row().gone()), (left, 0));
+        assert_eq!(shown(map.borrow().row()), vec![word.repr(); left]);
+        assert_eq!(Text::count(&ours), 2 + left);
+        map.borrow_mut().insert("more".into(), Value::Null);
+        assert_eq!(map.borrow().len(), left + 1);
+        drop(map);
+        assert_eq!((Text::count(&ours), living()), (2, taken));
+    }
 }
 
 /// A block that values were put together in for a list is a map's as well as one that was

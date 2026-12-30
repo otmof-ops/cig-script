@@ -1624,15 +1624,18 @@ fn sleeps(text: &str) -> bool {
     text.contains("time.sleep_ms")
 }
 
-/// Whether the compiler that a run of `script` asks while it goes on shares the processor with
-/// it, and doesn't wait until nobody wants it. The run asks this of itself, and so does the
-/// process it starts.
+/// Whether the compiler that a run of `script` asks while it goes on keeps an ordinary
+/// priority until the run is over. The run asks this of itself, and so does the process it
+/// starts.
 ///
-/// Where there's one processor and the script never sleeps. One that does, as a game does
-/// between two frames, leaves the processor by itself: the compiler gets its turn there, and
-/// no frame comes late for it (decision 0015).
-fn shares_with(script: &std::path::Path) -> bool {
-    on_one_processor() && std::fs::read_to_string(script).is_ok_and(|text| !sleeps(&text))
+/// The run is waiting for it: until the machine code is there it takes ten or thirty times
+/// as long. A process that gives way to everything runs where nobody else wants the
+/// processor, and on a busy machine that is never. So the compiler gets its turn like the
+/// run itself, for the tens of milliseconds that it takes. Where a script sleeps, as a game
+/// does between two frames, it gets that turn by itself, and no frame comes late for it
+/// (decision 0015).
+fn is_waited_for(script: &std::path::Path) -> bool {
+    cfg!(unix) && std::fs::read_to_string(script).is_ok_and(|text| !sleeps(&text))
 }
 
 /// Whether this process has one processor and no more: the machine has one, it was put on
@@ -1642,7 +1645,7 @@ fn shares_with(script: &std::path::Path) -> bool {
 /// processor and a script that computes that's never: the compiler which the run asked
 /// got its turn when the run was over, and a first run was as slow as one without a
 /// compiler (#388: 0.39 s where two processors take 0.11). So the compiler shares the
-/// processor there ([`shares_with`]). That costs the run what the compile takes, and a run
+/// processor there ([`is_waited_for`]). That costs the run what the compile takes, and a run
 /// asks when it has taken as long as that already (decision 0015, section 2): whenever it
 /// ends, it's never twice as long for it.
 fn on_one_processor() -> bool {
@@ -2162,7 +2165,7 @@ pub fn internal_warm(
         crate::room::goes_first();
         // A run that isn't over names what it's in, and waits for what comes of
         // this. On its only processor it shares.
-        if running.is_empty() || !shares_with(file) {
+        if running.is_empty() || !is_waited_for(file) {
             give_way();
         }
         name_self();
@@ -2513,7 +2516,9 @@ fn asks_while_it_runs(
         a_try: costs.saturating_mul(crate::vm::trying::BUDGET),
         built,
         whom: crate::vm::asking::Whom::ACompiler(ask_beside),
-        shares: |interp| interp.script_path.as_deref().is_some_and(shares_with),
+        shares: |interp| {
+            on_one_processor() && interp.script_path.as_deref().is_some_and(is_waited_for)
+        },
     })
 }
 
@@ -2626,7 +2631,7 @@ fn asked_of(
     let mut child = warm_command(script, waits, &question.running, tries)?
         .spawn()
         .ok()?;
-    if !waits && shares_with(script) {
+    if !waits && is_waited_for(script) {
         shared_until_over(&mut child)?;
     } else {
         if !waits {
