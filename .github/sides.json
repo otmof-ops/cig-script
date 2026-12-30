@@ -1,8 +1,8 @@
 [
   {
-    "name": "cig-433",
+    "name": "cig-cliffs1",
     "repository": "cig-script",
-    "commit": "96c63d84a6902b8a08e49315083b20a1fbc2f495",
+    "commit": "8f959ae15ac4f382d8873409565bacee2dc1a41f",
     "bins": "cig",
     "trained": true
   }
