@@ -12,6 +12,7 @@ use crate::shape::{Entries, Key, Named, NONE};
 use crate::syntax::ast::*;
 use crate::syntax::span::Span;
 use crate::value::{AList, FnBody, FnCode, Function, Text, Value, Walked};
+use crate::vm::{Makes, Walk};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -31,69 +32,6 @@ impl From<Diagnostic> for Signal {
 
 type Exec = Result<(), Signal>;
 type Eval = Result<Value, Diagnostic>;
-
-/// One function called again and again by a builtin (`xs.map(f)`, a sort
-/// key). Each call is [`Interp::call`]'s, with its checks and its errors,
-/// made at the first element and not before: a list with no element calls
-/// nothing and raises nothing. A compiled function is looked at once and
-/// runs on one machine of the VM for all its calls ([`crate::vm::Again`]).
-pub(crate) struct Calls<'i> {
-    on: On<'i>,
-    f: Value,
-    many: usize,
-    span: Span,
-}
-
-/// Who makes the calls of [`Calls`].
-enum On<'i> {
-    /// The interpreter, a call at a time.
-    Interp(&'i mut Interp),
-    /// The VM's one machine, once a compiled function has been called.
-    Vm(crate::vm::Again<'i>),
-    /// Neither, for the length of the change from one to the other.
-    Moved,
-}
-
-impl Calls<'_> {
-    /// Call it with `args`.
-    #[inline]
-    pub(crate) fn call<const N: usize>(&mut self, args: [Value; N]) -> Eval {
-        if let On::Vm(again) = &mut self.on {
-            return again.call(args, self.span);
-        }
-        self.interpreted(args)
-    }
-
-    /// A call the interpreter makes; for a compiled function the first
-    /// one, which hands this and the rest to the VM.
-    fn interpreted<const N: usize>(&mut self, args: [Value; N]) -> Eval {
-        if let Value::Func(func) = &self.f {
-            if let FnBody::Compiled(cf) = &func.body {
-                if N != func.arity() {
-                    return Err(arity_mismatch(func, N, self.span));
-                }
-                crate::vm::Again::load(cf, self.span)?;
-                self.on = match std::mem::replace(&mut self.on, On::Moved) {
-                    On::Interp(interp) => {
-                        On::Vm(crate::vm::Again::new(interp, func, cf, self.many))
-                    }
-                    on => on,
-                };
-                if let On::Vm(again) = &mut self.on {
-                    return again.call(args, self.span);
-                }
-            }
-        }
-        match (&mut self.on, &self.f) {
-            (On::Interp(interp), Value::Builtin(b)) => {
-                interp.over.called(b);
-                interp.call_builtin(b, &args, self.span)
-            }
-            (On::Interp(interp), f) => interp.call(f, Vec::from(args), self.span),
-            _ => Err(crate::vm::misrouted(self.span)),
-        }
-    }
-}
 
 impl Interp {
     // ----- blocks and statements ---------------------------------------------
@@ -987,14 +925,44 @@ impl Interp {
         (b.func)(self, args, span).map_err(|e| e.or_at(span))
     }
 
-    /// `f` ready to be called for one element after another, `many` times
-    /// as far as the caller can say, each call from `span`.
-    pub(crate) fn calls(&mut self, f: &Value, many: usize, span: Span) -> Calls<'_> {
-        Calls {
-            on: On::Interp(self),
-            f: f.clone(),
-            many,
-            span,
+    /// Call `f` for one item of a list after another (`xs.map(f)`, a sort key), as far as
+    /// `walk` goes, each call from `span`: what came of it. Each call is
+    /// [`Interp::call`]'s, with its checks and its errors, made at the first item and not
+    /// before: a list with no item calls nothing and raises nothing. A compiled function
+    /// is looked at once, and the VM makes all its calls in one go ([`crate::vm::walk`]).
+    pub(crate) fn walk(
+        &mut self,
+        f: &Value,
+        mut walk: Walk<'_>,
+        span: Span,
+    ) -> Result<Makes, Diagnostic> {
+        if !walk.next() {
+            return Ok(walk.made());
+        }
+        if let Value::Func(func) = f {
+            if let FnBody::Compiled(cf) = &func.body {
+                if walk.gives() != func.arity() {
+                    return Err(arity_mismatch(func, walk.gives(), span));
+                }
+                crate::vm::walk(self, (func, cf), &mut walk, span)?;
+                return Ok(walk.made());
+            }
+        }
+        loop {
+            let v = match f {
+                Value::Builtin(b) => {
+                    self.over.called(b);
+                    self.call_builtin(b, walk.args(), span)?
+                }
+                f => {
+                    let mut args = vec![Value::Null; walk.gives()];
+                    walk.hands_over(&mut args);
+                    self.call(f, args, span)?
+                }
+            };
+            if !walk.gave(v) || !walk.next() {
+                return Ok(walk.made());
+            }
         }
     }
 
