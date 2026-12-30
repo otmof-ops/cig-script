@@ -3,6 +3,7 @@
 
 //! JSON in and out.
 
+mod quoted;
 mod reader;
 
 use super::b;
@@ -12,6 +13,7 @@ use crate::interp::Interp;
 use crate::shape::{Entries, Key};
 use crate::syntax::span::Span;
 use crate::value::{expect_str, Builtin, Effect, List, Map, Value};
+use quoted::quoted;
 use reader::{Inside, Stuck};
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::Serialize;
@@ -301,7 +303,7 @@ impl Writer {
                     while let Some((place, key, v)) = entries.entry_from(at) {
                         self.part(&mut any);
                         at = place + 1;
-                        self.word(&**key)?;
+                        quoted(&mut self.out, key);
                         self.out
                             .extend_from_slice(if self.pretty { b": " } else { b":" });
                         self.one(v)?;
@@ -332,7 +334,7 @@ impl Writer {
             Value::Int(i) => self.word(i)?,
             Value::Float(f) if f.get().is_finite() => self.word(&f.get())?,
             Value::Float(_) => return Err(not_finite()),
-            Value::Str(text) => self.word(&**text)?,
+            Value::Str(text) => quoted(&mut self.out, text),
             Value::List(list) => {
                 self.out.push(b'[');
                 self.enter(Of::List(List::clone(list)))?;
@@ -346,7 +348,7 @@ impl Writer {
         Ok(())
     }
 
-    /// A number, a truth value or a text, as `serde_json` writes it.
+    /// A number or a truth value, as `serde_json` writes it.
     #[inline]
     fn word<T: Serialize + ?Sized>(&mut self, of: &T) -> Result<(), Diagnostic> {
         serde_json::to_writer(&mut self.out, of).map_err(|e| runtime(format!("json: {e}")))

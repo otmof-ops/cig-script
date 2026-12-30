@@ -169,6 +169,8 @@ pub(crate) struct BodyEntry {
     comes_back: bool,
     /// A trial of the run found the bytecode the faster ([`BodyEntry::close`]).
     given_up: Cell<bool>,
+    /// The calls that its machine code left to the VM to make.
+    carried: Cell<u32>,
     /// The calls it has in place; `None`, for most, where it has none.
     calls: Option<Box<Calls>>,
 }
@@ -370,6 +372,7 @@ impl BodyEntry {
             share: Cell::new(WHOLE),
             comes_back: comes_back(lines.code, pcs),
             given_up: Cell::new(false),
+            carried: Cell::new(0),
             calls: None,
         })
     }
@@ -424,6 +427,11 @@ impl BodyEntry {
     pub(super) fn own_steps(&self) -> u64 {
         let own = self.pairs.iter().map(|pair| pair.own.get());
         own.fold(self.before.get(), u64::saturating_add)
+    }
+
+    /// The VM makes a call for the body's machine code, and carries it to its return.
+    pub(super) fn carries_a_call(&self) {
+        self.carried.set(self.carried.get().saturating_add(1));
     }
 
     /// The part of `budget` the body's machine code is given now: when it is
@@ -711,6 +719,8 @@ pub struct Worked {
     /// The functions a trial of the run gave back to the bytecode, which was
     /// the faster there.
     pub given_up: usize,
+    /// The calls that the held bodies' machine code left to the VM to make.
+    pub carried: u64,
     /// The builds that came while the program ran.
     pub builds: usize,
     /// The typed entries' rows: a compiled program's own, or those of
@@ -1174,6 +1184,7 @@ impl Native {
                 Some(Some(body)) => {
                     worked.entered += 1;
                     worked.steps = worked.steps.saturating_add(body.own_steps());
+                    worked.carried += u64::from(body.carried.get());
                     match body.given_up.get() {
                         true => worked.given_up += 1,
                         false => worked.closed += body.closed(),

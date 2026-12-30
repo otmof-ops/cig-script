@@ -1,0 +1,51 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# Lists of 3 to 20 items, and some of 400, put in order: whole numbers, floats, names,
+# items of several kinds, and records by one key and by two. The release build is trained
+# on this (decision 0014). Most lists that scripts sort are short.
+roll seed = 7
+pull random(below) {
+  seed = seed * 16807 % 2147483647
+  snuff seed % below
+}
+
+stick numbers = []
+stick floats = []
+stick names = []
+stick people = []
+stick mixed = []
+for many in [3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20, 400] {
+  stick ns = []
+  stick fs = []
+  stick ts = []
+  stick ps = []
+  stick ms = []
+  for i in 0..many {
+    stick n = random(1000)
+    ns.push(n)
+    fs.push(n / 7.0)
+    ts.push("name ${n}")
+    ps.push({city: "city ${n % 5}", age: random(90), name: "/srv/people/${n}"})
+    if i % 3 == 0 { ms.push(n) } else if i % 3 == 1 { ms.push("t${n}") } else { ms.push(null) }
+  }
+  numbers.push(ns)
+  floats.push(fs)
+  names.push(ts)
+  people.push(ps)
+  mixed.push(ms)
+}
+
+roll first = []
+for again in 0..60 {
+  first = []
+  for xs in numbers { first.push(xs.sort()[0]) }
+  for xs in floats { first.push(xs.sort()[1]) }
+  for xs in names { first.push(xs.sort()[2]) }
+  for xs in mixed { first.push(xs.sort()[xs.len() - 1]) }
+  for xs in people {
+    first.push(xs.sort_by(pack(p) => p.age)[0].age)
+    first.push(xs.sort_by(pack(p) => p.name)[0].name)
+    first.push(xs.sort_by(pack(p) => [p.city, -p.age])[0].age)
+  }
+}
+exhale first.len(), first.slice(0, 6), first.slice(-3)
