@@ -33,6 +33,22 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A text that grows in a loop is no longer copied each time** (#388, decision 0033).
+  `t = t + x`, `t += x` and `t = "${t}..."` made a new text with the old one in it, so
+  building one took time by the square of its length. If nobody else holds the text, it's
+  made longer where it lies now. A script that appends two characters 200,000 times took
+  855 ms and takes 9, and one that puts a number and a comma behind the rest as often took
+  11.6 seconds and takes 0.01. A field (`m.out = m.out + x`) and a variable that a function
+  shares are copied as before.
+- **A text that's put together from parts is written once** (#388, decision 0033).
+  `"item-${i}"` went into a buffer and was copied from there into its own memory. Texts,
+  whole numbers, `true`, `false` and `null` say how long they are, so the text is made
+  that long at once, and each part is written where it stays. A float in a text is no
+  string of its own first. And a text made of parts that are known to be one byte a
+  character knows that too, so `len` and `s[i]` needn't read it. And in `"${a}:${b}"` a
+  part whose kind isn't known is no text of its own first, unless what stands behind it
+  could change it. Sixteen programs that do little else take 0.87 of the cycles in the
+  mean: `"${a} ${b} ${c}"` in a function 0.70, a float in a text 0.88, `"item-${i}"` 0.98.
 - **A run outlives its compiler** (#388, decision 0015). A run asks a compiler for machine
   code while it goes on, and that one takes as much memory as a small script, or more. In a
   container with little memory the kernel ended one of the two, which could be the script:
