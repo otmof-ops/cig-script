@@ -1092,6 +1092,21 @@ pub fn try_build_str<E>(write: impl FnOnce(&mut String) -> Result<(), E>) -> Res
     })
 }
 
+/// What `f` makes with the buffer of [`build_str`], as bytes. It's empty.
+pub(crate) fn with_scratch<T>(f: impl FnOnce(&mut Vec<u8>) -> T) -> T {
+    SCRATCH.with(|cell| {
+        // Whoever asks for it in the meantime finds one with nothing in it.
+        let mut bytes = cell.take().into_bytes();
+        bytes.clear();
+        let made = f(&mut bytes);
+        bytes.clear();
+        if bytes.capacity() <= SCRATCH_KEEP {
+            cell.replace(String::from_utf8(bytes).unwrap_or_default());
+        }
+        made
+    })
+}
+
 thread_local! {
     /// One string for each of the 128 one-byte characters, at the
     /// character's own number: what [`char_str`] hands out. Made whole

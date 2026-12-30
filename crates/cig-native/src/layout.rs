@@ -357,6 +357,11 @@ pub const LESS_OR_EQUAL: u32 = 2;
 /// What `compares` answers where a script has an error instead.
 pub const NO_ORDER: u32 = 2;
 
+/// In `captured`'s `up`: a register of the body's own function is asked for, and where the
+/// value lies of the cell that it carries. Such a cell is a variable that the function
+/// shares with one that was made in it.
+pub const OWN_CELL: u32 = 1 << 31;
+
 /// `push`'s `dst` where nobody reads the call's result: the list stays where it
 /// is, and no register is written.
 pub const PUSH_NOWHERE: u32 = u32::MAX;

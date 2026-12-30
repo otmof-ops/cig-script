@@ -162,24 +162,21 @@ fn range(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic
     if step == 0 {
         return Err(runtime("range: step cannot be 0").at(span));
     }
-    let count = if step > 0 {
-        (end - start).max(0) as u64 / step as u64 + u64::from((end - start).max(0) % step != 0)
-    } else {
-        (start - end).max(0) as u64 / step.unsigned_abs()
-            + u64::from((start - end).max(0) % step.unsigned_abs() as i64 != 0)
+    // Two ints can be further from each other than an int says, and the number behind the last
+    // one can lie past them. So the numbers are counted first, and then made.
+    let apart = match (step > 0, start < end) {
+        (true, true) => end.abs_diff(start),
+        (false, false) => start.abs_diff(end),
+        _ => 0,
     };
+    let count = apart.div_ceil(step.unsigned_abs());
     if count > 10_000_000 {
         return Err(runtime("range: too large (limit 10,000,000)")
             .code("E512")
             .at(span));
     }
-    let mut out = Vec::with_capacity(count as usize);
-    let mut i = start;
-    while (step > 0 && i < end) || (step < 0 && i > end) {
-        out.push(Value::Int(i));
-        i += step;
-    }
-    Ok(Value::list(out))
+    let number = |n: u64| Value::Int(start.wrapping_add((n as i64).wrapping_mul(step)));
+    Ok(Value::list((0..count).map(number).collect()))
 }
 
 fn keys(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
@@ -275,5 +272,46 @@ mod tests {
             assert_eq!(plain_int(text.as_bytes()), None, "{text}");
         }
         assert_eq!(plain_int("9".repeat(19).as_bytes()), None);
+    }
+
+    #[test]
+    fn a_range_knows_the_ends_of_the_ints() {
+        let mut interp = Interp::new(crate::burn::Kernel::ephemeral(crate::burn::Mode::Run));
+        let (least, most) = (i64::MIN, i64::MAX);
+        let mut of = |args: &[i64]| {
+            let args: Vec<Value> = args.iter().copied().map(Value::Int).collect();
+            match range(&mut interp, &args, Span::default()) {
+                Ok(list) => list.repr(),
+                Err(e) => e.code.to_string(),
+            }
+        };
+        assert_eq!(of(&[2, 9, 3]), "[2, 5, 8]");
+        assert_eq!(of(&[9, 2, -3]), "[9, 6, 3]");
+        for none in [
+            &[0][..],
+            &[-4],
+            &[9, 2],
+            &[2, 9, -1],
+            &[most, least],
+            &[least, most, -1],
+        ] {
+            assert_eq!(of(none), "[]", "{none:?}");
+        }
+        for many in [
+            &[least, most][..],
+            &[-1, most],
+            &[most, least, -1],
+            &[10_000_001],
+        ] {
+            assert_eq!(of(many), "E512", "{many:?}");
+        }
+        assert_eq!(of(&[most - 1, most, 2]), format!("[{}]", most - 1));
+        assert_eq!(of(&[least + 1, least, -9]), format!("[{}]", least + 1));
+        assert_eq!(
+            of(&[least, most, most]),
+            format!("[{least}, -1, {}]", most - 1)
+        );
+        assert_eq!(of(&[most, least, least]), format!("[{most}, -1]"));
+        assert_eq!(of(&[0, 5, 0]), "E500");
     }
 }
