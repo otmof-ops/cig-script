@@ -1,10 +1,34 @@
 [
   {
-    "name": "w-tests",
-    "repository": "cig-compile",
-    "commit": "f89aabe70735909001416e9ba9c9449ebba85052",
-    "os": "windows-latest",
+    "name": "c-lints",
+    "repository": "cig-script",
+    "commit": "05dc7f326dbf734e361f3f8c393c74488b907623",
+    "os": "ubuntu-latest",
     "minutes": 60,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo test --locked --release --workspace --no-fail-fast -- --skip differential"
+    "run": "cargo fmt --all --check\ncargo clippy --locked --workspace --all-targets -- -D warnings"
+  },
+  {
+    "name": "c-units",
+    "repository": "cig-script",
+    "commit": "05dc7f326dbf734e361f3f8c393c74488b907623",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "CARGO_PROFILE_DEV_OPT_LEVEL=1 cargo test --locked --no-fail-fast --workspace --lib --bins"
+  },
+  {
+    "name": "c-files",
+    "repository": "cig-script",
+    "commit": "05dc7f326dbf734e361f3f8c393c74488b907623",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true\ncargo test --locked --no-fail-fast --workspace --test \"*\""
+  },
+  {
+    "name": "sort-faults",
+    "repository": "cig-script",
+    "commit": "05dc7f326dbf734e361f3f8c393c74488b907623",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "echo aW1wb3J0IHN1YnByb2Nlc3MscmUsb3MKUz0nc3JjL3N0ZGxpYi9zb3J0aW5nLnJzJwpGPVsoJ2EgbWludXMgemVybyBnb2VzIGluIGZyb250IG9mIHplcm8nLCJsZXQgYml0cyA9ICh4ICsgMC4wKS50b19iaXRzKCk7IiwibGV0IGJpdHMgPSB4LnRvX2JpdHMoKTsiKSwKKCdhIE5hTiBnb2VzIGJ5IGl0cyBiaXRzJywiICAgIGlmIHguaXNfbmFuKCkge1xuICAgICAgICByZXR1cm4gdTY0OjpNQVg7XG4gICAgfVxuIiwiIiksCignbmVnYXRpdmUgZmxvYXRzIGdvIHRoZSB3cm9uZyB3YXkgcm91bmQnLCIgICAgICAgIF8gPT4gIWJpdHMsIiwiICAgICAgICBfID0+IGJpdHMgJiAhKDEgPDwgNjMpLCIpLAooJ3RoZSBzaWduIG9mIGFuIGludCBpcyBub3QgdHVybmVkJywiS2V5KHguY2FzdF91bnNpZ25lZCgpIF4gKDEgPDwgNjMpLCAwKSIsIktleSh4LmNhc3RfdW5zaWduZWQoKSwgMCkiKSwKKCdob3cgbG9uZyBhIHRleHQgaXMgZG9lcyBub3QgY291bnQnLCJ1MzI6OmZyb21fYmVfYnl0ZXMoW2ksIGosIGssIGxvbmddKSIsInUzMjo6ZnJvbV9iZV9ieXRlcyhbaSwgaiwgaywgMF0pIiksCignYSB0ZXh0IG9mIHR3ZWx2ZSBieXRlcyBzYXlzIGl0IGFsbCcsIihrZXkuMSAmIDB4ZmYpIGFzIHVzaXplIDw9IEJZVEVTIiwiKGtleS4xICYgMHhmZikgYXMgdXNpemUgPD0gQllURVMgKyAxIiksCigndHdvIGVxdWFsIGtleXMgYXJlIG5vdCBhc2tlZCBmdXJ0aGVyJywiICAgICAgICB0aWVzKHBsYWNlKCphKSwgcGxhY2UoKmIpKS50aGVuKGEuY21wKGIpKSIsIiAgICAgICAgYS5jbXAoYikiKSwKKCdlcXVhbCBvbmVzIGNoYW5nZSBwbGFjZXMnLCJ0aWVzKHBsYWNlKCphKSwgcGxhY2UoKmIpKS50aGVuKGEuY21wKGIpKSIsInRpZXMocGxhY2UoKmEpLCBwbGFjZSgqYikpLnRoZW4oYi5jbXAoYSkpIiksCignYSBjb21tb24gYmVnaW5uaW5nIGlzIGEgYnl0ZSBsb25nZXInLCJib3RoLnRha2Vfd2hpbGUofChhLCBiKXwgYSA9PSBiKS5jb3VudCgpIiwiYm90aC50YWtlX3doaWxlKHwoYSwgYil8IGEgPT0gYikuY291bnQoKSArIDEiKSwKKCdhbiBpbnQgdGhhdCBubyBmbG9hdCBpcyBnb2VzIHdpdGggZmxvYXRzJywic2VsZi5sb25nIHw9IHgudW5zaWduZWRfYWJzKCkgPiBFWEFDVDsiLCJzZWxmLmxvbmcgfD0gZmFsc2U7IiksCigndGhlIHNlY29uZCBwYXJ0IGlzIG5vdCBhc2tlZCcsIiAgICAgICAgICAgICAgICBmb3VuZCA9IHdob2xlKGEsIGIsIG4gKyAxKTsiLCIgICAgICAgICAgICAgICAgZm91bmQgPSBPcmRlcmluZzo6RXF1YWw7IiksCigndGhlIGZpcnN0IHBhcnQgaXMgbm90IGFza2VkJywiICAgICAgICAgICAgbGV0IGZvdW5kID0gd2hvbGUoYSwgYiwgMCk7IiwiICAgICAgICAgICAgbGV0IGZvdW5kID0gT3JkZXJpbmc6OkVxdWFsOyIpLAooJ29uZSBwYXJ0IGRlY2lkZXMgYWxvbmUnLCIgICAgbGV0IGFsb25lID0gYmVoaW5kLmlzX2VtcHR5KCk7IiwiICAgIGxldCBhbG9uZSA9IHRydWU7IiksCignbGlzdHMgb2YgYW5vdGhlciBsZW5ndGggZ28gYWxvbmcnLCJwYXJ0cy5ib3Jyb3coKS5sZW4oKSA9PSB3aWR0aCIsInBhcnRzLmJvcnJvdygpLmxlbigpID49IHdpZHRoIiksCigndGhlIHBhcnRzIG9mIHRoZSBuZWlnaGJvciBhcmUgdGFrZW4nLCJwYXJ0cy5nZXQocGxhY2UgYXMgdXNpemUgKiBiZWhpbmQubGVuKCkgKyBuKSIsInBhcnRzLmdldChwbGFjZSBhcyB1c2l6ZSAqIGJlaGluZC5sZW4oKSArIG4gLyAyKSIpLF0KZW52PXsqKm9zLmVudmlyb24sJ0NBUkdPX1BST0ZJTEVfREVWX09QVF9MRVZFTCc6JzEnLCdSVVNURkxBR1MnOictQXdhcm5pbmdzJ30KZGVmIHJ1bigpOgogICAgcmV0dXJuIHN1YnByb2Nlc3MucnVuKCJjYXJnbyB0ZXN0IC0tbGliIC0tIHN0ZGxpYjo6c29ydGluZyBzdGRsaWI6Om9yZGVyIDI+JjEiLHNoZWxsPVRydWUsY2FwdHVyZV9vdXRwdXQ9VHJ1ZSx0ZXh0PVRydWUsZW52PWVudix0aW1lb3V0PTkwMCkKcj1ydW4oKTsgcHJpbnQoJ2NvbnRyb2wnLHIucmV0dXJuY29kZSxyZS5maW5kYWxsKHIndGVzdCByZXN1bHQuKicsci5zdGRvdXQpWy0xOl0sZmx1c2g9VHJ1ZSk7IHNlZW49MApmb3IgbixhLGIgaW4gRjoKICAgIFQ9b3BlbihTKS5yZWFkKCkKICAgIGlmIFQuY291bnQoYSkhPTE6IHByaW50KCc/Pz8/ICAnLG4sJ3N0YW5kcyB0aGVyZScsVC5jb3VudChhKSwndGltZXMnLGZsdXNoPVRydWUpOyBjb250aW51ZQogICAgb3BlbihTLCd3Jykud3JpdGUoVC5yZXBsYWNlKGEsYikpOyByPXJ1bigpOyBmYWlsZWQ9cmUuZmluZGFsbChyJ150ZXN0IChcUyspIFwuXC5cLiBGQUlMRUQnLHIuc3Rkb3V0LHJlLk0pOyBvcGVuKFMsJ3cnKS53cml0ZShUKQogICAgaWYgci5yZXR1cm5jb2RlIGFuZCAndGVzdCByZXN1bHQnIG5vdCBpbiByLnN0ZG91dDogcHJpbnQoJ05PQ09NUCcsbixyZS5maW5kYWxsKHInXmVycm9yLionLHIuc3Rkb3V0LHJlLk0pWzoyXSxmbHVzaD1UcnVlKTsgY29udGludWUKICAgIG9rPXIucmV0dXJuY29kZSE9MDsgc2Vlbis9b2s7IHByaW50KCdTRUVOICAnIGlmIG9rIGVsc2UgJ01JU1NFRCcsbixbeC5zcGxpdCgnOjonKVstMV0gZm9yIHggaW4gZmFpbGVkXVs6M10sZmx1c2g9VHJ1ZSkKcHJpbnQoc2Vlbiwnb2YnLGxlbihGKSkK | base64 -d > /tmp/faults.py && python3 /tmp/faults.py"
   }
 ]
