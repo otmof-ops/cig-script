@@ -1,42 +1,10 @@
 [
   {
-    "name": "j2-generator",
+    "name": "arm2-generator",
     "repository": "cig-compile",
     "commit": "9635daf7c9e200a60918db60ced7cadf44a376ce",
-    "os": "ubuntu-latest",
-    "minutes": 150,
+    "os": "ubuntu-24.04-arm",
+    "minutes": 60,
     "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo test --locked --release --no-fail-fast -p cig-codegen"
-  },
-  {
-    "name": "j2-random-1",
-    "repository": "cig-compile",
-    "commit": "9635daf7c9e200a60918db60ced7cadf44a376ce",
-    "os": "ubuntu-latest",
-    "minutes": 150,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nexport DIFF_AUDIT=1 DIFF_BODIES=every DIFF_PROFILE=seen,some DIFF_WARMED=0 DIFF_FILTER=random/\ncargo test --locked --release --test differential --no-run\nsome() { env $1=$2 cargo test --locked --release --test differential 2>&1 | tee one.log | grep -vE \"^(same|left out) \" ; }\nsome DIFF_RANDOM 1000000:120; some DIFF_TYPED_RANDOM 1000000:120; some DIFF_NESTED_RANDOM 1000000:120"
-  },
-  {
-    "name": "j2-random-2",
-    "repository": "cig-compile",
-    "commit": "9635daf7c9e200a60918db60ced7cadf44a376ce",
-    "os": "ubuntu-latest",
-    "minutes": 150,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nexport DIFF_AUDIT=1 DIFF_BODIES=every DIFF_PROFILE=seen,some DIFF_WARMED=0 DIFF_FILTER=random/\ncargo test --locked --release --test differential --no-run\nsome() { env $1=$2 cargo test --locked --release --test differential 2>&1 | tee one.log | grep -vE \"^(same|left out) \" ; }\nsome DIFF_CALLED_RANDOM 1000000:120; some DIFF_PLACED_RANDOM 1000000:120; some DIFF_THROUGH_RANDOM 1000000:120"
-  },
-  {
-    "name": "j2-random-3",
-    "repository": "cig-compile",
-    "commit": "9635daf7c9e200a60918db60ced7cadf44a376ce",
-    "os": "ubuntu-latest",
-    "minutes": 150,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nexport DIFF_AUDIT=1 DIFF_BODIES=every DIFF_PROFILE=seen,some DIFF_WARMED=0 DIFF_FILTER=random/\ncargo test --locked --release --test differential --no-run\nsome() { env $1=$2 cargo test --locked --release --test differential 2>&1 | tee one.log | grep -vE \"^(same|left out) \" ; }\nsome DIFF_SHARED_RANDOM 1000000:120; some DIFF_OBJECTS_RANDOM 1000000:240; some DIFF_WRAPPED_RANDOM 1000000:120"
-  },
-  {
-    "name": "j2-random-4",
-    "repository": "cig-compile",
-    "commit": "9635daf7c9e200a60918db60ced7cadf44a376ce",
-    "os": "ubuntu-latest",
-    "minutes": 150,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nexport DIFF_AUDIT=1 DIFF_BODIES=every DIFF_PROFILE=seen,some DIFF_WARMED=0 DIFF_FILTER=random/\ncargo test --locked --release --test differential --no-run\nsome() { env $1=$2 cargo test --locked --release --test differential 2>&1 | tee one.log | grep -vE \"^(same|left out) \" ; }\nsome DIFF_HELD_RANDOM 1000000:240; some DIFF_FIELDS_RANDOM 1000000:240; some DIFF_BUILTINS_RANDOM 1000000:120; some DIFF_MIXED_RANDOM 1000000:120"
   }
 ]
