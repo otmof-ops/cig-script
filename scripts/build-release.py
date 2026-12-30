@@ -114,6 +114,9 @@ def build(target, folder, flags, ordered=False):
     if "msvc" not in target:
         name = f"CFLAGS_{target.replace('-', '_')}"
         env[name] = f"{env.get(name, '')} -fno-profile-generate -fno-profile-use".strip()
+        # Where mimalloc puts the first block of each size (crates/cig-heap/src/steps.h).
+        if "musl" in target:
+            env[name] += f" -include {ROOT / 'crates' / 'cig-heap' / 'src' / 'steps.h'}"
     name = f"CARGO_TARGET_{target.replace('-', '_').upper()}_LINKER"
     if target in FIXED:
         env.setdefault("CIG_STATIC_PIE_CC", env.get(name, "cc"))

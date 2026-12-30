@@ -47,7 +47,7 @@
 //! has begun is read from the environment then, as before.
 
 use std::ffi::{c_char, c_int, c_void};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 extern "C" {
     fn mi_manage_os_memory_ex(
@@ -80,6 +80,14 @@ const HUGE: usize = 2 << 20;
 /// `MADV_POPULATE_WRITE`, Linux 5.14 and later. A kernel that does not
 /// know it says so, and the pages come in as they are touched.
 const POPULATE_WRITE: c_int = 23;
+
+/// Where the head lies, for the C in `steps.h`: a `size_t` each.
+#[allow(non_upper_case_globals)]
+#[no_mangle]
+static cig_head_begins: AtomicUsize = AtomicUsize::new(0);
+#[allow(non_upper_case_globals)]
+#[no_mangle]
+static cig_head_ends: AtomicUsize = AtomicUsize::new(0);
 
 /// Whether `before_mimalloc` turned transparent huge pages off, so
 /// `small_head` turns them back on (and never one the parent set).
@@ -221,6 +229,8 @@ fn arena_and_page_map() {
             );
             // Brought in by one call: a page fault each otherwise.
             libc::madvise(start.cast(), ARENA_BOOKS_BYTES, POPULATE_WRITE);
+            cig_head_begins.store(start as usize, Ordering::Relaxed);
+            cig_head_ends.store(start as usize + SMALL_HEAD_BYTES, Ordering::Relaxed);
             let mut id: *mut c_void = std::ptr::null_mut();
             if !mi_manage_os_memory_ex(
                 start.cast(),
