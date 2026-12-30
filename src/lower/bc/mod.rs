@@ -125,7 +125,8 @@
 //!   text is the script's own.
 
 use crate::lower::cir::ir::{
-    self, Block, BurnNode, Const, Func, FuncId, Instr, Kind, Piece, ShortOp, Ty, ValueId, VarId,
+    self, Block, BurnNode, Const, Func, FuncId, Instr, Kind, Piece, ShortOp, TryId, Ty, ValueId,
+    VarId,
 };
 use crate::lower::ids::{IdMap as HashMap, IdSet as HashSet, List, New as _};
 use crate::syntax::ast::{AssignOp, BinOp, BurnClass, UnOp};
@@ -211,6 +212,7 @@ pub fn refused_kind(kind: &Kind) -> Option<&'static str> {
         | Kind::Continue
         | Kind::Prelude(_)
         | Kind::Try { .. }
+        | Kind::LeaveTry { .. }
         | Kind::Throw(_)
         | Kind::BurnOp { .. }
         | Kind::MakeChain { .. }
@@ -685,9 +687,16 @@ struct LoopCx {
 #[derive(Clone, Copy)]
 enum OpenCx {
     Try {
+        id: TryId,
         /// In its finally: a way out drops what the finally had pending
         /// (`try.leave 1`) instead of running it (`try.leave 0`).
         in_finally: bool,
+        /// The way that is being lowered has left it already ([`Kind::LeaveTry`]).
+        is_left: bool,
+        /// It has a finally that such a way goes through.
+        has_a_finally: bool,
+        /// How many loops were open around it.
+        loops: usize,
     },
     Burn {
         /// It has an `unburn { }` (and is not unlit): `comp.leave` first.
@@ -810,6 +819,9 @@ struct FnLower<'c, 'm> {
     ret_reg: usize,
     /// So many of them the code around has taken, from that place on.
     ret_taken: usize,
+    /// The register that has the value of the `ret` behind the tries that
+    /// are being left.
+    waits: Option<u32>,
     span: Span,
     /// The fused compare-and-jump sites lowered so far, and the ones to
     /// lower in the long form (too far for a signed 8-bit offset).
@@ -896,6 +908,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
             ret_regs: Vec::new(),
             ret_reg: 0,
             ret_taken: 0,
+            waits: None,
             span: f.span,
             fused_sites: 0,
             far,
@@ -2480,7 +2493,11 @@ impl<'c, 'm> FnLower<'c, 'm> {
             self.schedule_shows(b, j);
             self.schedule_checks(b, j);
         }
-        for i in &b.instrs {
+        for (k, i) in b.instrs.iter().enumerate() {
+            let is_left = |i: &Instr| matches!(i.kind, Kind::LeaveTry { .. });
+            if is_left(i) && !(k > 0 && is_left(&b.instrs[k - 1])) {
+                self.value_waits(&b.instrs[k..])?;
+            }
             self.instr(i)?;
             self.release(i);
         }
@@ -3037,22 +3054,32 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 None => return Err(Error::Internal("a `yield` outside a value block".into())),
             },
             Kind::Ret(v) => {
-                let mut x = self.val(*v)?;
+                let mut x = match self.waits.take() {
+                    Some(r) => r,
+                    None => self.val(*v)?,
+                };
                 // `ret` closes every burn of the frame, and `try.leave` the
                 // ones opened inside its try: only the tries are left here.
-                if self.open.iter().any(|o| matches!(o, OpenCx::Try { .. })) {
+                let is_in = |open: &OpenCx| matches!(open, OpenCx::Try { is_left: false, .. });
+                if self.open.iter().any(is_in) {
                     // The finallys the `snuff` crosses run before the
                     // `ret`: the value waits where none of them writes.
                     let r = self.ret_reg();
                     self.abc(Op::MOV, r, x, 0)?;
                     for k in (0..self.open.len()).rev() {
-                        if let OpenCx::Try { in_finally } = self.open[k] {
+                        if let OpenCx::Try {
+                            in_finally,
+                            is_left: false,
+                            ..
+                        } = self.open[k]
+                        {
                             self.abc(Op::TRY_LEAVE, u32::from(in_finally), 0, 0)?;
                         }
                     }
                     x = r;
                 }
                 self.abc(Op::RET, x, 0, 0)?;
+                self.is_over();
             }
             Kind::Break | Kind::Continue => {
                 let Some(l) = self.loops.last() else {
@@ -3067,6 +3094,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 let opened = l.open;
                 self.leave_open(opened)?;
                 self.jump(op, 0, to)?;
+                self.is_over();
             }
             Kind::Throw(v) => {
                 let x = self.val(*v)?;
@@ -3078,10 +3106,12 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 self.abx(Op::LOADG, r, k)?;
             }
             Kind::Try {
+                id,
                 body,
                 catch,
                 finally,
-            } => self.try_stmt(i, body, catch.as_ref(), finally.as_ref())?,
+            } => self.try_stmt(i, *id, body, catch.as_ref(), finally.as_ref())?,
+            Kind::LeaveTry { of, run } => self.leave_try(i, *of, run.as_ref())?,
             Kind::ForEach { iter, var, body } => self.for_each(i, *iter, *var, body)?,
             Kind::MakeList(vs) if self.listed(i) => {
                 let srcs = self.srcs(vs)?;
@@ -3982,7 +4012,8 @@ impl<'c, 'm> FnLower<'c, 'm> {
     fn leave_open(&mut self, down_to: usize) -> Result<(), Error> {
         for k in (down_to..self.open.len()).rev() {
             match self.open[k] {
-                OpenCx::Try { in_finally } => {
+                OpenCx::Try { is_left: true, .. } => {}
+                OpenCx::Try { in_finally, .. } => {
                     self.abc(Op::TRY_LEAVE, u32::from(in_finally), 0, 0)?;
                 }
                 OpenCx::Burn { comp, .. } => {
@@ -4013,6 +4044,92 @@ impl<'c, 'm> FnLower<'c, 'm> {
         self.ret_regs[self.ret_reg]
     }
 
+    /// The way that begins with `on` leaves some tries and then goes on. If it returns a value,
+    /// and one of those tries has a finally that isn't written out, that runs in between and
+    /// its registers are another place's: so the value waits.
+    fn value_waits(&mut self, on: &'m [Instr]) -> Result<(), Error> {
+        let mut runs_one = false;
+        for i in on {
+            match &i.kind {
+                Kind::LeaveTry { run: Some(_), .. } => {}
+                Kind::LeaveTry { of, run: None } => {
+                    runs_one |= self.open.iter().any(|open| match open {
+                        OpenCx::Try {
+                            id,
+                            in_finally: false,
+                            has_a_finally,
+                            ..
+                        } => id == of && *has_a_finally,
+                        _ => false,
+                    });
+                }
+                Kind::Ret(v) if runs_one => {
+                    self.span = i.span;
+                    let (x, r) = (self.val(*v)?, self.ret_reg());
+                    self.abc(Op::MOV, r, x, 0)?;
+                    self.waits = Some(r);
+                    return Ok(());
+                }
+                _ => return Ok(()),
+            }
+        }
+        Ok(())
+    }
+
+    /// The run leaves the `try` `of` here ([`Kind::LeaveTry`]). With `run` that closes it and
+    /// nothing else (`try.leave 1`), and the copy of its finally stands behind that: outside
+    /// of the `try` and of every loop in it.
+    fn leave_try(&mut self, i: &'m Instr, of: TryId, run: Option<&'m Block>) -> Result<(), Error> {
+        let is_it = |open: &OpenCx| matches!(open, OpenCx::Try { id, .. } if *id == of);
+        let Some(k) = self.open.iter().rposition(is_it) else {
+            return Err(Error::Internal(format!("t{} is left, and not open", of.0)));
+        };
+        let OpenCx::Try {
+            in_finally, loops, ..
+        } = self.open[k]
+        else {
+            return Err(Error::Internal("a burn is no try".into()));
+        };
+        self.span = i.span;
+        let closes = u32::from(in_finally || run.is_some());
+        self.abc(Op::TRY_LEAVE, closes, 0, 0)?;
+        if let Some(run) = run {
+            let open = self.open.split_off(k);
+            let inside = self.loops.split_off(loops);
+            // In a copy that runs while a value waits, a `snuff` has another place.
+            let (waits, around) = (self.waits.take(), self.ret_reg);
+            self.ret_reg += usize::from(waits.is_some());
+            self.block(run)?;
+            (self.waits, self.ret_reg) = (waits, around);
+            self.loops.extend(inside);
+            self.open.extend(open);
+        }
+        if let Some(OpenCx::Try { is_left, .. }) = self.open.get_mut(k) {
+            *is_left = true;
+        }
+        Ok(())
+    }
+
+    /// The body or the catch of the innermost `try` comes to its end, and leaves it there if
+    /// what stands last hasn't.
+    fn leave_at_the_end(&mut self, i: &Instr) -> Result<(), Error> {
+        if let Some(OpenCx::Try { is_left: true, .. }) = self.open.last() {
+            self.is_over();
+            return Ok(());
+        }
+        self.span = i.span;
+        self.abc(Op::TRY_LEAVE, 0, 0, 0)
+    }
+
+    /// The way that left some tries has gone: what stands behind it is in all of them.
+    fn is_over(&mut self) {
+        for open in &mut self.open {
+            if let OpenCx::Try { is_left, .. } = open {
+                *is_left = false;
+            }
+        }
+    }
+
     /// `try`/`ashtray`/`finally` as `docs/BYTECODE.md` lays it out:
     /// `try.enter H`; the body, which is the handler's range and ends with
     /// its `try.leave 0`; a jump past the rest; the catch, ending with
@@ -4023,6 +4140,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
     fn try_stmt(
         &mut self,
         i: &'m Instr,
+        id: TryId,
         body: &'m Block,
         catch: Option<&'m (Option<VarId>, Block)>,
         finally: Option<&'m Block>,
@@ -4048,13 +4166,18 @@ impl<'c, 'm> FnLower<'c, 'm> {
         self.abx(Op::TRY_ENTER, 0, h as u32)?;
         let pc_start = self.code.len() as u32;
         let end = self.label();
-        self.open.push(OpenCx::Try { in_finally: false });
+        self.open.push(OpenCx::Try {
+            id,
+            in_finally: false,
+            is_left: false,
+            has_a_finally: finally.is_some(),
+            loops: self.loops.len(),
+        });
         let taken_before = std::mem::replace(&mut self.ret_taken, self.ret_reg);
         self.block(body)?;
         let open = !ends(body);
         if open {
-            self.span = i.span;
-            self.abc(Op::TRY_LEAVE, 0, 0, 0)?;
+            self.leave_at_the_end(i)?;
         }
         let pc_end = self.code.len() as u32;
         if open {
@@ -4069,8 +4192,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
             }
             self.block(cb)?;
             if !ends(cb) {
-                self.span = i.span;
-                self.abc(Op::TRY_LEAVE, 0, 0, 0)?;
+                self.leave_at_the_end(i)?;
                 if finally.is_some() {
                     self.jump(Op::JMP, 0, end)?;
                 }
@@ -4079,7 +4201,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
         let mut finally_pc = RESERVED_U32;
         if let Some(fb) = finally {
             finally_pc = self.code.len() as u32;
-            if let Some(OpenCx::Try { in_finally }) = self.open.last_mut() {
+            if let Some(OpenCx::Try { in_finally, .. }) = self.open.last_mut() {
                 *in_finally = true;
             }
             let around = std::mem::replace(&mut self.ret_reg, self.ret_taken);
