@@ -342,6 +342,8 @@ struct Proto {
     /// the `cellnew`s' own, and every instruction that names none of them
     /// may still be run so ([`Word::table`]).
     plain: bool,
+    /// The highest of those registers.
+    last_cell: Option<u32>,
     /// It is in a loop somewhere: one of its `steps` says so. Its machine code
     /// then says in how many before it makes a call ([`cig_native::frames`]).
     loops: bool,
@@ -425,6 +427,12 @@ impl Proto {
     fn can_be_called(&self) -> bool {
         let has_records = !self.handlers.is_empty() && self.quiet.is_none();
         self.plain && !has_records && self.regions.is_empty() && !self.requires_burn
+    }
+
+    /// Whether its call `d` ends a cell of its own: one that a register has from the
+    /// call's first argument on ([`Machine::hand_over`]). A call in place ends none.
+    fn ends_a_cell(&self, d: &DecodedInstr) -> bool {
+        self.last_cell.is_some_and(|last| last > d.a)
     }
 
     /// How many variables a closure of it, function `func`, captures.
@@ -1500,7 +1508,7 @@ impl Program {
                 Op::CALL => d.c == 0,
                 _ => false,
             };
-            if !names_it || !of.plain || !self.can_be_in_place(callee) {
+            if !names_it || of.ends_a_cell(d) || !self.can_be_in_place(callee) {
                 return None;
             }
             let target = self.funcs.get(callee)?;
@@ -3063,6 +3071,12 @@ impl Host for $Host<'_, '_, '_> {
     }
 
     fn captured(&mut self, up: u32) -> *const Value {
+        if up & cig_native::layout::OWN_CELL != 0 {
+            let own = (up & !cig_native::layout::OWN_CELL) as usize;
+            let cell = self.m.cells.get(self.base.saturating_add(own));
+            let cell = cell.and_then(Option::as_ref);
+            return cell.map_or(std::ptr::null(), |cell| cell.as_ptr().cast_const());
+        }
         let closure = (self.m.frames.last())
             .filter(|frame| frame.up != NO_UPVALUES)
             .and_then(|frame| self.m.closures.get(frame.up as usize));
@@ -3352,6 +3366,7 @@ fn build(
     }
     Ok(Proto {
         plain: celled.is_empty(),
+        last_cell: celled.iter().copied().max(),
         loops,
         native: std::cell::Cell::new(Has::NEITHER.with_cells(!celled.is_empty())),
         hints: (0..f.instrs.len())

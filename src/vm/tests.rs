@@ -1788,7 +1788,11 @@ fn the_host_says_where_what_a_closure_captured_lies() {
                 let (_, code) = decode_table(&m.main.instrs).expect("decodes");
                 let mut calls = code.iter().flatten().filter(|d| d.op == Op::CALL);
                 let last = calls.next_back().expect("a call of a value");
-                asked(&m, last.pc, Ask::CapturedIn(last.a, up), 0)
+                let ask = match up & cig_native::layout::OWN_CELL {
+                    0 => Ask::CapturedIn(last.a, up),
+                    _ => Ask::Captured(up),
+                };
+                asked(&m, last.pc, ask, 0)
             }
         };
         let at = super::native::CAPTURED.with(std::cell::Cell::take);
@@ -1821,10 +1825,15 @@ fn the_host_says_where_what_a_closure_captured_lies() {
             Capture::Cell(_) => panic!("nobody writes it"),
         }
     }
-    // Written by the function: what its cell holds, there and after.
-    for inside in [true, false] {
+    // Written by the function: what its cell holds, there and after. The function that has
+    // the variable finds the same cell in its register, and none in one that has the
+    // value itself or that there isn't.
+    let own = |r: u32| cig_native::layout::OWN_CELL | r;
+    for (up, inside) in [(0, true), (0, false), (own(0), false)] {
         let source = "roll n = 3\npull f() {\n  n += 1\n}\nf()\nf()\nexhale n\n";
-        let (at, names) = ask_where(source, 0, inside);
+        let none = [own(1), own(9_999)].map(|r| ask_where(source, r, false).0);
+        assert_eq!(none, [0, 0]);
+        let (at, names) = ask_where(source, up, inside);
         match &captures_of(&closure(&names))[0] {
             Capture::Cell(cell) => {
                 assert_eq!(at, cell.as_ptr() as usize);
