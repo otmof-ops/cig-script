@@ -1092,6 +1092,26 @@ pub fn try_build_str<E>(write: impl FnOnce(&mut String) -> Result<(), E>) -> Res
     })
 }
 
+/// What `f` makes with the buffer of [`build_str`], as bytes. It's empty.
+pub(crate) fn with_scratch<T>(f: impl FnOnce(&mut Vec<u8>) -> T) -> T {
+    SCRATCH.with(|cell| {
+        // In use further up the stack: a buffer of its own.
+        let kept = cell
+            .try_borrow_mut()
+            .map(|mut kept| std::mem::take(&mut *kept));
+        let mut bytes = kept.unwrap_or_default().into_bytes();
+        bytes.clear();
+        let made = f(&mut bytes);
+        bytes.clear();
+        if bytes.capacity() <= SCRATCH_KEEP {
+            if let (Ok(mut kept), Ok(empty)) = (cell.try_borrow_mut(), String::from_utf8(bytes)) {
+                *kept = empty;
+            }
+        }
+        made
+    })
+}
+
 thread_local! {
     /// One string for each of the 128 one-byte characters, at the
     /// character's own number: what [`char_str`] hands out. Made whole
@@ -1687,6 +1707,31 @@ mod writer_tests {
             assert_eq!(Value::Int(i).display(), i.to_string());
             assert_eq!(Value::Int(i).repr(), i.to_string());
         }
+    }
+
+    #[test]
+    fn the_buffer_is_lent_as_bytes_from_wherever_it_is() {
+        let word = |more: &str| {
+            with_scratch(|out| {
+                assert!(out.is_empty());
+                out.extend_from_slice(more.as_bytes());
+                // Somebody asks for it while it's lent.
+                let inner = build_str(|o| o.push_str("cd"));
+                out.extend_from_slice(inner.display().as_bytes());
+                Text::from_bytes(out).expect("a text").to_string()
+            })
+        };
+        assert_eq!(word("ab"), "abcd");
+        // And while it's in use up the stack.
+        let v = build_str(|out| {
+            out.push_str("<");
+            out.push_str(&word("é"));
+            out.push_str(">");
+        });
+        assert_eq!(v.display(), "<écd>");
+        assert_eq!(word(&"x".repeat(SCRATCH_KEEP)).len(), SCRATCH_KEEP + 2);
+        assert_eq!(word("").len(), 2);
+        assert!(Text::from_bytes(b"\xc3").is_err());
     }
 
     #[test]

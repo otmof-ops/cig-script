@@ -5,6 +5,7 @@
 
 mod quoted;
 mod reader;
+mod writer;
 
 use super::b;
 use crate::burn::{Decision, Op};
@@ -12,13 +13,11 @@ use crate::diagnostics::{runtime, type_error, Diagnostic};
 use crate::interp::Interp;
 use crate::shape::{Entries, Key};
 use crate::syntax::span::Span;
-use crate::value::{expect_str, Builtin, Effect, List, Map, Value};
-use quoted::quoted;
+use crate::value::{expect_str, with_scratch, Builtin, Effect, List, Map, Text, Value};
 use reader::{Inside, Stuck};
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde::ser::Serialize;
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub static TABLE: &[Builtin] = &[
@@ -216,31 +215,15 @@ impl<'de> Visitor<'de> for Nothing {
     }
 }
 
-/// `v` as JSON text, in one line or `pretty`, for the builtin `name`: written from the
-/// value itself in one walk, in the words `serde_json` has for the tree that
-/// [`Tree`] makes of it. Where the walk is lies in a list, not on the thread's
-/// stack, so a value may be nested as deep as memory goes.
+/// `v` as JSON text, in one line or `pretty`, for the builtin `name`.
 fn text_of(v: &Value, pretty: bool, name: &str, span: Span) -> Result<String, Diagnostic> {
-    let mut to = Writer {
-        out: Vec::with_capacity(128),
-        pretty,
-        open: Vec::new(),
-        far: HashSet::new(),
-    };
-    to.all(v).map_err(|wrong| wrong.at(span))?;
+    let mut out = Vec::with_capacity(128);
+    writer::write(&mut out, v, pretty).map_err(|wrong| wrong.at(span))?;
     // Every word is made of whole characters, so this fails for no value.
-    String::from_utf8(to.out).map_err(|e| runtime(format!("{name}: {e}")).at(span))
+    String::from_utf8(out).map_err(|e| runtime(format!("{name}: {e}")).at(span))
 }
 
-/// A list or a map that is being written.
-struct Open {
-    /// The place where the walk goes on in it.
-    at: usize,
-    /// Whether a part of it is written.
-    any: bool,
-    of: Of,
-}
-
+/// A list or a map that a walk is inside of.
 #[derive(Clone)]
 enum Of {
     List(List),
@@ -253,158 +236,6 @@ impl Of {
         match self {
             Of::List(list) => List::address(list),
             Of::Map(map) => Map::address(map),
-        }
-    }
-}
-
-struct Writer {
-    out: Vec<u8>,
-    pretty: bool,
-    /// The lists and maps that the walk is inside of. It is in the last one.
-    open: Vec<Open>,
-    /// The places of those that lie further in than [`NEAR`].
-    far: HashSet<usize>,
-}
-
-/// So many open lists and maps are looked through one after another for a value that
-/// contains itself. That is quicker than a set, and hardly a value is deeper.
-const NEAR: usize = 32;
-
-/// A line is indented by two blanks a level, and below this level no further. The text of a deep
-/// value would grow by the square of its depth, and nobody reads that by eye.
-const INDENTED: usize = 64;
-
-impl Writer {
-    fn all(&mut self, v: &Value) -> Result<(), Diagnostic> {
-        self.one(v)?;
-        while let Some(Open {
-            mut at,
-            mut any,
-            of,
-        }) = self.open.last().map(|o| Open {
-            of: o.of.clone(),
-            ..*o
-        }) {
-            let deep = self.open.len();
-            match &of {
-                Of::List(list) => {
-                    let items = list.borrow();
-                    while let Some(v) = items.get(at) {
-                        self.part(&mut any);
-                        at += 1;
-                        self.one(v)?;
-                        if self.open.len() > deep {
-                            break;
-                        }
-                    }
-                }
-                Of::Map(map) => {
-                    let entries = map.borrow();
-                    while let Some((place, key, v)) = entries.entry_from(at) {
-                        self.part(&mut any);
-                        at = place + 1;
-                        quoted(&mut self.out, key);
-                        self.out
-                            .extend_from_slice(if self.pretty { b": " } else { b":" });
-                        self.one(v)?;
-                        if self.open.len() > deep {
-                            break;
-                        }
-                    }
-                }
-            }
-            if self.open.len() > deep {
-                // A part of it is written first, and then it goes on.
-                if let Some(here) = self.open.get_mut(deep - 1) {
-                    (here.at, here.any) = (at, any);
-                }
-            } else {
-                self.leave(any);
-            }
-        }
-        Ok(())
-    }
-
-    /// Writes `v`, or the beginning of it if it is a list or a map: that is open then.
-    #[inline]
-    fn one(&mut self, v: &Value) -> Result<(), Diagnostic> {
-        match v {
-            Value::Null => self.out.extend_from_slice(b"null"),
-            Value::Bool(b) => self.word(&b.get())?,
-            Value::Int(i) => self.word(i)?,
-            Value::Float(f) if f.get().is_finite() => self.word(&f.get())?,
-            Value::Float(_) => return Err(not_finite()),
-            Value::Str(text) => quoted(&mut self.out, text),
-            Value::List(list) => {
-                self.out.push(b'[');
-                self.enter(Of::List(List::clone(list)))?;
-            }
-            Value::Map(map) => {
-                self.out.push(b'{');
-                self.enter(Of::Map(Map::clone(map)))?;
-            }
-            other => return Err(no_json(other)),
-        }
-        Ok(())
-    }
-
-    /// A number or a truth value, as `serde_json` writes it.
-    #[inline]
-    fn word<T: Serialize + ?Sized>(&mut self, of: &T) -> Result<(), Diagnostic> {
-        serde_json::to_writer(&mut self.out, of).map_err(|e| runtime(format!("json: {e}")))
-    }
-
-    /// What stands before the next part of the list or the map that the walk is in,
-    /// which has `any` already.
-    #[inline]
-    fn part(&mut self, any: &mut bool) {
-        if std::mem::replace(any, true) {
-            self.out.push(b',');
-        }
-        if self.pretty {
-            self.line(self.open.len());
-        }
-    }
-
-    /// A new line, `deep` steps in.
-    fn line(&mut self, deep: usize) {
-        self.out.push(b'\n');
-        let deep = deep.min(INDENTED);
-        self.out.resize(self.out.len() + 2 * deep, b' ');
-    }
-
-    /// The walk goes into `of`, unless it's in there already.
-    #[inline]
-    fn enter(&mut self, of: Of) -> Result<(), Diagnostic> {
-        let place = of.place();
-        let mut near = self.open.iter().take(NEAR);
-        if near.any(|open| open.of.place() == place) {
-            return Err(contains_itself());
-        }
-        if self.open.len() >= NEAR && !self.far.insert(place) {
-            return Err(contains_itself());
-        }
-        self.open.push(Open {
-            at: 0,
-            any: false,
-            of,
-        });
-        Ok(())
-    }
-
-    /// The walk is through with the last one, which has `any` parts.
-    #[inline]
-    fn leave(&mut self, any: bool) {
-        let Some(open) = self.open.pop() else { return };
-        if self.pretty && any {
-            self.line(self.open.len());
-        }
-        self.out.push(match open.of {
-            Of::List(_) => b']',
-            Of::Map(_) => b'}',
-        });
-        if self.open.len() >= NEAR {
-            self.far.remove(&open.of.place());
         }
     }
 }
@@ -707,7 +538,12 @@ fn parse(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 
 fn stringify(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let pretty = a.get(1).is_some_and(|p| p.truthy());
-    Ok(Value::str(text_of(&a[0], pretty, "json.stringify", s)?))
+    let made = with_scratch(|out| {
+        writer::write(out, &a[0], pretty)?;
+        // Every word is made of whole characters, so this fails for no value.
+        Text::from_bytes(out).map_err(|e| runtime(format!("json.stringify: {e}")))
+    });
+    made.map(Value::Str).map_err(|wrong| wrong.at(s))
 }
 
 fn load(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
@@ -771,6 +607,7 @@ fn save(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 
 #[cfg(test)]
 mod tests {
+    use super::writer::NEAR;
     use super::*;
 
     /// What a value is, with the numbers' kinds told apart and the maps'
@@ -1124,7 +961,7 @@ mod tests {
     }
 
     /// The tree of a value that nests no deeper than one may.
-    fn from_value(v: &Value, span: Span) -> Result<serde_json::Value, Diagnostic> {
+    pub(super) fn from_value(v: &Value, span: Span) -> Result<serde_json::Value, Diagnostic> {
         let tree = Tree::new(u64::MAX).of(v).map_err(|e| e.at(span));
         tree.map(|tree| tree.expect("no deeper than a tree may be"))
     }

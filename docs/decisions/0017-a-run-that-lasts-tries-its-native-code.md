@@ -22,6 +22,8 @@ Native code counts the script's steps against a budget, and leaves where the bud
 
 A loop of 180 million steps takes 207 ms in slices of any size from 131,072 up, and 210 ms in slices of 1,000. At the size that's used it leaves twenty to fifty times a second.
 
+What a body has the VM run in between takes from the same steps (30 December 2026). Until then it got all of its share anew at each such call. So a loop that hands a function to `map` in every turn never came to a stop: nothing in it was tried, and it got no better build.
+
 Something else comes with it: a run that is in one native loop gets another build of its code when there is one (decision 0015).
 
 ### 2. A trial has one function off and on again, in turns

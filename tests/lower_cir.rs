@@ -849,6 +849,14 @@ mod marks {
         slots: HashMap<VarId, V>,
     }
 
+    /// A `try` that the run is in.
+    struct Open<'m> {
+        id: TryId,
+        finally: Option<&'m Block>,
+        /// The way it's on has left it: no catch and no finally of it has a word any more.
+        is_left: bool,
+    }
+
     pub struct Run<'m> {
         m: &'m Module,
         frames: Vec<Frame>,
@@ -857,6 +865,7 @@ mod marks {
         max: u64,
         /// The error in flight: where it was raised.
         err: Option<Span>,
+        tries: Vec<Open<'m>>,
     }
 
     /// Every mark a run of the module passes through, in order, and where
@@ -876,6 +885,7 @@ mod marks {
             out: Vec::new(),
             max,
             err: None,
+            tries: Vec::new(),
         };
         let stop = r
             .call(FuncId(0), Vec::new())
@@ -884,7 +894,7 @@ mod marks {
         (r.marks, r.out, stop)
     }
 
-    impl Run<'_> {
+    impl<'m> Run<'m> {
         fn frame(&mut self) -> &mut Frame {
             self.frames.last_mut().unwrap()
         }
@@ -907,7 +917,8 @@ mod marks {
 
         /// `None`: an error escaped the call.
         fn call(&mut self, func: FuncId, args: Vec<V>) -> Option<V> {
-            let f = &self.m.funcs[func.0 as usize];
+            let m = self.m;
+            let f = &m.funcs[func.0 as usize];
             let mut slots = HashMap::new();
             for (p, a) in f.params.iter().zip(args) {
                 slots.insert(*p, a);
@@ -927,7 +938,7 @@ mod marks {
             out
         }
 
-        fn block(&mut self, b: &Block) -> Flow {
+        fn block(&mut self, b: &'m Block) -> Flow {
             for i in &b.instrs {
                 match self.instr(i) {
                     Flow::Next => {}
@@ -959,7 +970,7 @@ mod marks {
             }
         }
 
-        fn instr(&mut self, i: &Instr) -> Flow {
+        fn instr(&mut self, i: &'m Instr) -> Flow {
             match &i.kind {
                 Kind::Step(_) => {
                     self.marks.push(i.span);
@@ -1132,16 +1143,26 @@ mod marks {
                     }
                 }
                 Kind::Try {
+                    id,
                     body,
                     catch,
                     finally,
                 } => {
+                    self.tries.push(Open {
+                        id: *id,
+                        finally: finally.as_ref(),
+                        is_left: false,
+                    });
                     let mut flow = self.block(body);
-                    if let (Flow::Throw, Some((var, handler))) = (&flow, catch) {
+                    let is_left = self.tries.last().expect("open").is_left;
+                    if let (Flow::Throw, Some((var, handler)), false) = (&flow, catch, is_left) {
                         if let Some(v) = var {
                             *self.slot(*v) = V::Null;
                         }
                         flow = self.block(handler);
+                    }
+                    if self.tries.pop().expect("open").is_left {
+                        return flow;
                     }
                     if let Some(f) = finally {
                         // Its own signal wins; otherwise the pending one
@@ -1153,6 +1174,16 @@ mod marks {
                         }
                     }
                     return flow;
+                }
+                // The copy of its finally for this way, or the one that is there for all.
+                Kind::LeaveTry { of, run } => {
+                    let open = self.tries.iter_mut().rfind(|open| open.id == *of);
+                    let open = open.expect("it is open");
+                    open.is_left = true;
+                    let its = open.finally.take();
+                    if let Some(f) = run.as_ref().or(its) {
+                        return self.block(f);
+                    }
                 }
                 Kind::Yield(v) => return Flow::Yield(self.val(*v)),
                 Kind::Ret(v) => return Flow::Ret(self.val(*v)),
@@ -1263,13 +1294,15 @@ fn every_statement_opens_with_a_step_and_every_loop_body_with_a_step_iter() {
     run_passes(&mut m, &[]).unwrap();
     let text = print::print(&m);
     // A `pull` is hoisted and counts nothing; an `else if` is part of its
-    // `if`; an expression lambda has no statement.
+    // `if`; an expression lambda has no statement. The one of the `finally` is
+    // there three times: for who comes to the end of the `try`, for who comes to
+    // the end of its `ashtray`, and for an error.
     assert_eq!(text.matches("step.iter").count(), 4, "{text}");
     assert_eq!(
         text.lines()
             .filter(|l| l.trim_start().starts_with("step "))
             .count(),
-        29,
+        31,
         "{text}"
     );
     let sq = text
