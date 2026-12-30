@@ -7,8 +7,9 @@
 use super::super::{line_of, read, read_slice, SHOWN};
 use super::scalar::nearest;
 use super::ways::MOST;
+use crate::held::New;
 use crate::shape::{Entries, Key};
-use crate::value::Value;
+use crate::value::{AList, Value};
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::collections::HashSet;
 
@@ -68,7 +69,8 @@ impl<'de> Visitor<'de> for Reading<'_> {
             Some(Value::List(l)) => l.try_borrow().ok(),
             _ => None,
         };
-        let mut items: Vec<Value> = Vec::new();
+        // It grows item by item, from no room.
+        let mut items = New::<AList>::with_room(0);
         loop {
             let before = items.last().or_else(|| like.as_ref()?.first());
             match seq.next_element_seed(Reading(before))? {
@@ -76,7 +78,7 @@ impl<'de> Visitor<'de> for Reading<'_> {
                 None => break,
             }
         }
-        Ok(Value::list(items))
+        Ok(Value::List(items.into()))
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
@@ -1324,7 +1326,7 @@ fn a_reader_starts_afresh_after_any_text() {
             assert!(reader.spare.capacity() <= super::KEPT_BYTES);
             assert!(reader.ways.are_kept());
             for open in &reader.open {
-                assert!(open.values.capacity() == 0 && open.like.is_none());
+                assert!(open.values.is_none() && open.like.is_none());
                 assert!(open.like_list.is_none());
             }
         });

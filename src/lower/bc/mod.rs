@@ -1285,6 +1285,39 @@ impl<'c, 'm> FnLower<'c, 'm> {
         Ok(r)
     }
 
+    /// [`Self::define`] for a sum, or a text in quotes, whose first operand is `left`:
+    /// where nobody reads that again, and it has a register of its own, the result is made
+    /// in there. The VM makes a text or a list longer where it lies then, if nobody else
+    /// holds it (decision 0033): `a + ":" + b` makes one text and not two, and
+    /// `m.out = m.out + x` lets go of what it read.
+    ///
+    /// Not for what is known to be a number: that has nothing to let go of.
+    fn define_over(&mut self, i: &Instr, left: ValueId) -> Result<u32, Error> {
+        let grows = !matches!(self.ty(left), Ty::Int | Ty::Float | Ty::Bool | Ty::Null);
+        let made = i.result.map(|v| self.made_of(v));
+        let home = self.homes.get(left.0);
+        let (Some(v), Some(Made::Own), Home::Own(r)) = (i.result, made, home) else {
+            return self.define(i);
+        };
+        if !grows || !self.dies_at(left, i) {
+            return self.define(i);
+        }
+        self.settle(left, Home::Held(r));
+        self.settle(v, Home::Own(r));
+        Ok(r)
+    }
+
+    /// Whether `v` is dead after the instruction `i`.
+    fn dies_at(&self, v: ValueId, i: &Instr) -> bool {
+        let Some(place) = self.place_of(i.id) else {
+            return false;
+        };
+        [place.start, place.end].into_iter().any(|at| {
+            let dead = std::iter::successors(self.deaths.first_at(at), |v| self.deaths.after(*v));
+            dead.into_iter().any(|dead| dead == v)
+        })
+    }
+
     /// The register `plan` made a value's place, when it gave it one:
     /// the slot its `decl` or store writes, its place in a call's window,
     /// or the register of the value block that reads it. A register held
@@ -2274,8 +2307,11 @@ impl<'c, 'm> FnLower<'c, 'm> {
     /// `a op K` with a constant operand.
     fn binary_k(&mut self, i: &'m Instr, op: BinOp, x: ValueId, k: ValueId) -> Result<(), Error> {
         let xr = self.val(x)?;
-        let r = self.define(i)?;
         let k_first = matches!(i.kind, Kind::Binary(_, a, _) if a == k);
+        let r = match op {
+            BinOp::Add if !k_first => self.define_over(i, x)?,
+            _ => self.define(i)?,
+        };
         self.with_k(op, r, xr, k, k_first)
     }
 
@@ -2780,6 +2816,7 @@ impl<'c, 'm> FnLower<'c, 'm> {
                     let (x, k) = if swap { (*b, *a) } else { (*a, *b) };
                     return self.binary_k(i, *op, x, k);
                 }
+                let left = *a;
                 let (a, b) = (self.val(*a)?, self.val(*b)?);
                 if *op == BinOp::Range {
                     let bounds = |v| matches!(self.made_of(v), Made::Bounds { .. });
@@ -2791,7 +2828,10 @@ impl<'c, 'm> FnLower<'c, 'm> {
                     return self.range_value(r, a, b);
                 }
                 let (code, negate) = r_op(*op).ok_or_else(|| not_plain(*op))?;
-                let r = self.define(i)?;
+                let r = match op {
+                    BinOp::Add => self.define_over(i, left)?,
+                    _ => self.define(i)?,
+                };
                 self.abc(code, r, a, b)?;
                 if negate {
                     self.abc(Op::NOT, r, r, 0)?;
@@ -3112,7 +3152,22 @@ impl<'c, 'm> FnLower<'c, 'm> {
                 if srcs.is_empty() {
                     srcs.push(Src::Lit(Lit::Str("")));
                 }
-                self.list_form_of(i, Form::Interp, &srcs)?;
+                // The first part where it lies, and not a text it was turned to.
+                let first = match (pieces.first(), srcs.first()) {
+                    (Some(Piece::Val(v)), Some(Src::Reg(r)))
+                        if i.result.is_some() && self.homes.get(v.0).reg() == Some(*r) =>
+                    {
+                        Some(*v)
+                    }
+                    _ => None,
+                };
+                match first {
+                    Some(v) => {
+                        let r = self.define_over(i, v)?;
+                        self.list_form(r, Form::Interp, &srcs)?;
+                    }
+                    None => self.list_form_of(i, Form::Interp, &srcs)?,
+                }
                 for t in texts {
                     self.free(t);
                 }
