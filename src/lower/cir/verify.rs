@@ -19,6 +19,7 @@
 //! | V9 | a variable is its function's or captured by it; only a mutable one is stored to; a closure's captures resolve where it is made; `captured` is set exactly when another function captures the variable |
 //! | V10 | the top level is the first function and is never made; any other is made at one place at most; `call.user` calls a pull that is made |
 //! | V11 | every loop body opens with exactly one `step.iter`, and no `step.iter` sits anywhere else; no step mark sits in a value block |
+//! | V12 | a `leave` leaves the innermost `try` around it, the next one in the same place the one around that, and so on; then comes the `ret`, `break` or `continue` that goes out of them, or, behind a single one, the end of the `try`'s body or catch |
 //! | T1 | no pinned instruction (an effect, an operation that may raise, a step mark: anything `Kind::class` does not call pure) changes its place: every block around it, so its burn region, its branch of an `if`, its loop, its `try` handler, and a burn's body or compensation |
 //! | T2 | no pinned instruction is reordered |
 //! | T3 | no effect (a `burn.op`, an `exhale`, a store, a call, ...) or step mark is lost or cloned; one goes only with its whole block, when that block is an `if` arm its constant condition never takes or its owner went too |
@@ -46,7 +47,7 @@ pub enum Severity {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifyError {
-    /// The rule: `V1`..`V11`, `T1`..`T4`.
+    /// The rule: `V1`..`V12`, `T1`..`T4`.
     pub code: &'static str,
     pub severity: Severity,
     pub func: String,
@@ -304,6 +305,9 @@ struct Walk<'m> {
     errors: &'m mut Vec<VerifyError>,
     facts: &'m Facts,
     seen: &'m mut Seen,
+    /// The tries around the instruction, the innermost last, each with how many loops are
+    /// around it.
+    tries: Vec<(TryId, usize)>,
 }
 
 /// A set of instruction numbers, one flag for each there is room for, that
@@ -742,6 +746,21 @@ impl Walk<'_> {
             });
         }
         match &i.kind {
+            Kind::Try { id, .. } => {
+                self.tries.push((*id, loop_depth));
+                for blk in i.kind.blocks() {
+                    self.block(blk, inner_burn, loop_depth, false, false);
+                }
+                self.tries.pop();
+            }
+            // Its block stands where the `try` ends.
+            Kind::LeaveTry { of, run: Some(run) } => {
+                let at = self.tries.iter().rposition(|(id, _)| id == of);
+                let inside = self.tries.split_off(at.unwrap_or(self.tries.len()));
+                let loops = inside.first().map_or(loop_depth, |(_, loops)| *loops);
+                self.block(run, inner_burn, loops, false, false);
+                self.tries.extend(inside);
+            }
             Kind::Short { rhs, .. } => self.block(rhs, inner_burn, loop_depth, true, false),
             Kind::Loop { cond, body } => {
                 self.block(cond, inner_burn, loop_depth, true, false);
@@ -760,6 +779,27 @@ impl Walk<'_> {
             declared(&i.kind, &mut |v| {
                 held.add(v.0);
             });
+        }
+    }
+
+    /// V12: the `k`-th instruction of `b` leaves the `try` `of`.
+    fn leaves(&mut self, b: &Block, k: usize, of: TryId) {
+        let is_one = |i: &&Instr| matches!(i.kind, Kind::LeaveTry { .. });
+        let before = b.instrs[..k].iter().rev().take_while(is_one).count();
+        let around = self.tries.iter().rev().nth(before);
+        let goes_on = match b.instrs.get(k + 1).map(|i| &i.kind) {
+            None => before == 0,
+            Some(Kind::LeaveTry { .. } | Kind::Ret(_) | Kind::Break | Kind::Continue) => true,
+            Some(_) => false,
+        };
+        let span = b.instrs[k].span;
+        if around.is_none_or(|(id, _)| *id != of) {
+            let message = format!("t{} is left, and is not the innermost try there", of.0);
+            self.err("V12", span, message);
+        }
+        if !goes_on {
+            let message = format!("t{} is left, and the way does not go out of it", of.0);
+            self.err("V12", span, message);
         }
     }
 
@@ -818,6 +858,9 @@ impl Walk<'_> {
             }
             if !is_plain(&i.kind) {
                 self.rules(i, last, burn_depth, loop_depth, yields);
+            }
+            if let Kind::LeaveTry { of, .. } = &i.kind {
+                self.leaves(b, k, *of);
             }
             if let Some(r) = i.result {
                 if !self.seen.defined.add(r.0) {
@@ -1108,6 +1151,7 @@ fn function(m: &Module, f: &Func, facts: &Facts, seen: &mut Seen, errors: &mut V
         errors,
         facts,
         seen,
+        tries: Vec::new(),
     };
     if f.span.line < 1 {
         w.err("V2", f.span, "a function without a span".to_string());
@@ -1790,6 +1834,7 @@ fn tag(k: &Kind) -> &'static str {
         Kind::Exhale(_) => "exhale",
         Kind::Burn(_) => "burn",
         Kind::Try { .. } => "try",
+        Kind::LeaveTry { .. } => "leave",
         Kind::If { .. } => "if",
         Kind::Loop { .. } => "loop",
         Kind::ForEach { .. } => "foreach",
@@ -2103,6 +2148,7 @@ exhale twice(4), -k, 1 + 2 == 3
                 } = &mut b.instrs[at].kind
                 {
                     b.instrs[at].kind = Kind::Try {
+                        id: TryId(0),
                         body: std::mem::take(then),
                         catch: otherwise.take().map(|block| (None, block)),
                         finally: None,
@@ -2205,6 +2251,7 @@ burn { first(); second(); after(); ring(2); inside(); makes(); plain() }
                         errors: &mut errors,
                         facts: &facts,
                         seen: &mut seen,
+                        tries: Vec::new(),
                     };
                     w.rules(i, last, 0, 0, yields);
                 }

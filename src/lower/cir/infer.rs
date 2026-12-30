@@ -661,6 +661,7 @@ impl<'m> State<'m> {
             }
             Kind::Burn(_)
             | Kind::Try { .. }
+            | Kind::LeaveTry { .. }
             | Kind::If { .. }
             | Kind::Loop { .. }
             | Kind::ForEach { .. } => None,

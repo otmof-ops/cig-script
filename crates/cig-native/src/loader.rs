@@ -371,6 +371,12 @@ pub struct Helpers {
     /// other while the interpreter runs; a view reached from it ends with
     /// that, as one reached from a register does when the register is
     /// written.
+    ///
+    /// With [`layout::OWN_CELL`] in `up` it is a variable that the body's own
+    /// function shares with one made in it: the address of the value in the
+    /// cell that the register of that number carries, or 0 where it carries
+    /// none. That one stands for as long as the register carries the cell: until
+    /// a `cellnew` gives it another, or an instruction of a loop writes it.
     pub captured: native!(fn(ctx: *mut Context, up: u32) -> u64),
     /// Offset 88. `run_in(ctx, from, to)`: [`run`](Helpers::run) in the
     /// function of the call in place the context names ([`Context::within`]).
@@ -645,8 +651,9 @@ pub trait Host {
     fn look(&mut self, ctx: &mut Context, value: &Self::Value) -> Item;
     /// Where the value lies that the variable captured as upvalue `up` of
     /// the body's closure holds: an address that stands for as long as the
-    /// body's frame does ([`Helpers::captured`]). Null when there is no such
-    /// capture. It runs no instruction and changes nothing.
+    /// body's frame does ([`Helpers::captured`]), or in the cell that a register
+    /// of the frame carries ([`layout::OWN_CELL`]). Null when there is no such
+    /// capture or cell. It runs no instruction and changes nothing.
     fn captured(&mut self, up: u32) -> *const Self::Value;
     /// Stand in the call in place the context names ([`Context::within`]), with
     /// the frames made of it and of the ones around it: the next [`Host::run`]

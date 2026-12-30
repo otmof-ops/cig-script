@@ -49,6 +49,10 @@
 //! map's keys can come from outside (`json.parse`), and a hash with no secret lets
 //! whoever writes the data choose keys that all walk one run of buckets. If keys pile
 //! up all the same, the table goes over to the library's SipHash ([`LONG`]).
+//!
+//! **A method's name is hardly ever a key.** `m.has(k)` calls a function that the map itself
+//! holds under `has`, so somebody has to look for one at each call. The table knows whether
+//! it was ever given a key of such a name ([`METHODS`]). While it wasn't, nobody looks.
 
 use super::hash::{Hashes, Keyed};
 use super::{same, Key};
@@ -170,6 +174,40 @@ pub struct Table<S = Keyed> {
     /// where there is none.
     head: usize,
     hasher: S,
+    /// A key came in that is the name of a method of maps ([`METHODS`]).
+    named: bool,
+}
+
+/// The names of a map's methods, as `stdlib` has them.
+const METHODS: [&str; 12] = [
+    "len", "is_empty", "keys", "values", "entries", "has", "get", "set", "remove", "merge", "copy",
+    "inc",
+];
+
+/// For each length that such a name has, the letters that one begins with, a bit for each.
+const FIRST: [u32; 9] = {
+    let mut first = [0; 9];
+    let mut i = 0;
+    while i < METHODS.len() {
+        let name = METHODS[i].as_bytes();
+        first[name.len()] |= 1 << (name[0] % 32);
+        i += 1;
+    }
+    first
+};
+
+/// Whether `key` is one of [`METHODS`]. Asked of each new key, and nearly none gets past
+/// its length and its first letter.
+#[inline(always)]
+fn is_a_methods(key: &str) -> bool {
+    #[cold]
+    #[inline(never)]
+    fn is_one(key: &str) -> bool {
+        METHODS.contains(&key)
+    }
+    let letters = FIRST.get(key.len()).copied().unwrap_or(0);
+    let begins = key.as_bytes().first().map_or(0, |b| 1 << (b % 32));
+    letters & begins != 0 && is_one(key)
 }
 
 impl<S: Hashes + Default> Table<S> {
@@ -181,6 +219,7 @@ impl<S: Hashes + Default> Table<S> {
             live: 0,
             head: 0,
             hasher: S::default(),
+            named: false,
         }
     }
 }
@@ -250,6 +289,12 @@ impl<S: Hashes> Table<S> {
             Ok((_, place)) => Some(place),
             Err(_) => None,
         }
+    }
+
+    /// Whether a key came in that is the name of a method of maps. It may be gone again.
+    #[inline(always)]
+    pub(super) fn has_a_methods_name(&self) -> bool {
+        self.named
     }
 
     /// The place of `key`. A function of its own wherever it is asked
@@ -363,6 +408,7 @@ impl<S: Hashes> Table<S> {
             free = self.room(part(hash));
         }
         let place = self.entries.len();
+        self.named |= is_a_methods(&key);
         self.entries.push((Some(key), value));
         self.live += 1;
         if let Some(slot) = self.index.get_mut(free) {
@@ -573,6 +619,7 @@ impl<S: Hashes + Clone> Clone for Table<S> {
             live: self.live,
             head: 0,
             hasher: self.hasher.clone(),
+            named: self.named,
         }
     }
 }
@@ -775,6 +822,32 @@ mod tests {
         let (_, behind_its_name) = stat.rsplit_once(')').unwrap();
         let mut words = behind_its_name.split_whitespace();
         words.nth(7).unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn it_knows_whether_a_key_is_a_methods_name() {
+        let map = Value::map(Default::default());
+        let mut names: Vec<&str> = crate::stdlib::method_names(&map).collect();
+        names.sort_unstable();
+        let mut known = METHODS;
+        known.sort_unstable();
+        assert_eq!(names, known);
+        for name in names {
+            let mut t: Table = filled(40);
+            assert!(!t.has_a_methods_name());
+            t.insert(Key::from(name), Value::Null);
+            assert!(t.has_a_methods_name(), "{name}");
+            assert!(t.clone().has_a_methods_name(), "{name}, in a copy");
+        }
+        let mut t: Table = filled(40);
+        for other in [
+            "", "le", "Len", "lens", "is_emptx", "has ", "hat", "removed", "sort", "\u{8}as",
+        ] {
+            t.insert(Key::from(other), Value::Null);
+        }
+        assert!(!t.has_a_methods_name());
+        t.push_new(Key::from("inc"), Value::Null);
+        assert!(t.has_a_methods_name());
     }
 
     #[test]
