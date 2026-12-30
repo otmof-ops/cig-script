@@ -184,6 +184,57 @@ pub fn agrees<T>(null: &T, yes: &T, int: (&T, i64), float: (&T, f64)) -> bool {
     }
 }
 
+/// Whether a value of the runtime's lies in a register as this module says: as
+/// large as one, and with its word where a word may lie. It is not so where a
+/// pointer has 32 bits, and no machine code is made for such a processor.
+pub(crate) const fn is_laid_out<T>() -> bool {
+    core::mem::size_of::<T>() == SIZE && core::mem::align_of::<T>() <= PAYLOAD
+}
+
+/// The tag and the word of a value, as a call hands it over. It goes on holding
+/// what it holds. A value of another layout ([`is_laid_out`]) is null.
+pub(crate) fn taken_apart<T>(v: &T) -> (u8, u64) {
+    if !is_laid_out::<T>() {
+        return (NULL, 0);
+    }
+    let at = core::ptr::from_ref(v).cast::<u8>();
+    // SAFETY: a value of sixteen bytes that is laid out as this module says. Its
+    // tag is one that every value has, and says how much of the word is there: of
+    // null nothing, of a bool a byte, and of any other kind all of it.
+    #[allow(unsafe_code)]
+    unsafe {
+        let tag = at.add(TAG).read();
+        let word = match tag {
+            NULL => 0,
+            BOOL => u64::from(at.add(PAYLOAD).read()),
+            _ => at.add(PAYLOAD).cast::<u64>().read(),
+        };
+        (tag, word)
+    }
+}
+
+/// `to` is the value of this tag and this word from here on, and its holder. What it
+/// was is not let go of: whoever calls this has made it null.
+///
+/// # Safety
+///
+/// The two are of a value that a function gave back, which has a holder that nobody
+/// else counts on.
+#[allow(unsafe_code)]
+pub(crate) unsafe fn put_together<T>(to: &mut T, tag: u8, word: u64) {
+    if !is_laid_out::<T>() {
+        return;
+    }
+    let at = core::ptr::from_mut(to).cast::<u8>();
+    // SAFETY: a value of sixteen bytes that is laid out as this module says, and
+    // the caller vouches for what it gets. A bool's byte is the word's lowest, as
+    // on every machine that machine code is made for.
+    unsafe {
+        at.add(TAG).write(tag);
+        at.add(PAYLOAD).cast::<u64>().write(word);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +255,30 @@ mod tests {
     fn the_test_type_has_the_runtimes_shape() {
         assert_eq!(core::mem::size_of::<Good>(), SIZE);
         assert_eq!(core::mem::align_of::<Good>(), 8);
+    }
+
+    #[test]
+    fn a_value_is_taken_apart_and_put_together() {
+        let all = [
+            (Good::Null, (NULL, 0)),
+            (Good::Bool(true), (BOOL, 1)),
+            (Good::Bool(false), (BOOL, 0)),
+            (Good::Int(-3), (INT, -3_i64 as u64)),
+            (Good::Float(2.5), (FLOAT, 2.5_f64.to_bits())),
+            (Good::Owned(1 << 40), (OWNS, 1 << 40)),
+        ];
+        for (v, (tag, word)) in all {
+            assert_eq!(taken_apart(&v), (tag, word));
+            let mut to = Good::Null;
+            // SAFETY: these values hold nothing.
+            #[allow(unsafe_code)]
+            unsafe {
+                put_together(&mut to, tag, word);
+            }
+            assert_eq!(taken_apart(&to), (tag, word));
+        }
+        // One that is laid out otherwise is no value of a register.
+        assert_eq!(taken_apart(&7_u32), (NULL, 0));
     }
 
     #[test]
