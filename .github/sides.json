@@ -1,8 +1,8 @@
 [
   {
-    "name": "soon3-cig-before",
+    "name": "soon3-cig-now",
     "repository": "cig-script",
-    "commit": "87585b4ab92742e48ca5ec1431a2b81ca5654d54",
+    "commit": "4deb6d7b064bde7947299c9412d0c13d0d24bca0",
     "bins": "cig",
     "trained": true,
     "layouts": {
