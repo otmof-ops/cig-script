@@ -87,7 +87,7 @@ use crate::interp::{
 use crate::shape::{self, Entries};
 use crate::syntax::ast::BinOp;
 use crate::syntax::span::Span;
-use crate::value::{Builtin, FnBody, Function, Text, Value};
+use crate::value::{text_of, Builtin, FnBody, Function, Text, Value};
 use cig_bytecode::opcode::{note, Fmt};
 use cig_bytecode::{
     decode_table, verify_function, verify_upvalues, CalleeHead, Constant, DecodedInstr, FuncKind,
@@ -3281,7 +3281,12 @@ fn constant(c: &Constant) -> Value {
         Constant::Bool(b) => Value::bool(*b),
         Constant::Int(i) => Value::Int(*i),
         Constant::Float(f) => Value::float(*f),
-        Constant::Str(s) => Value::str(s),
+        Constant::Str(s) => {
+            let text = Text::new(s);
+            // Asked here, once: a text that's put together from it knows it then, too.
+            Text::is_one_byte(&text);
+            Value::Str(text)
+        }
     }
 }
 
@@ -5004,6 +5009,25 @@ impl<T: Tier> Machine<'_, T> {
         Ok(())
     }
 
+    /// Whether `R(r)`, or the cell it carries, was a string that nobody else holds and is
+    /// longer by `more` now ([`Text::push`]). Nothing is changed where it wasn't.
+    #[inline(never)]
+    fn grows_by(&mut self, base: usize, r: u32, more: &Value) -> bool {
+        let Value::Str(more) = more else {
+            return false;
+        };
+        let push = |place: &mut Value| match place {
+            Value::Str(text) => Text::push_text(text, more),
+            _ => false,
+        };
+        let i = base.saturating_add(r as usize);
+        match (self.cells.get(i), self.stack.get_mut(i)) {
+            (Some(Some(cell)), _) => push(&mut cell.borrow_mut()),
+            (_, Some(place)) => push(place),
+            _ => false,
+        }
+    }
+
     /// `R(r) = v` as a plain register: a cell it carried stays with the
     /// closures that captured it. The loop instructions write their item
     /// this way, so each turn starts free of the last turn's cell.
@@ -5900,14 +5924,20 @@ impl<T: Tier> Machine<'_, T> {
 
             // ----- arithmetic, comparison, logic ------------------------------
             Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD | Op::EQ | Op::LT | Op::LE => {
-                let l = self.get(base, d.b_u, span)?;
                 let r = self.get(base, d.c, span)?;
+                if d.op == Op::ADD && d.a == d.b_u && self.grows_by(base, d.a, &r) {
+                    return Ok(Flow::Next(d.pc as usize + d.width as usize));
+                }
+                let l = self.get(base, d.b_u, span)?;
                 let v = operate(op_of(d.op), l, r, span)?;
                 self.set(base, d.a, v, span)?;
             }
             Op::ADDK | Op::SUBK | Op::MULK | Op::DIVK | Op::MODK | Op::EQK | Op::LTK | Op::LEK => {
-                let l = self.get(base, d.b_u, span)?;
                 let r = konst(proto, d.c, span)?;
+                if d.op == Op::ADDK && d.a == d.b_u && self.grows_by(base, d.a, &r) {
+                    return Ok(Flow::Next(d.pc as usize + d.width as usize));
+                }
+                let l = self.get(base, d.b_u, span)?;
                 let v = operate(op_of(d.op), l, r, span)?;
                 self.set(base, d.a, v, span)?;
             }
@@ -6155,11 +6185,15 @@ impl<T: Tier> Machine<'_, T> {
             Op::INTERP => {
                 let first = base.saturating_add(d.b_u as usize);
                 let n = (d.c as usize).saturating_add(1);
-                let s = match in_place(&self.stack, &self.cells, first, n) {
-                    Some(parts) => interpolate(parts),
-                    None => interpolate(&self.window(base, d.b_u, d.c.saturating_add(1), span)?),
+                let made = match in_place(&self.stack, &self.cells, first, n) {
+                    Some(parts) => text_of(parts.iter().map(Some)),
+                    None => {
+                        let parts = self.window(base, d.b_u, d.c.saturating_add(1), span)?;
+                        text_of(parts.iter().map(Some))
+                    }
                 };
-                self.set(base, d.a, s, span)?;
+                let made = made.ok_or_else(|| broken("a part that is not there", span))?;
+                self.set(base, d.a, made, span)?;
             }
 
             _ => return Err(broken("an instruction sent to the wrong group", span).into()),
@@ -7691,19 +7725,6 @@ fn in_place<'s>(
         return None;
     }
     stack.get(start..end)
-}
-
-/// `interp`'s string: every part written into one buffer in place, a
-/// literal piece and a string's text copied once, an int without
-/// `core::fmt`, and the value made from the buffer with one copy.
-#[inline]
-fn interpolate(parts: &[Value]) -> Value {
-    crate::value::build_str(|out| {
-        out.reserve(parts.iter().map(Value::display_len_hint).sum());
-        for v in parts {
-            v.write_display(out);
-        }
-    })
 }
 
 /// The positions of the `n` parts of the instruction ending at `next`
@@ -9500,27 +9521,12 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
             }
         }
         Op::INTERP => {
-            let made = interpolate(regs.regs(d.b_u, (d.c as usize).saturating_add(1))?);
+            let made = interpolate(regs, d)?;
             put_result(regs, d.a, made);
             Some(Ok(next))
         }
-        // String `+`, of two registers or of one and a constant: the
-        // operator's own result, made in one block.
-        Op::ADD | Op::ADDK => {
-            let right = match d.op {
-                Op::ADD => regs.reg(d.c)?,
-                _ => proto.consts.get(d.c as usize)?,
-            };
-            let (Value::Str(l), Value::Str(rv)) = (regs.reg(d.b_u)?, right) else {
-                // Two lists, behind a call that is marked cold
-                // ([`far_tier`]'s reason): the string arm is weighed as
-                // it was.
-                return fast_join(regs, proto, d);
-            };
-            let made = Value::Str(Text::joined(l, rv));
-            put_result(regs, d.a, made);
-            Some(Ok(next))
-        }
+        // String `+`, and two lists.
+        Op::ADD | Op::ADDK => fast_add(regs, proto, d),
         // `-x`; the least integer is the general path's, which raises.
         Op::NEG => {
             let made = match regs.reg(d.b_u)? {
@@ -9770,15 +9776,59 @@ fn far_tier<R: FrameRegs + ?Sized>(
     }
 }
 
+/// `interp A, B, C`'s string, of the parts side by side in a window. A function
+/// of its own, as [`fast_add`] is.
+#[inline(never)]
+fn interpolate<R: FrameRegs + ?Sized>(regs: &R, d: &DecodedInstr) -> Option<Value> {
+    let parts = regs.regs(d.b_u, (d.c as usize).saturating_add(1))?;
+    text_of(parts.iter().map(Some))
+}
+
+/// `R(A) = R(B) + R(C)` for two strings in the fast loop's second tier, or for one
+/// and a constant: the operator's own result, made in one block. `t = t + x` makes
+/// `t`'s text longer where it lies, if nobody else holds that ([`Text::push`]). Two
+/// lists are [`fast_join`]'s.
+///
+/// A function of its own, so that the instructions beside it don't save the
+/// registers it needs.
+#[inline(never)]
+fn fast_add<R: FrameRegs + ?Sized>(
+    regs: &mut R,
+    proto: &Proto,
+    d: &DecodedInstr,
+) -> Option<Result<usize, Fault>> {
+    let next = d.pc as usize + d.width as usize;
+    if d.a == d.b_u {
+        let both = match d.op {
+            Op::ADD => regs.pair(d.a, d.c),
+            _ => regs.reg_mut(d.a).zip(proto.consts.get(d.c as usize)),
+        };
+        if let Some((Value::Str(text), Value::Str(more))) = both {
+            if Text::push_text(text, more) {
+                return Some(Ok(next));
+            }
+        }
+    }
+    let right = match d.op {
+        Op::ADD => regs.reg(d.c)?,
+        _ => proto.consts.get(d.c as usize)?,
+    };
+    let (Value::Str(l), Value::Str(r)) = (regs.reg(d.b_u)?, right) else {
+        return fast_join(regs, proto, d);
+    };
+    let made = Value::Str(Text::joined(l, r));
+    put_result(regs, d.a, made);
+    Some(Ok(next))
+}
+
 /// `R(A) = R(B) + R(C)` for two lists in the fast loop's second tier:
 /// a new list of the left one's items and then the right one's, as
 /// `binary` makes it, in a buffer of exactly their number. `None`, with
 /// nothing written, for any other pair, and for a list that is being
 /// changed at this moment.
 ///
-/// Marked cold, which it is not, and never part of [`fast_call`]: that
-/// function's `add` arm is the string arm it was, with this behind the
-/// way out of it that led nowhere.
+/// Marked cold, which it is not, so that the way to it is behind that of two
+/// strings ([`fast_add`]).
 #[cold]
 #[inline(never)]
 fn fast_join<R: FrameRegs + ?Sized>(
@@ -9920,9 +9970,41 @@ fn fast_interp_l<R: FrameRegs + ?Sized>(
     d: &DecodedInstr,
 ) -> Option<Result<usize, Fault>> {
     let list = proto.lists.get(d.b_u as usize)?;
+    let next = d.pc as usize + d.width as usize;
+    // `t = "${t}..."` makes `t`'s text longer where it lies, if nobody else holds that.
+    if let Some((Operand::Reg(first), rest)) = list.split_first() {
+        let is_its_own = u32::from(*first) == d.a && !rest.contains(&Operand::Reg(*first));
+        if is_its_own && takes_in(regs, &proto.consts, d.a, rest)? {
+            return Some(Ok(next));
+        }
+    }
     let made = interpolate_list(regs, &proto.consts, list)?;
     put_result(regs, d.a, made);
-    Some(Ok(d.pc as usize + d.width as usize))
+    Some(Ok(next))
+}
+
+/// Whether the text in `R(a)` was made longer by `rest`, none of which is that register
+/// ([`Text::push`]). Nothing is changed where it wasn't.
+#[inline]
+fn takes_in<R: FrameRegs + ?Sized>(
+    regs: &mut R,
+    consts: &[Value],
+    a: u32,
+    rest: &[Operand],
+) -> Option<bool> {
+    let place = regs.reg_mut(a)?;
+    if !matches!(place, Value::Str(text) if Text::count(text) == 1) {
+        return Some(false);
+    }
+    // Taken out, so that the others can be read meanwhile.
+    let mut taken = std::mem::replace(place, Value::Null);
+    let parts = rest.iter().map(|o| operand(regs, consts, *o));
+    let grown = match &mut taken {
+        Value::Str(text) => Text::push(text, parts.map(crate::value::part_of)),
+        _ => false,
+    };
+    *regs.reg_mut(a)? = taken;
+    Some(grown)
 }
 
 /// `listof A, L` in the fast loop's second tier.
@@ -9954,27 +10036,15 @@ fn fast_mapof<R: FrameRegs + ?Sized>(
     Some(Ok(pc + d.width as usize))
 }
 
-/// `interp.l`'s string: every part read in place and written into one
-/// buffer, as [`interpolate`] writes a window's.
+/// `interp.l`'s string: every part read in place, and none written before
+/// all are there.
 #[inline(always)]
 fn interpolate_list<R: FrameRegs + ?Sized>(
     regs: &R,
     consts: &[Value],
     list: &[Operand],
 ) -> Option<Value> {
-    // Every part is there before anything is written.
-    let mut room = 0usize;
-    for o in list {
-        room += operand(regs, consts, *o)?.display_len_hint();
-    }
-    Some(crate::value::build_str(|out| {
-        out.reserve(room);
-        for o in list {
-            if let Some(v) = operand(regs, consts, *o) {
-                v.write_display(out);
-            }
-        }
-    }))
+    text_of(list.iter().map(|o| operand(regs, consts, *o)))
 }
 
 /// `listof`'s list: each operand copied into the list it makes.

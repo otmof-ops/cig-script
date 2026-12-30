@@ -44,18 +44,17 @@ fn 0 <anonymous> (0 args, 10 regs, main, 9 consts, 1 callees, 2 lists, 1 childre
   0040   getfield  R5, R3, K4 ("message")
   0041   mov       R4, R0
   0042   call      R4, n=1, n=0
-  0043   interp    R5, R4, x0
-  0044   getfield  R0, R3, K6 ("code")
-  0045   mov       R6, R5
-  0046   mov       R7, R0
-  0047   exhale    R6, x2
-  0048   try.leave 0
-  0049   newmap    R0, 2
-  0050   loadk     R4, K7 ("safe")
-  0051   insertmap R0, R4, R1
-  0052   loadk     R4, K8 ("f")
-  0053   insertmap R0, R4, R2
-  0054   ret       R0
+  0043   getfield  R0, R3, K6 ("code")
+  0044   mov       R5, R4
+  0045   mov       R6, R0
+  0046   exhale    R5, x2
+  0047   try.leave 0
+  0048   newmap    R0, 2
+  0049   loadk     R4, K7 ("safe")
+  0050   insertmap R0, R4, R1
+  0051   loadk     R4, K8 ("f")
+  0052   insertmap R0, R4, R2
+  0053   ret       R0
 
   fn 1 safe (1 args, 7 regs, pull, 3 consts, 0 callees, 0 lists, 0 children, 0 upvals, 1 handlers, 17 lines, 0 regions, 0 region rows):
     0000   steps     0, 1
@@ -86,5 +85,5 @@ fn 0 <anonymous> (0 args, 10 regs, main, 9 consts, 1 callees, 2 lists, 1 childre
     0025   loadnull  R2
     0026   ret       R2
 
-; fn 0 lines: 0@1:1 2@11:1 3@11:10 4@11:1 11@12:3 13@13:5 14@13:8 15@14:7 18@16:5 19@16:12 21@16:5 23@12:3 25@18:5 29@12:3 30@11:1 31@21:1 32@21:11 33@21:1 34@22:1 36@23:3 37@23:9 38@23:3 39@25:3 40@25:12 41@25:10 44@25:24 45@25:3 48@22:1
+; fn 0 lines: 0@1:1 2@11:1 3@11:10 4@11:1 11@12:3 13@13:5 14@13:8 15@14:7 18@16:5 19@16:12 21@16:5 23@12:3 25@18:5 29@12:3 30@11:1 31@21:1 32@21:11 33@21:1 34@22:1 36@23:3 37@23:9 38@23:3 39@25:3 40@25:12 41@25:10 43@25:24 44@25:3 47@22:1
 ; fn 1 lines: 0@2:3 2@3:5 3@3:11 4@3:11 5@3:5 8@5:5 9@5:12 10@5:22 11@5:5 14@6:5 15@6:11 16@6:5 19@8:5 20@8:12 21@8:5 24@2:3 25@1:1
