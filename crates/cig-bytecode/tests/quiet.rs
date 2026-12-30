@@ -5,6 +5,7 @@
 //! which `try` takes an error: for each rule the shape a lowering writes, and one
 //! that breaks it.
 
+use cig_bytecode::quiet::{Row, Takes};
 use cig_bytecode::{
     decode_table, verify_module, wide_prefix, BurnRegion, Constant, Function, HandlerEntry, Instr,
     Module, Op, Quiet, RegionLabel, RegionRow, RESERVED_U32,
@@ -18,6 +19,10 @@ fn enter(handler: u16) -> Instr {
 }
 fn leave() -> Instr {
     Instr::abc(Op::TRY_LEAVE, 0, 0, 0)
+}
+/// The `try` is closed, and its `finally` isn't gone into.
+fn close() -> Instr {
+    Instr::abc(Op::TRY_LEAVE, 1, 0, 0)
 }
 fn jump(by: i16) -> Instr {
     Instr::asbx(Op::JMP, 0, by)
@@ -66,17 +71,33 @@ fn quiet(f: &Function) -> Option<Quiet> {
     Quiet::of(f, &code)
 }
 
-/// The rows of a table: from, to, handler, loops.
-fn rows(f: &Function) -> Option<Vec<(u32, u32, u32, u32)>> {
+/// The table of `f`. What it answers at each pc is what its rows say, and nothing past
+/// the function.
+fn table(f: &Function) -> Option<Quiet> {
     let table = quiet(f)?;
-    // What the table answers at each pc is what its rows say, and nothing past
-    // the function.
     for pc in 0..f.instrs.len() + 3 {
         let row = (table.rows().iter()).find(|r| (r.from..r.to).contains(&(pc as u32)));
-        assert_eq!(table.at(pc), row, "at pc {pc}");
+        let (error, exit) = row.map_or((None, None), |r| (r.error.as_ref(), r.exit.as_ref()));
+        assert_eq!(
+            (table.at(pc), table.after_exit(pc)),
+            (error, exit),
+            "at pc {pc}"
+        );
     }
-    let rows = table.rows().iter();
-    Some(rows.map(|r| (r.from, r.to, r.handler, r.nest)).collect())
+    Some(table)
+}
+
+/// The rows of a table of catches alone: from, to, handler, loops.
+fn rows(f: &Function) -> Option<Vec<(u32, u32, u32, u32)>> {
+    let table = table(f)?;
+    let one = |r: &Row| {
+        let of = r.error.expect("an error lands somewhere");
+        assert!(!of.waits && of.others == 0 && r.exit.is_none(), "{r:?}");
+        (r.from, r.to, of.handler, of.nest)
+    };
+    let none_ends = |pc| !table.ends_a_finally(pc);
+    assert!((0..f.instrs.len() as u32).all(none_ends));
+    Some(table.rows().iter().map(one).collect())
 }
 
 /// `try { work } ashtray { work }` as a lowering writes it.
@@ -230,17 +251,17 @@ fn an_instruction_of_two_words_is_in_the_try_with_both() {
 }
 
 #[test]
-fn a_finally_needs_a_record() {
+fn a_finally_that_a_way_out_leads_into_needs_a_record() {
     let mut f = a_try();
     f.handlers[0].finally_pc = 6;
     assert_eq!(quiet(&f), None);
-    // One is enough for the whole function, reached or not.
+    // One that nothing opens is nobody's.
     let mut f = a_try();
     f.handlers.push(HandlerEntry {
         finally_pc: 6,
         ..takes(7, 8, 6)
     });
-    assert_eq!(quiet(&f), None);
+    assert_eq!(rows(&f), Some(vec![(2, 5, 0, 0)]));
 }
 
 /// `code` with `region` 0's row at `row`.
@@ -478,6 +499,135 @@ fn many_tries_take_time_as_their_number() {
     let table = quiet_alone(&function(code, handlers)).expect("quiet");
     assert_eq!(table.rows().len(), N);
     assert_eq!(table.at(2 * N), None);
+}
+
+/// The same handler with a `finally` at `finally`, which is its catch where it has none.
+fn waits(from: u32, to: u32, catch: Option<u32>, finally: u32) -> HandlerEntry {
+    HandlerEntry {
+        finally_pc: finally,
+        ..takes(from, to, catch.unwrap_or(finally))
+    }
+}
+
+/// Where an error lands in `f`, by pc: the handler, whether it waits in its `finally`, and how
+/// many others wait there. And the same after `exit()`.
+fn lands(f: &Function) -> Vec<[Option<(u32, bool, u32)>; 2]> {
+    let table = table(f).expect("quiet");
+    let says = |takes: Option<&Takes>| takes.map(|t| (t.handler, t.waits, t.others));
+    let at = |pc| [says(table.at(pc)), says(table.after_exit(pc))];
+    (0..f.instrs.len()).map(at).collect()
+}
+
+#[test]
+fn a_finally_that_only_errors_come_into_needs_no_record() {
+    // `try { work } finally { work }`, with a copy of the block for who comes to the end.
+    let code = vec![
+        enter(0),
+        work(), // pc 1
+        close(),
+        work(), // 3: the copy
+        jump(2),
+        work(), // 5: the errors' own
+        leave(),
+        ret(),
+    ];
+    let f = function(code.clone(), vec![waits(1, 3, None, 5)]);
+    let its = Some((0, true, 0));
+    let mut want = vec![[None; 2]; 8];
+    (want[1], want[2]) = ([its; 2], [its; 2]);
+    assert_eq!(lands(&f), want);
+    let ends = table(&f).expect("quiet");
+    let ends: Vec<u32> = (0..8).filter(|pc| ends.ends_a_finally(*pc)).collect();
+    assert_eq!(ends, [6]);
+    // One way out goes into the block that is there for the errors: that has to know who came.
+    let mut into = code;
+    into[2] = leave();
+    assert_eq!(quiet(&function(into, vec![waits(1, 3, None, 5)])), None);
+}
+
+#[test]
+fn a_body_that_the_range_around_it_does_not_take_in_needs_a_record() {
+    // The inner `try` is opened at the end of the outer one's range, and its body lies behind
+    // that. After `exit()` no catch takes what is raised there. By the record the outer one
+    // doesn't either: its range hasn't got the pc.
+    let code = |outer_end: u32| {
+        let code = vec![
+            enter(0),
+            jump(2),
+            leave(), // pc 2: the inner one's catch
+            ret(),
+            enter(1),
+            work(), // 5: its body
+            ret(),
+            leave(), // 7: the outer one's finally
+            ret(),
+        ];
+        let handlers = vec![waits(1, outer_end, None, 7), takes(5, 7, 2)];
+        function(code, handlers)
+    };
+    assert_eq!(quiet(&code(5)), None);
+    assert_eq!(
+        lands(&code(7))[5],
+        [Some((1, false, 0)), Some((0, true, 0))]
+    );
+}
+
+#[test]
+fn an_error_goes_past_the_finallys_that_others_wait_in() {
+    // `try { work } ashtray { work } finally { try { work } ashtray { work } finally { work } }`
+    // as the errors' own, with a `break` out of the last one.
+    let code = vec![
+        enter(0),
+        work(), // pc 1
+        close(),
+        jump(18), // 3: to the end
+        work(),   // 4: the catch
+        close(),
+        jump(15),
+        enter(1), // 7: the finally, and a `try` in it
+        work(),   // 8
+        close(),
+        jump(10),
+        work(), // 11: its catch
+        close(),
+        jump(7),
+        test(2), // 14: its finally
+        close(), // 15: out of both, by a `break`
+        jump(2),
+        work(),
+        leave(), // 18
+        close(), // 19: the outer one, too
+        jump(1),
+        leave(), // 21: where the inner one is over
+        ret(),
+    ];
+    let handlers = vec![waits(1, 3, Some(4), 7), waits(8, 10, Some(11), 14)];
+    let f = function(code, handlers);
+    let lands = lands(&f);
+    let outer = |waits| Some((0, waits, 0));
+    assert_eq!(
+        lands[1],
+        [outer(false), outer(true)],
+        "its catch has an error"
+    );
+    assert_eq!(
+        lands[4],
+        [outer(true); 2],
+        "and the finally one of the catch"
+    );
+    assert_eq!(lands[3], [None; 2], "behind the body");
+    // In the finally one waits, and the `try` that stands in there has it around it.
+    let inner = |waits| Some((1, waits, 1));
+    assert_eq!(lands[8], [inner(false), inner(true)]);
+    assert_eq!(lands[11], [inner(true); 2]);
+    // From its finally an error leaves the function, past both that wait.
+    assert_eq!(
+        (lands[14], lands[17], lands[21]),
+        ([None; 2], [None; 2], [None; 2])
+    );
+    let table = table(&f).expect("quiet");
+    let ends: Vec<u32> = (0..23).filter(|pc| table.ends_a_finally(*pc)).collect();
+    assert_eq!(ends, [15, 18, 19, 21]);
 }
 
 /// [`quiet`] without the verifier, whose rules about handlers look at each two.
