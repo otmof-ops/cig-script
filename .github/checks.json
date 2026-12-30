@@ -1,10 +1,26 @@
 [
   {
-    "name": "reader-faults-2",
+    "name": "c-lints",
     "repository": "cig-script",
-    "commit": "54a74aa52c030fcc7138b43ed84c1c0277fc29b9",
+    "commit": "689c824a69770bd4b906936d0fb39f0a2cdaa1da",
     "os": "ubuntu-latest",
-    "minutes": 90,
-    "run": "cat > /tmp/faults.py <<'FAULTS'\nimport subprocess,re\nF=[\n('a part with a cell is not asked for','src/vm/mod.rs','        let one_carries = !proto.plain && list.iter().any(carries);\\n        if d.op == Op::INTERP_L && !one_carries && is_its_own(d, list)','        let one_carries = !proto.plain && list.iter().any(carries);\\n        if d.op == Op::INTERP_L && is_its_own(d, list)'),\n('the marks go to another place','crates/cig-native/src/text/places.rs','            if let Some(place) = kept.marks.get_mut(place) {','            if let Some(place) = kept.marks.get_mut((place + 1) % TEXTS) {'),\n('a large item is read each time','src/stdlib/unique.rs','        if address_of_large(&item).is_some_and(|at| !self.large.insert(at)) {','        if address_of_large(&item).is_some_and(|at| !self.large.insert(at)) && self.items.is_empty() {'),\n('the first item with an address counts for all','src/stdlib/unique.rs','is_some_and(|at| !self.large.insert(at))','is_some_and(|at| !self.large.insert(at / 1_000_000))'),\n('what the parts say is known to be one byte a character','crates/cig-native/src/text.rs','                known &= said.is_ascii();\\n',''),\n('the parts are read while the place is open','src/vm/mod.rs','                    (More::Parts(parts), None) => {\\n                        let parts = parts.iter().map(|o| operand(regs, &proto.consts, *o));\\n                        Text::push(text, parts.map(crate::value::part_of))','                    (More::Parts(parts), None) => {\\n                        let parts = parts.iter().map(|o| operand(regs, &proto.consts, *o));\\n                        crate::value::grows(text, parts)'),\n('the buffer keeps what the last one said','src/value.rs','    said.clear();\\n    for part in parts {','    for part in parts {'),\n('a part that is none is left out','src/value.rs','        let Some(part) = part else {\\n            no_longer_needed(said);\\n            return None;\\n        };','        let Some(part) = part else {\\n            continue;\\n        };'),\n]\ndef run(*a):\n    r=subprocess.run(['cargo','test','--locked',*a],capture_output=True,text=True); t=r.stdout+r.stderr\n    return 'DOES NOT COMPILE '+' '.join(re.findall(r'^error.*',t,re.M)[:3]) if 'could not compile' in t else ' '.join(re.findall(r'^test (\\S+) \\.\\.\\. FAILED',t,re.M)) or ('' if r.returncode==0 else 'fails somehow: '+t[-300:])\ndef test():\n    seen=[run('-p','cig-native','--lib','--','text::'),run('--lib','--','vm::tests::lists','stdlib::unique','value::'),run('--test','engines')]\n    return 'seen by '+' | '.join(s for s in seen if s) if any(seen) else 'NOBODY SAW IT'\nprint('control:',test(),flush=True)\nfor n,(name,p,a,b) in enumerate(F,1):\n    if n not in (5,6,7,8): continue\n    s=open(p,encoding='utf-8').read()\n    if s.count(a)!=1: print(f'{n:2} {name}: found {s.count(a)} times',flush=True); continue\n    if n==6:\n        t=s.replace(a,b).replace('            More::Parts(parts) => self.said_beforehand(proto, d, base, parts),','            More::Parts(_) => None::<String>,')\n    else: t=s.replace(a,b)\n    open(p,'w',encoding='utf-8').write(t); print(f'{n:2} {name}: {test()}',flush=True); open(p,'w',encoding='utf-8').write(s)\nFAULTS\npython3 /tmp/faults.py"
+    "minutes": 100,
+    "run": "cargo fmt --all --check\ncargo clippy --locked --workspace --all-targets -- -D warnings"
+  },
+  {
+    "name": "c-units",
+    "repository": "cig-script",
+    "commit": "689c824a69770bd4b906936d0fb39f0a2cdaa1da",
+    "os": "ubuntu-latest",
+    "minutes": 100,
+    "run": "cargo test --locked --no-fail-fast --workspace --lib --bins"
+  },
+  {
+    "name": "c-files",
+    "repository": "cig-script",
+    "commit": "689c824a69770bd4b906936d0fb39f0a2cdaa1da",
+    "os": "ubuntu-latest",
+    "minutes": 100,
+    "run": "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true\ncargo test --locked --no-fail-fast --workspace --test '*'"
   }
 ]
