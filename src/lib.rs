@@ -58,6 +58,7 @@ pub mod tripwire;
 pub mod update;
 pub mod value;
 pub mod vm;
+pub mod walks;
 pub mod written;
 
 /// The bytecode crate the VM runs, under this crate's name: a compiler

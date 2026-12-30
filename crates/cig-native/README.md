@@ -122,7 +122,7 @@ function it calls is where the call was, and no frame is made for it.
 | offset | size | field |
 |---:|---:|---|
 | 0 | 4 | `within`: the call it is inside of, by its place among the body's calls counted from 1; 0 in the body's own function |
-| 4 | 4 | `pc`: the `callf` or the `call` in that function |
+| 4 | 4 | `pc`: the `callf`, the `call` or the `callm` in that function |
 | 8 | 4 | `func`: the function it calls, by its index in the module |
 | 12 | 4 | zero |
 
@@ -131,6 +131,22 @@ A row is inside of a call that comes before it or of none, and the
 points do. That there is such a call at that pc, and that a frame of the
 function is its registers and nothing beside them, is `cig`'s to check: only
 the module knows.
+
+**At a `callm` it is a builtin that calls.** The row says that the body has the walk of a
+list's `map` or `filter` in place, and the function that the builtin would call for each item.
+Where a `closure` stands in front of the call, with nothing but other `mov`s between them, it's
+the one that this makes, and the body makes no value of it. Else it's one that the call's
+argument may be: the body has asked whether it is, and the register keeps it.
+
+The walk has four registers of its own, behind all those of the function that has the
+`callm`, and the called function's own begin behind those (`layout::WALK_LIST` and what
+follows it): the list that is walked, as it was when the walk began; which item comes next;
+the item that is in hand; and the list that is made, whose one holder this is. A body stops
+in such a walk only inside of the function. The runtime makes a frame of that then, as of any
+call in place, with the function that the register has or a value that it makes now, from the
+registers around. When the function returns, the builtin goes on: what it gave goes where
+`map` or `filter` puts it, the rest of the items get their calls, and the four registers are
+empty.
 
 **There is one encoding of a section.** The writer and the reader apply
 the same rules. What `Section::to_bytes` writes, `Section::parse` reads

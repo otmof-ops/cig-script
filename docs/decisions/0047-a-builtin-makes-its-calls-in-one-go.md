@@ -27,6 +27,16 @@ The builtin says what it walks and what it makes of what the function gives (`Wa
 
 **Nothing changes for the script.** The builtin walks a copy of the list, as before, so the function may write to it. An error has its line, `E506` comes at the same depth, and the step budget ends a run at the same step. Native code that comes in the middle of a walk is used from the next item on, and a second build too.
 
+### Machine code may have the walk itself (amended 2026-12-31)
+
+A compiled program can make the whole of it where the call is, for `map` and `filter` with a function that it knows: the walk over the list, the function's instructions, and the list that is made (cig-compile's decision 0044). Then no builtin is called, and nothing here runs.
+
+What the runtime has to do with it is where a body stops in the middle. A row of the body's tables says that the call at a `callm` is a builtin's (`cig_native::Placed`), and the walk has four registers behind all those of the function around: the list, how far it is, the item, and what was made (`layout::WALK_LIST`). A body stops there only inside of the function. As of any call in place the runtime makes a frame of that, with a mark that says whose call it is. The function goes on by the bytecode. When it returns, the mark sends what it gives to `Machine::walks_on`: that takes the four registers, and the builtin makes the calls that are left, as it does here. So the function may raise in the middle, take an error itself or call others, and nothing is done twice.
+
+The function is the one whose `closure` stands in front of the call. Machine code makes no value of that, so the runtime does when it makes a frame, from the same registers. Else it's what the register of the call's argument has, and the body has asked which one that is. Rows that say something else are refused when the body is loaded.
+
+The builtin walks a copy of the list. Machine code walks the list itself where the function writes to no list that was there before it. That's the rule for loops (decision 0039), asked of a whole function, whatever it is given: `walks::writes_to_none`.
+
 ## What it gives
 
 Cycles on a fast core, release builds. An item of a list of a thousand, and a whole call with ten:
@@ -75,6 +85,8 @@ What the training never runs is compiled for size ([0014](0014-a-release-is-buil
 - `cig-native` calls hand-assembled bodies one after another: what each is lent, where one gives a call back, and a panic in a helper.
 - 29 mistakes were planted in all of this, one after the other: a list left in a register, a depth not given back, the body of an earlier build called on. The tests see 28 of them, one only where debug assertions are on. The last one can't happen today: nothing that runs there opens a burn, and the question whether one is open stays as a guard.
 - Before that 2,622 runs of 437 programs, interpreted and compiled, were held to the release build without this: output, errors, exits, and the smallest budget of steps that each gets through with. The same programs ran 20,976 times with native code that came at a given step, and 3,934 times a second build came behind it. And 409 random programs handed their functions to `map` while their native code was made.
+
+- Walks in place: the tests' bodies have them too, for every function that can be in one, and stop in them at every instruction. What wrong rows there may be is tried, one kind after the other.
 
 ## What would undo it
 

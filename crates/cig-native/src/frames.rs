@@ -18,11 +18,9 @@
 //!   how deep it is. The runtime works that out for a record it has to look at,
 //!   and most are gone before it looks. Beside the word lies how many steps
 //!   were left ([`Frame::entered`]), which cannot be found out later.
-//! - **How many loops the caller is in**, in its own record
-//!   ([`Frame::nest`]), and in the context none, which is how many the
-//!   function is in when it starts. A caller whose function has no loop
-//!   writes nothing: the number there may be an earlier call's, and the
-//!   runtime does not go by it.
+//!
+//! How many loops the caller is in ([`Frame::nest`]) nobody says: the pc of the call
+//! does, since the code of a loop lies together. The runtime looks there.
 //!
 //! When the function returns, its body moves [`Context::top`] back.
 //!
@@ -82,7 +80,7 @@ use core::cell::Cell;
 
 /// One call that has not returned: 64 bytes that own nothing.
 ///
-/// Where `marks`, `nest` and `entered` lie is part of the interface:
+/// Where `marks` and `entered` lie is part of the interface:
 /// [`mod@layout`](crate::layout) states it as constants, which are held to the
 /// fields below. The rest is the runtime's own.
 #[repr(C)]
@@ -108,7 +106,8 @@ pub struct Frame {
     /// Calls this frame holds on the interpreter's depth count: its own
     /// call, and each tail call that replaced a frame in it.
     pub held_calls: u32,
-    /// The frame's loop nesting now, as its last `steps` set it.
+    /// The frame's loop nesting, as the last `steps` set it that the VM ran, or as it
+    /// is where a body was when the runtime last had to know.
     pub nest: u32,
     /// Loop nesting held for frames a tail call replaced.
     pub held_nest: u32,
@@ -490,7 +489,6 @@ const _: () = {
     use core::mem::{offset_of, size_of};
     assert!(size_of::<Frame>() == layout::FRAME_SIZE);
     assert!(offset_of!(Frame, marks) == layout::FRAME_MARKS);
-    assert!(offset_of!(Frame, nest) == layout::FRAME_NEST);
     assert!(offset_of!(Frame, entered) == layout::FRAME_ENTERED);
     assert!(size_of::<Row>() == layout::FUNCTION_SIZE);
     assert!(offset_of!(Row, code) == layout::FUNCTION_CODE);
