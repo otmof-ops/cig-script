@@ -2159,6 +2159,7 @@ pub fn internal_warm(
 ) -> i32 {
     if background {
         let_go();
+        crate::room::goes_first();
         // A run that isn't over names what it's in, and waits for what comes of
         // this. On its only processor it shares.
         if running.is_empty() || !shares_with(file) {
