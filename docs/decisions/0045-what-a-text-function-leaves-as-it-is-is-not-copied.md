@@ -23,6 +23,7 @@ We timed some sixty things that scripts do all day, one at a time, beside seven 
 3. **A part of a text that's known to be one byte a character is known to be so, too.** One character of one byte is the one that the thread keeps, as `s[i]` gives it. And a text that is put together in the thread's buffer is read as it's copied out.
 4. **A compiled pattern is there once, and is lent.** It's found by the address of the text it stands in, which is the same each time in a script, and else by what it says. A thread keeps 128 patterns, and up to 128 older ones until as many new ones have come: a script that makes its patterns while it runs no longer keeps them all.
 5. **`int(text)` reads up to 18 digits by itself** and leaves everything else (spaces, a plus, a point, an error) to the slower way.
+6. **A pattern has two forms** (since 2026-12-30). `\w` stands for some 140,000 letters and digits, and to compile a pattern with one in it for all of them takes 0.3 to 0.9 milliseconds, up to three quarters of what cig takes to start. In a text of ASCII it finds the same if it stands for 63, and that takes ten microseconds. cig knows of each text whether it's ASCII. So a pattern is compiled in the plain form when the first such text comes, and in the whole form when another one does. It has the whole one alone if it's not ASCII itself, names characters by number or by kind (`\x`, `\u`, `\p`), or turns Unicode on or off (`(?u)`). With `(?i)`, `\u{17f}` is an `s`. One thing can be seen: a pattern that's too large in whole (`\w{1000}`) was an error for every text, and is one now only for a text beyond ASCII.
 
 What the functions give is what they gave.
 
@@ -40,11 +41,12 @@ One operation in a loop over 64 different inputs, in machine code, in nanosecond
 | `trim` | 91 | 69 | 0.76 |
 | `split` by a comma | 93 | 72 | 0.78 |
 
-Ten small programs of the kind that scripts are written for, on the interpreter alone, each build in five layouts of the heap: 0.93 of the instructions and 0.90 of the cycles in the mean, with the hash of [0044](0044-a-maps-hash-is-two-multiplications.md) in it. A page from a template takes 0.63 of the cycles, and counting words 0.71. With machine code the same two take 0.70 and 0.59 of the time. None of the ten takes more than 1.01 of the cycles, and none of the 65 other programs that we count takes more than its own runs differ by.
+Ten small programs of the kind that scripts are written for, on the interpreter alone, each build in five layouts of the heap: 0.93 of the instructions and 0.90 of the cycles in the mean, with the hash of [0044](0044-a-maps-hash-is-two-multiplications.md) in it. A page from a template takes 0.63 of the cycles, and counting words 0.71. With machine code the same two take 0.70 and 0.59 of the time. None of the ten takes more than 1.01 of the cycles, and of all 75 programs that we count the worst takes 1.012 of the instructions.
 
 ## What holds it
 
 - `first`, `count`, `split`, `replace`, `lower` and `upper` against the library's own over 630 pairs of texts, of all lengths around the edges of a search, with capitals and characters of one to four bytes, and texts made of one or two different characters, in which what's looked for nearly comes again and again.
 - What is all of a text is that text, asked by its address.
 - A pattern in use stays while 2,560 others come and go, and no more than 256 are kept.
+- Both forms find the same: 3,000 random patterns with groups, flags, classes and edges, each asked of twelve random texts of ASCII with control characters in them, for the first place, every place, the groups and a replacement. Those that must have the whole form alone are named in a test.
 - The scripts of the suite on both engines, and 13 mistakes planted in these functions and in the store of patterns, each of which the tests see. Two had got past the first set of tests, which then got capitals and patterns of one length.

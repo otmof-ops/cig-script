@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# JSON of texts of all lengths, written and read again: words, lines, pages, with and
+# without a character that JSON writes another way. The release build is trained on this
+# (decision 0014).
+stick texts = []
+for i in 0..60 {
+  stick line = "line ${i} of a text that somebody wrote, ".repeat(i % 7 + 1)
+  texts.push(line)
+  texts.push("${line}\nand \"quoted\" at its end\\")
+  texts.push("é€ ${line}")
+  texts.push(line.slice(0, i % 20))
+}
+stick page = {title: "a page", lines: texts, sizes: texts.map(pack(t) => t.len()), more: {ok: true, none: null, share: 0.5}}
+roll written = ""
+roll sum = 0
+for i in 0..60 {
+  written = json.stringify(page)
+  sum += json.parse(written).lines.len()
+}
+exhale written.len(), sum, json.parse(written).lines == texts, json.stringify(page, true).len()
