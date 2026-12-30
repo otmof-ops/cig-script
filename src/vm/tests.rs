@@ -722,6 +722,38 @@ fn a_landing_whose_guard_always_fails_is_closed_after_one_window_of_leaves_or_tw
     assert_eq!(entries(Some((5, 15, false))), (64, Some(1)));
 }
 
+/// With its last way in closed a function is bytecode like any that never had a body: the
+/// driver looks for none in its frames, and runs the loop that such functions have. While a
+/// way in is open it does look, and another build brings the body back.
+#[test]
+fn a_function_whose_last_way_in_is_closed_has_no_body() {
+    let m = for_module(1);
+    let has_a_body = |p: &Program| {
+        let proto = p.funcs.get(0).expect("it was loaded");
+        proto.native.get().body()
+    };
+    // Entered at the loop's first pc the body leaves there, or it asks the runtime for the
+    // instruction, as one does whose guess failed.
+    for again in [false, true] {
+        for (pcs, closed) in [(&[5][..], true), (&[5, 8], false)] {
+            let p = program_resuming_at(&m, 0, pcs);
+            super::native::THROUGH_AGAIN.with(|c| c.set(again));
+            let leave = (!again).then_some((5, true));
+            let (out, r) = leaving(leave, None, true, || {
+                vm_run_bare(&p, vec![Value::Int(0), Value::Int(100)])
+            });
+            super::native::THROUGH_AGAIN.with(|c| c.set(false));
+            r.expect("ran");
+            assert_eq!(out.lines().count(), 100);
+            let worked = p.native_worked().expect("it has code");
+            assert_eq!(worked.closed, 1);
+            assert_eq!(has_a_body(&p), !closed, "{again} {pcs:?}");
+            p.stamp();
+            assert!(has_a_body(&p), "{again} {pcs:?}");
+        }
+    }
+}
+
 /// `pull f(n) { snuff n + n }` called `calls` times from a loop of the
 /// top level, which returns the sum. `f` is function 1: pc 0 is where a
 /// call enters it, pc 1 its `add`, pc 2 its return.

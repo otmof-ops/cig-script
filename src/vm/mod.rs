@@ -1127,6 +1127,17 @@ impl Program {
         });
     }
 
+    /// The give-up rule closed a way into `body`, function `func`'s. With the last one the
+    /// function is bytecode like any that never had a body, until another build comes. The
+    /// driver looks for none in its frames then, and the loop that stops at ways in isn't
+    /// theirs: it takes some more instructions for each of the bytecode's.
+    #[cold]
+    fn closed_a_way(&self, func: usize, body: &BodyEntry) {
+        if body.is_given_up() {
+            self.stamp_one(func, Has::with_no_body);
+        }
+    }
+
     /// Function `func` is on its bytecode for good, or until another build
     /// comes: its body's ways in are closed, as the give-up rule closes one.
     fn gives_up(&self, func: usize) {
@@ -1914,7 +1925,9 @@ impl $Host<'_, '_, '_> {
                 if ctx.flags & NativeCtx::LEFT_ON_A_GUESS != 0 {
                     let (of, functions) = (self.function(), &self.program.functions);
                     let entered = (of, self.body, self.at);
-                    self.native.left(functions, entered, (func, pc), ctx);
+                    if self.native.left(functions, entered, (func, pc), ctx) {
+                        self.program.closed_a_way(of, self.body);
+                    }
                 }
                 if let Some(f) = self.m.frames.last_mut() {
                     f.pc = pc as usize;
@@ -1966,7 +1979,9 @@ impl $Host<'_, '_, '_> {
         let is_a_call = inside || at.is_some_and(|d| d.as_ref().is_some_and(calls));
         if is_a_call || self.m.catches(self.proto, pc as usize) {
             let func = self.function();
-            self.native.missed(&self.program.functions, func, self.body, self.at);
+            if self.native.missed(&self.program.functions, func, self.body, self.at) {
+                self.program.closed_a_way(func, self.body);
+            }
         }
     }
 
@@ -2797,6 +2812,7 @@ impl Host for $Host<'_, '_, '_> {
                 // The guesses of this body keep failing: the bytecode
                 // has the frame back, and the body is not entered at
                 // that resume point again.
+                self.program.closed_a_way(func, self.body);
                 self.refresh_ctx(ctx);
                 return NativeStop::At(pc);
             }

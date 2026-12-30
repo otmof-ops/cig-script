@@ -588,7 +588,11 @@ fn a_way_in_behind_an_error_in_each_turn_is_given_up() {
             let (out, r) = vm_run_bare(&p, Vec::new());
             r.expect("ran");
             assert_eq!(out, "1000\n");
-            entered() - before
+            let times = entered() - before;
+            // With its one way in closed the function has no body any more.
+            let proto = p.funcs.get(func).expect("it was loaded");
+            assert_eq!(proto.native.get().body(), times == 500, "{raises}");
+            times
         })
     };
     // Out of a function that it called, and of its own. With a `finally` the VM keeps a

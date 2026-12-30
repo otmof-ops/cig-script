@@ -70,7 +70,7 @@ By the interpreter a loop's own work is larger, so there's less to gain: `nbody`
 
 - `src/vm/tests/walks.rs`: which loop walks which way, asked of the loops; what they see, held to the tree-walker, which copies every list, under bodies and budgets; loops that are entered from the side; every builtin that is called with a list.
 - `tests/scripts/13-walked-lists.cig`: nineteen functions that walk a list and write to it, each in another way, on every engine.
-- PLANTED
+- Eleven planted mistakes in the question about a loop. A write, a method, a call of a value or a builtin that calls back counts as harmless; the functions that are called aren't looked at; a jump or an error that comes in from the side isn't looked for. `walks.rs` sees each of them.
 
 ## What would undo it
 
