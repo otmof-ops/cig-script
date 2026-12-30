@@ -45,14 +45,14 @@
 //! holds, and a block with room for four times its places, are made
 //! anew at the removal that finds them so, whether or not it left a gap.
 //!
-//! **The hash** is the one `IndexMap` used here: `std`'s `RandomState`,
-//! SipHash 1-3 with keys the process draws at random. A map's keys can
-//! come from outside (`json.parse`), and a hash with no secret lets
-//! whoever writes the data choose keys that all walk one run of buckets.
+//! **The hash** has a secret that each thread draws at random ([`super::hash`]). A
+//! map's keys can come from outside (`json.parse`), and a hash with no secret lets
+//! whoever writes the data choose keys that all walk one run of buckets. If keys pile
+//! up all the same, the table goes over to the library's SipHash ([`LONG`]).
 
+use super::hash::{Hashes, Keyed};
 use super::{same, Key};
 use crate::value::Value;
-use std::hash::{BuildHasher, RandomState};
 
 /// A bucket that holds nothing.
 const FREE: u64 = 0;
@@ -64,6 +64,11 @@ const LEAST: usize = 8;
 /// than this many: under it a table's few gaps cost a walk nothing worth
 /// a move of the entries.
 const HANDFUL: usize = 16;
+
+/// So many buckets from its start a new key's bucket lies at the most. An index is at
+/// most half full. In one of four billion keys whose hashes are chance, the longest run
+/// is some 115 buckets.
+const LONG: usize = 256;
 
 /// The most places a block has: a bucket keeps a place and one in half
 /// a word.
@@ -152,7 +157,7 @@ fn anew(old: &[u64], buckets: usize, moved: impl Fn(u64) -> u64) -> Box<[u64]> {
 }
 
 /// A map's entries past a row. See the module.
-pub struct Table<S = RandomState> {
+pub struct Table<S = Keyed> {
     /// The entries in the order they came; one with no key is a gap. The
     /// last one is never a gap.
     entries: Vec<(Option<Key>, Value)>,
@@ -167,7 +172,7 @@ pub struct Table<S = RandomState> {
     hasher: S,
 }
 
-impl<S: BuildHasher + Default> Table<S> {
+impl<S: Hashes + Default> Table<S> {
     /// No entries, with room for `n` before anything grows.
     pub(super) fn with_capacity(n: usize) -> Table<S> {
         Table {
@@ -180,7 +185,7 @@ impl<S: BuildHasher + Default> Table<S> {
     }
 }
 
-impl<S: BuildHasher> Table<S> {
+impl<S: Hashes> Table<S> {
     /// How many entries.
     #[inline(always)]
     pub(super) fn len(&self) -> usize {
@@ -241,7 +246,7 @@ impl<S: BuildHasher> Table<S> {
     /// The place of `key`, by its hash and a walk of the index.
     #[inline(always)]
     fn seek(&self, key: &str) -> Option<usize> {
-        match self.find(key, self.hasher.hash_one(key)) {
+        match self.find(key, self.hasher.hash(key)) {
             Ok((_, place)) => Some(place),
             Err(_) => None,
         }
@@ -311,7 +316,7 @@ impl<S: BuildHasher> Table<S> {
     /// there where the key was. A new key goes at the block's end.
     #[inline(never)]
     pub(super) fn insert_full(&mut self, key: Key, value: Value) -> (usize, Option<Value>) {
-        let hash = self.hasher.hash_one(&*key);
+        let hash = self.hasher.hash(&key);
         match self.find(&key, hash) {
             Ok((_, place)) => {
                 let old = self
@@ -337,7 +342,7 @@ impl<S: BuildHasher> Table<S> {
     /// keys of another map), which is not checked.
     #[inline(never)]
     pub(super) fn push_new(&mut self, key: Key, value: Value) -> usize {
-        let hash = self.hasher.hash_one(&*key);
+        let hash = self.hasher.hash(&key);
         let free = self.room(part(hash));
         self.push(key, value, hash, free)
     }
@@ -346,9 +351,15 @@ impl<S: BuildHasher> Table<S> {
     /// bucket a walk from its start ended at.
     #[inline(always)]
     fn push(&mut self, key: Key, value: Value, hash: u64, free: usize) -> usize {
-        let mut free = free;
+        let (mut hash, mut free) = (hash, free);
         if self.entries.len() >= MOST || (self.live + 1) * 2 > self.index.len() {
             self.widen();
+            free = self.room(part(hash));
+        }
+        let far = free.wrapping_sub(part(hash) as usize) & (self.index.len() - 1);
+        if far > LONG && self.hasher.give_up() {
+            self.hash_all_again();
+            hash = self.hasher.hash(&key);
             free = self.room(part(hash));
         }
         let place = self.entries.len();
@@ -358,6 +369,19 @@ impl<S: BuildHasher> Table<S> {
             *slot = bucket(part(hash), place);
         }
         place
+    }
+
+    /// An index by the hash that the table has now.
+    #[cold]
+    #[inline(never)]
+    fn hash_all_again(&mut self) {
+        let mut index = free_buckets(self.index.len());
+        for (place, (key, _)) in self.entries.iter().enumerate() {
+            if let Some(key) = key {
+                put(&mut index, bucket(part(self.hasher.hash(key)), place));
+            }
+        }
+        self.index = index;
     }
 
     /// Room for one entry more: an index twice the size where this one
@@ -382,7 +406,7 @@ impl<S: BuildHasher> Table<S> {
     /// are, and the place is a gap from here on.
     #[inline(never)]
     pub(super) fn remove(&mut self, key: &str) -> Option<Value> {
-        let (at, place) = self.find(key, self.hasher.hash_one(key)).ok()?;
+        let (at, place) = self.find(key, self.hasher.hash(key)).ok()?;
         let (gone, value) = self.entries.get_mut(place)?;
         let value = std::mem::replace(value, Value::Null);
         *gone = None;
@@ -527,7 +551,7 @@ impl<S: BuildHasher> Table<S> {
     }
 }
 
-impl<S: BuildHasher + Clone> Clone for Table<S> {
+impl<S: Hashes + Clone> Clone for Table<S> {
     /// The same entries in the same order, with no gap: the keys are
     /// shared, and none is hashed.
     fn clone(&self) -> Table<S> {
@@ -640,7 +664,7 @@ impl ExactSizeIterator for IterMut<'_> {
 }
 
 #[cfg(test)]
-impl<S: BuildHasher> Table<S> {
+impl<S: Hashes> Table<S> {
     /// How many places the block has, gaps counted, and how many of them
     /// are gaps: what the tests hold a table's places to.
     pub(super) fn block(&self) -> (usize, usize) {
@@ -698,7 +722,7 @@ impl<S: BuildHasher> Table<S> {
             if std::mem::replace(&mut named[place], true) {
                 return Err(format!("two buckets name place {place}"));
             }
-            if part(self.hasher.hash_one(&**key)) != part(b) {
+            if part(self.hasher.hash(key)) != part(b) {
                 return Err(format!("bucket {at} keeps another hash than its key's"));
             }
             // A walk from the key's start reaches its bucket.
@@ -720,7 +744,7 @@ impl<S: BuildHasher> Table<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::hash::Hasher;
+    use std::hash::{BuildHasher, Hasher, RandomState};
 
     /// A hash a test chooses, so that keys meet in the index the way the
     /// test wants, the same in every run.
@@ -751,6 +775,34 @@ mod tests {
         let (_, behind_its_name) = stat.rsplit_once(')').unwrap();
         let mut words = behind_its_name.split_whitespace();
         words.nth(7).unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn keys_that_pile_up_are_hashed_another_way() {
+        let mut t = Table {
+            hasher: crate::shape::hash::known(),
+            ..Table::with_capacity(0)
+        };
+        // For the hash that this secret gives they are all the same.
+        let key = |i: usize| Key::from(format!("{}{i:08}", "\0".repeat(8)).as_str());
+        for i in 0..5_000 {
+            t.insert(key(i), Value::Int(i as i64));
+            assert_eq!(matches!(t.hasher, Keyed::Strong(_)), i > LONG, "{i}");
+            if i % 97 == 0 || i.abs_diff(LONG) < 3 {
+                t.sound().unwrap();
+            }
+        }
+        // One that was taken out before and put in again is where it belongs.
+        for i in (0..5_000).step_by(3) {
+            assert!(t.remove(&key(i)).is_some());
+            t.insert(key(i), Value::Int(-1));
+        }
+        t.sound().unwrap();
+        assert!((0..5_000).all(|i| t.get(&key(i)).is_some()));
+        assert!(t.get(&key(5_000)).is_none());
+        let copy = t.clone();
+        copy.sound().unwrap();
+        assert_eq!(copy.len(), 5_000);
     }
 
     #[cfg(target_os = "linux")]
@@ -815,13 +867,13 @@ mod tests {
     }
 
     /// A key under a number: its place, and the number it had.
-    fn set<S: BuildHasher>(t: &mut Table<S>, i: usize, value: i64) -> (usize, Option<i64>) {
+    fn set<S: Hashes>(t: &mut Table<S>, i: usize, value: i64) -> (usize, Option<i64>) {
         let (place, old) = t.insert_full(key(i), Value::Int(value));
         (place, old.as_ref().map(int))
     }
 
     /// `n` keys, `k0` on, each under its number.
-    fn filled<S: BuildHasher + Default>(n: usize) -> Table<S> {
+    fn filled<S: Hashes + Default>(n: usize) -> Table<S> {
         let mut t = Table::with_capacity(0);
         for i in 0..n {
             assert_eq!(t.insert_full(key(i), Value::Int(i as i64)).0, i);
@@ -830,12 +882,12 @@ mod tests {
     }
 
     /// The keys a table holds, in its order.
-    fn keys<S: BuildHasher>(t: &Table<S>) -> Vec<String> {
+    fn keys<S: Hashes>(t: &Table<S>) -> Vec<String> {
         t.iter().map(|(k, _)| k.to_string()).collect()
     }
 
     /// The table reads as `model` every way it is read, and is sound.
-    fn reads_as<S: BuildHasher>(t: &Table<S>, model: &[(String, i64)], after: &str) {
+    fn reads_as<S: Hashes>(t: &Table<S>, model: &[(String, i64)], after: &str) {
         if let Err(what) = t.sound() {
             panic!("{after}: {what}");
         }
@@ -908,7 +960,7 @@ mod tests {
 
     /// One history: `steps` changes to a table and to a list that says
     /// what it holds, the table read whole after each.
-    fn history<S: BuildHasher + Clone>(
+    fn history<S: Hashes + Clone>(
         mut t: Table<S>,
         seed: u64,
         steps: usize,

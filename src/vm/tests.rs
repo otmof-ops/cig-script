@@ -15240,6 +15240,34 @@ fn a_builtins_callbacks_go_on_in_the_native_code_that_comes() {
 }
 
 #[test]
+fn a_build_that_comes_under_a_frame_is_the_one_its_body_is_looked_for_in() {
+    // The builds come at any sample: between two instructions of the loop, in a function
+    // that a builtin calls back, and in one that the loop's own body calls. The loop has
+    // its body in hand all the while. (That no build is asked for a body of another one
+    // is asserted where a body is entered.)
+    let scripts = [
+        "pull twice(x) {\n  roll y = x\n  y += x\n  snuff y\n}\nstick xs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]\nroll t = 0\nfor i in 0..40 {\n  stick ys = xs.map(twice)\n  t += ys[i % 10]\n}\nexhale t\n",
+        "pull sum(n) {\n  roll s = 0\n  for k in 0..n {\n    s += k\n  }\n  snuff s\n}\nroll t = 0\nfor i in 0..40 {\n  t += sum(10)\n  t -= i\n}\nexhale t\n",
+    ];
+    super::stack_starts_here(2 << 20);
+    for (src, says) in scripts.into_iter().zip(["360\n", "1020\n"]) {
+        let found_again = || super::FOUND_AGAIN.with(std::cell::Cell::get);
+        let before = found_again();
+        for first in 1..8 {
+            for second in first + 1..first + 16 {
+                let buf = Buf::default();
+                let mut i = interp();
+                i.out = Box::new(buf.clone());
+                let at = [first, second, second + 5];
+                coming(&at, 7, || run_script(&mut i, &script_program(src))).expect("ran");
+                assert_eq!(buf.text(), says, "builds at {at:?}");
+            }
+        }
+        assert!(found_again() > before, "no build came under a frame: {src}");
+    }
+}
+
+#[test]
 fn an_error_after_going_over_is_offered_to_each_try_once() {
     // The error is raised once the frames are on the other machine, passes
     // a `finally`, and is caught two frames up: each says so once.

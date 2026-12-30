@@ -29,7 +29,7 @@ All of its `unsafe` is in one file, `src/held.rs`, which begins with the six sen
 | 16 | the address of the first value | which kind of map it is, and its shape with a bit (section 4) |
 | 24 | how many values | its keys, or its table |
 | 32 | how many there is room for | the address of the first value |
-| 40 | how many the block has room for | the three numbers, in four, two and two bytes |
+| 40 | how many the block has room for, and above the lowest byte how many places are free in front of the first ([0043](0043-a-list-that-loses-its-first-item-begins-further-on.md)) | the three numbers, in four, two and two bytes |
 | 48 | the values | the values |
 
 Whoever reads a value goes by its address as before, and doesn't ask where it lies.

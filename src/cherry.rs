@@ -839,7 +839,7 @@ struct Within {
 }
 
 /// How long a compiler started with nobody waiting may take by the
-/// clock. It runs in the idle class: on a machine that gives an idle
+/// clock. Once no run waits for it, it runs in the idle class: on a machine that gives an idle
 /// process nothing, a minute of its own work can take far longer than a
 /// minute, and that is no failure of the compiler. What bounds it is its
 /// CPU time ([`Within::cpu`]); the clock only ends a compiler that does

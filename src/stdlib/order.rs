@@ -330,6 +330,26 @@ mod tests {
     }
 
     #[test]
+    fn an_int_and_a_float_go_by_the_numbers_they_are() {
+        let two_to_53 = 1_i64 << 53;
+        let end = -(i64::MIN as f64);
+        for (int, float, goes) in [
+            (i64::MAX, end, Ordering::Less),
+            (i64::MIN, -end, Ordering::Equal),
+            (i64::MIN, -end * 2.0, Ordering::Greater),
+            (two_to_53 + 1, two_to_53 as f64, Ordering::Greater),
+            (two_to_53 + 1, (two_to_53 + 2) as f64, Ordering::Less),
+            (-1, -1.5, Ordering::Greater),
+            (-2, -1.5, Ordering::Less),
+            (0, -0.0, Ordering::Equal),
+        ] {
+            let (int, float) = (Value::Int(int), Value::float(float));
+            assert_eq!(compare(&int, &float), goes);
+            assert_eq!(compare(&float, &int), goes.reverse());
+        }
+    }
+
+    #[test]
     fn it_never_contradicts_less_than() {
         let all = some_of_each();
         for a in &all {

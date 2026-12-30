@@ -112,11 +112,30 @@ First runs on one fast processor, in homes that never saw the script, before and
 | `sieve` | 24 | 32 | 1.33 |
 | 22 programs of `bench/compute`, the last three among them, geometric mean | | | 1.00 |
 
+**On a busy machine it has its turn, too** (added on 30 December 2026). With several processors the process still gave way to everything, because one of them would be free for it. On a machine where each has something to compute, as a build server has, none ever is. The process was started, got no processor for as long as two and a half seconds, and the script went through all of that on its bytecode. So the process that a run waits for keeps an ordinary priority on any number of processors, until the run is over. The run doesn't ask later for it there: it isn't the run that pays.
+
+First runs of seven programs in fresh homes, on four processors with four other programs computing on them, 17 rounds, and on six quiet ones, 45 rounds (medians, both builds in turns; the interval is 95%):
+
+| | busy: before | now | | quiet |
+|---|---:|---:|---:|---:|
+| `matrix` | 1,003 ms | 218 ms | 0.22 | 0.97 |
+| `graph` | 1,359 | 556 | 0.41 | 0.98 |
+| `tokens` | 618 | 560 | 0.91 | 0.99 |
+| `json` | 151 | 150 | 1.00 | 0.99 |
+| `queens` | 56 | 59 | 1.05 | 1.02 |
+| `towers` | 37 | 39 | 1.05 | 1.02 |
+| `nbody` | 34 | 34 | 1.02 | 1.06 |
+| geometric mean | | | 0.71 (0.65 to 0.74) | 1.00 (0.99 to 1.01) |
+
+The three at the end are over in 15 to 60 ms, before the code could bring in much.
+
 ### 4. The frames go over at a sample
 
 At a sample every frame stands at an instruction of the bytecode, with its registers in place and the step count exact. So going over is handing six vectors to the machine that enters native code, which goes on from the frame on top. It enters a body at the next call of a function that has one, or at the next loop's head there is a way in at. An error raised later passes every `try` the script has open, as it would have.
 
 Code that was there before stays until the run ends, since a frame may be in it. Nothing is ever written over.
+
+**A body is entered in the build it is of** (added on 30 December 2026). Between two places where a frame's body can be entered the VM has that body in hand. A build can come in between: in a function that a builtin like `map` calls back, or in one that the body itself has called. The VM then went on with the body of the earlier build and looked for its code in the new one. Mostly there was none in that place, and the run stopped with E900. Where there was some, the code would have been entered at the number of a place that the other build had made. So the body in hand has to be the very one that the present build has for its function, or it's looked for again. One of ten everyday programs came upon it. Random programs put into a loop, with a compiler that answers at once, come upon it in one of six, and that's a check of cig-compile's suite now.
 
 ### 5. The end of the run
 
