@@ -24,6 +24,8 @@ A compiler can be told. A program is built once so that it counts what it runs, 
 
 **What a start runs lies in front** (added 2026-12-28, otmof-ops/cig-script#388). The profile brings the 80 places of a start down to 48, and no further: what a start runs is cold beside a loop, and lies among everything that never runs. So the two musl targets that a runner can run are linked by `scripts/start_first.py`. It links cig, runs starts of it with a breakpoint on every function, and links it again with the functions they came to side by side in front of the rest, and the constants those refer to in front of the other constants. The release stops if a start's code lies in more than 20 places after that.
 
+**Behind it lies what programs come to** (added 2026-12-30, otmof-ops/cig-script#388). A script that runs for more than some milliseconds comes to 300 functions more: the VM's second tier, what it counts, the record of the run. They are half a megabyte, and lay in some 30 more places. So `start_first.py` then runs the 25 programs of `bench/compute` once each, with the same breakpoints, which takes 6 seconds, and puts what they come to behind what the starts run: first what most of them come to. The list is made at every build, from the cig that was just linked, and kept nowhere. So a function that is new is in it as soon as one of the programs comes to it.
+
 **What training cannot reach is left out of the profile,** and compiled as in a plain build: the functions only native code calls, and the ones that load it. There is no compiler in this repository to train them with.
 
 ## What was measured
@@ -51,6 +53,21 @@ What a start costs, linked with and without the order from the same object: one 
 | **and what a start runs in front** | **12** | **111** | **3.1 to 3.7 MB** | **0.89** | **0.95** |
 
 A system maps a file in the pieces it read it in. One that something read from end to end lies in memory in pieces of up to half a megabyte, and each place a start touches holds a whole one. That is why the second pair has more memory, and fewer faults.
+
+What a run costs with and without the functions of programs behind those of a start, both built from a profile on `main` at otmof-ops/cig-script#432: medians of 6 to 10 runs by turns, the same processor. The peak is of the resident set, with the file in pages of 4 KB, and with the file read whole from the disk. The cycles are ratios, on a slow core and on a fast one. Of these rows only `bench/compute` is in the list that the order is made from. The others say what it does for scripts it doesn't know.
+
+| | programs | peak memory | the file read from the disk | page faults | cycles in cig | cycles in the kernel |
+|---|---:|---:|---:|---:|---:|---:|
+| everyday scripts of the repository | 4 | 5.7 to 4.4 MB | 8.3 to 6.5 MB | 233 to 212 | 0.98, 0.98 | 0.97, 0.90 |
+| programs that only make things | 20 | 4.7 to 3.9 MB | 6.5 to 4.8 MB | 195 to 183 | 0.99, 1.00 | 0.97, 0.98 |
+| Are We Fast Yet, without Havlak | 11 | 9.1 to 8.7 MB | 12.3 to 11.1 MB | 379 to 371 | 0.99, 1.00 | 0.99, 0.99 |
+| `bench/compute`, which the order is made from | 21 | 9.9 to 9.0 MB | 11.5 to 9.5 MB | 342 to 328 | 0.99, 1.00 | 0.97, 0.95 |
+| a greeting, and scripts of 0, 1 and 10 lines | 4 | 2.6 to 2.5 MB | 3.8 to 3.2 MB | 107 to 104 | 0.99, 1.00 | 0.99, 1.01 |
+
+A script that makes small objects comes to 860 functions in 30 places instead of 41, `richards` in 26 instead of 35, and one that writes files in a `burn` in 35 instead of 42. What a program has of its own is what it was.
+
+- **More scripts in the list did no better.** With those of `tests/scripts` as well the ports hold 0.16 MB less at their peak, and everyday scripts 0.4 MB less where the file was read from the disk. The other rows hold 0.1 to 0.2 MB more, and a script of ten lines 0.45. By the lengths of the functions it had looked better for all of them.
+- **A start's constants in front of the others' made no difference** for a start, neither in page faults nor in memory, and the script stayed simpler without.
 
 **What went wrong on the way, and is why the training is what it is:**
 

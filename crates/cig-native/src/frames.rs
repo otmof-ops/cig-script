@@ -7,7 +7,7 @@
 //! The VM has one record for each call that has not returned ([`Frame`]), one
 //! after the other in one piece of memory ([`Frames`]). A body that calls a
 //! function which has a body too can enter that one by itself
-//! ([`CALLED`](crate::layout::CALLED)), with no word to the runtime. The two
+//! ([`ARGUMENTS`](crate::layout::ARGUMENTS)), with no word to the runtime. The two
 //! leave behind what the runtime needs to find out about the call later, where
 //! it ever looks:
 //!
@@ -32,12 +32,32 @@
 //!
 //! - A function that returns has let go of all its registers held, those of its
 //!   calls in place among them.
-//! - Before a call nothing above its arguments owns anything, and behind it
-//!   nothing above the register that has the result does.
+//! - Before a call nothing above the register that gets its result owns anything,
+//!   but for a fifth argument and those behind it. Behind the call nothing does.
 //! - The runtime sees to the same before machine code goes on: when it enters a
 //!   body, and when a helper comes back that ran functions of the program. Its own
 //!   frames leave what they had in their registers. They let go of what they find
 //!   when they begin.
+//!
+//! **What a call hands over** (since interface 16). The first four arguments and
+//! the result come in registers of the machine's, a tag and a word each
+//! ([`ARGUMENTS`](crate::layout::ARGUMENTS), [`RETURNED`](crate::layout::RETURNED)),
+//! and the frame has none of them:
+//!
+//! - **An argument is lent.** Whoever calls holds it until the call is over, in
+//!   whatever way it ends. The function counts it where it keeps it: in a list, a
+//!   map or a variable, as its result, and in its own register where somebody looks
+//!   at the frame.
+//! - **A fifth argument and those behind it** are in the function's registers, each
+//!   with a holder, which is the function's from there on.
+//! - **The result has a holder,** which whoever called gets.
+//! - **A function that doesn't get to its return** leaves its frame as the bytecode
+//!   needs it to go on: the arguments that are read again lie in their registers,
+//!   each with a holder of its own. The runtime runs it on to its end from there
+//!   ([`Host::carry`](crate::Host::carry)), and puts the result into the register
+//!   below the function's own.
+//! - **What a call through a value calls** stays in that register while the function
+//!   runs, which finds there what it captured.
 //!
 //! **A call inside a call in place** ([`Placed`](crate::Placed)) is made the
 //! same way. The function it is in has no frame, so its caller leaves a record
@@ -68,7 +88,8 @@ use core::cell::Cell;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Frame {
-    /// The function it runs, by its number in the program.
+    /// The function it runs, by its number in the program. Of a record that is
+    /// [`NEW`] it is nothing: the runtime finds the function out.
     pub func: u32,
     /// [`NEW`] with the pc of the call, and [`IN_PLACE`] where that is one. Of
     /// a record the runtime has seen, the marks [`HERE`] and [`IN_PLACE`], and
@@ -233,6 +254,12 @@ impl Frames {
     #[inline(always)]
     pub fn as_slice(&self) -> &[Frame] {
         &self.all
+    }
+
+    /// Have room for so many records above the last one.
+    #[inline(always)]
+    pub fn has_room_for(&mut self, more: usize) {
+        self.all.reserve(more);
     }
 
     /// Where record `number` is, and where the room ends that machine code has

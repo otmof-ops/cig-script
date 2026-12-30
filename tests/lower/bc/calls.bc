@@ -22,9 +22,9 @@ fn 0 <anonymous> (0 args, 11 regs, main, 5 consts, 2 callees, 3 lists, 3 childre
   0018   callf     R8, n=2, C1 (fn 1 add)
   0019   callb.l   R0, B1, L1 [R5]
   0020   callb.l   R3, B0, L2 [R0]
-  0021   add       R0, R8, R3
-  0022   mov       R3, R0
-  0023   exhale    R3, x1
+  0021   add       R8, R8, R3
+  0022   mov       R0, R8
+  0023   exhale    R0, x1
   0024   newmap    R0, 4
   0025   loadk     R3, K1 ("add")
   0026   insertmap R0, R3, R1
