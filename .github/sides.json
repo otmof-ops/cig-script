@@ -1,26 +1,9 @@
 [
-  {
-    "name": "cig-read1",
-    "repository": "cig-script",
-    "commit": "5d140fb17a0254f555cf9a0efa1a056dfac94c0f",
-    "bins": "cig",
-    "trained": true,
-    "layouts": {
-      "plain": [],
-      "n32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5"
-      ],
-      "l64": [
-        "-Cllvm-args=-align-loops=64"
-      ],
-      "n16-l32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=4",
-        "-Cllvm-args=-align-loops=32"
-      ],
-      "n32-l64": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5",
-        "-Cllvm-args=-align-loops=64"
-      ]
+    {
+        "name": "s15-base",
+        "repository": "cig-compile",
+        "commit": "c17c4bcc6064c7252d59f1b5f00887e115994037",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
     }
-  }
 ]
