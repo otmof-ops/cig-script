@@ -17,13 +17,20 @@
 //! - an instruction is always reached with the same tries open;
 //! - a `try.enter` is always reached in as many loops. The last `steps` before it
 //!   says how many, and with none before it the function is in none;
-//! - no `try` has a `finally`. What that goes on to when it ends is only known
-//!   when it begins;
+//! - only an error comes into a `finally`. Each other way out of its `try` closes that
+//!   (`try.leave 1`) and has a copy of the block behind it. A `finally` that a
+//!   `try.leave 0` leads into goes on, when it ends, to what is only known when it
+//!   begins;
 //! - no burn is opened in a `try`. The `try` would have to close what a `break`
 //!   or an error left open;
 //! - `pack` is in none: it asks whether one is open;
 //! - a handler is opened by one `try.enter`, its body lies in its range for as
 //!   long as it's open, and no `try.leave` stands where none is open.
+//!
+//! **An error that waits** is the one thing that is recorded. It comes into a `finally`,
+//! which may run anything before it is raised again: the VM keeps it until then, and the
+//! table says of each place how many of them there are, so that an error which lands
+//! somewhere else drops the ones it goes past. Where nothing is raised there is none.
 //!
 //! What a lowering of CigScript writes keeps the first two and the last. A module
 //! written by hand need not, and the verifier takes it all the same: such a
@@ -38,27 +45,44 @@ use crate::instr::DecodedInstr;
 use crate::module::{Function, HandlerEntry, RESERVED_U32};
 use crate::opcode::{Op, OperandKind};
 
-/// The tries of a function that needs no record of them: which one takes an
-/// error, by the pc it was raised at. Only [`Quiet::of`] makes one.
+/// The tries of a function that needs no record of them: where an error lands, by the pc
+/// it was raised at. Only [`Quiet::of`] makes one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Quiet {
     /// By their first pc. No two of them share one.
-    rows: Vec<Takes>,
+    rows: Vec<Row>,
+    /// The `try.leave`s in a `finally` of its own, by pc: an error waits there, and no longer
+    /// behind them.
+    ends: Vec<u32>,
 }
 
-/// Between two pcs, the handler that takes what is raised there: that of the
-/// innermost `try` whose body it is. One whose catch it is takes nothing there.
+/// Between two pcs, where what is raised there lands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Takes {
+pub struct Row {
     /// The first pc.
     pub from: u32,
     /// The pc after the last one.
     pub to: u32,
-    /// The handler's place among the function's.
+    /// An error. `None` where it leaves the function.
+    pub error: Option<Takes>,
+    /// What ends a script that has asked for its end (`exit`): no catch takes that.
+    pub exit: Option<Takes>,
+}
+
+/// The handler that takes what is raised.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Takes {
+    /// Its place among the function's.
     pub handler: u32,
     /// How many loops the function is in where the `try` is opened: as many as
-    /// it is in when its catch begins.
+    /// it is in when its catch or its `finally` begins.
     pub nest: u32,
+    /// The error lands in the `finally`, and waits there until that ends. Otherwise the
+    /// catch has it.
+    pub waits: bool,
+    /// How many others wait around the `try`, in `finally`s that it stands in. Any more
+    /// than these are dropped: the error comes out of the `finally`s they wait in.
+    pub others: u32,
 }
 
 impl Quiet {
@@ -69,8 +93,7 @@ impl Quiet {
     /// ([`crate::decode_table`]). Each instruction is looked at once, and those
     /// that are reached in different loops twice.
     pub fn of(f: &Function, code: &[Option<DecodedInstr>]) -> Option<Quiet> {
-        let waits = |h: &HandlerEntry| h.finally_pc != RESERVED_U32;
-        if f.handlers.is_empty() || f.handlers.iter().any(waits) {
+        if f.handlers.is_empty() {
             return None;
         }
         let mut walk = Walk {
@@ -79,6 +102,7 @@ impl Quiet {
             at: vec![Reached::NEVER; code.len()],
             tries: Vec::with_capacity(f.handlers.len()),
             work: Vec::new(),
+            ends: Vec::new(),
         };
         let start = Reached {
             open: NO_TRY,
@@ -98,13 +122,31 @@ impl Quiet {
     /// function.
     #[inline]
     pub fn at(&self, pc: usize) -> Option<&Takes> {
+        self.row(pc)?.error.as_ref()
+    }
+
+    /// The same once the script has asked for its end. Then no catch takes what is raised,
+    /// and a `finally` does.
+    pub fn after_exit(&self, pc: usize) -> Option<&Takes> {
+        self.row(pc)?.exit.as_ref()
+    }
+
+    #[inline]
+    fn row(&self, pc: usize) -> Option<&Row> {
         let behind = self.rows.partition_point(|row| row.from as usize <= pc);
         let row = self.rows.get(behind.checked_sub(1)?)?;
         (pc < row.to as usize).then_some(row)
     }
 
+    /// Whether an error waits at the `try.leave` at `pc`: with `A = 0` it goes on there, and
+    /// is dropped with any other. Every other `try.leave` has nothing to do.
+    #[inline]
+    pub fn ends_a_finally(&self, pc: u32) -> bool {
+        !self.ends.is_empty() && self.ends.binary_search(&pc).is_ok()
+    }
+
     /// The whole table, by pc.
-    pub fn rows(&self) -> &[Takes] {
+    pub fn rows(&self) -> &[Row] {
         &self.rows
     }
 }
@@ -112,8 +154,8 @@ impl Quiet {
 /// How an instruction is reached.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Reached {
-    /// The innermost open `try`: twice its place in [`Walk::tries`], and one more
-    /// where its catch runs. Or [`NO_TRY`], or [`NOT_YET`].
+    /// The innermost open `try` and which part of it this is ([`within`]). Or [`NO_TRY`],
+    /// or [`NOT_YET`].
     open: u32,
     /// In how many loops, or [`SEVERAL`].
     nest: u32,
@@ -133,15 +175,54 @@ impl Reached {
     };
 }
 
+/// The parts of a `try`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Body,
+    Catch,
+    /// Its `finally`, which an error came into.
+    Finally,
+}
+
+/// So many of them.
+const PARTS: u32 = 3;
+
+/// The `part` of the `try` with this place in [`Walk::tries`], as [`Reached::open`] says it.
+fn within(of: usize, part: Part) -> Option<u32> {
+    let of = u32::try_from(of).ok()?.checked_mul(PARTS)?;
+    let open = of.checked_add(part as u32)?;
+    (open < NOT_YET).then_some(open)
+}
+
+/// The other way round.
+fn part_of(open: u32) -> (usize, Part) {
+    let part = match open % PARTS {
+        0 => Part::Body,
+        1 => Part::Catch,
+        _ => Part::Finally,
+    };
+    ((open / PARTS) as usize, part)
+}
+
+/// Where something lands: in a `try` by its place in [`Walk::tries`], and whether in its
+/// `finally`.
+type Lands = Option<(u32, bool)>;
+
 /// A `try` that the walk came to.
 struct Try {
     handler: u32,
     nest: u32,
+    has_a_catch: bool,
+    has_a_finally: bool,
     /// What was open where it was opened, as [`Reached::open`] says it.
     around: u32,
-    /// The innermost `try` around it whose body it is in, by its place among
-    /// them: what takes an error of its catch.
+    /// The innermost `try` around it whose body it is in, by its place among them.
     outer: Option<u32>,
+    /// Where an error lands that it doesn't take, and what is raised after `exit()`.
+    error: Lands,
+    exit: Lands,
+    /// How many errors wait where it is opened.
+    others: u32,
 }
 
 struct Walk<'f> {
@@ -155,6 +236,8 @@ struct Walk<'f> {
     tries: Vec<Try>,
     /// The pcs from which the walk is still to go on.
     work: Vec<u32>,
+    /// The `try.leave`s that end a `finally`.
+    ends: Vec<u32>,
 }
 
 impl Walk<'_> {
@@ -163,10 +246,40 @@ impl Walk<'_> {
         if open == NO_TRY {
             return None;
         }
-        match open % 2 {
-            0 => Some(open / 2),
-            _ => self.tries.get(open as usize / 2)?.outer,
+        match part_of(open) {
+            (of, Part::Body) => u32::try_from(of).ok(),
+            (of, _) => self.tries.get(of)?.outer,
         }
+    }
+
+    /// Where an error lands with these tries open, and what is raised after `exit()`.
+    fn lands(&self, open: u32) -> (Lands, Lands) {
+        if open == NO_TRY {
+            return (None, None);
+        }
+        let (at, part) = part_of(open);
+        let Some(of) = self.tries.get(at) else {
+            return (None, None);
+        };
+        let its = |waits| Some((at as u32, waits));
+        let waits = part != Part::Finally && of.has_a_finally;
+        let exit = if waits { its(true) } else { of.exit };
+        let error = match part {
+            Part::Body if of.has_a_catch => its(false),
+            _ if waits => its(true),
+            _ => of.error,
+        };
+        (error, exit)
+    }
+
+    /// How many errors wait with these tries open.
+    fn waiting(&self, open: u32) -> u32 {
+        if open == NO_TRY {
+            return 0;
+        }
+        let (at, part) = part_of(open);
+        let others = self.tries.get(at).map_or(0, |of| of.others);
+        others + u32::from(part == Part::Finally)
     }
 
     /// The run can come to `pc` like this. `Some(true)` where that is news, and
@@ -214,7 +327,24 @@ impl Walk<'_> {
                 Op::STEPS => nest = d.a,
                 Op::BURN_ENTER | Op::PACK if open != NO_TRY => return None,
                 Op::TRY_LEAVE if open == NO_TRY => return None,
-                Op::TRY_LEAVE => open = self.tries.get(open as usize / 2)?.around,
+                Op::TRY_LEAVE => {
+                    let (at, part) = part_of(open);
+                    let of = self.tries.get(at)?;
+                    let around = of.around;
+                    match part {
+                        Part::Finally => {
+                            self.ends.push(pc);
+                            if d.a == 0 {
+                                // The error that waits is raised again.
+                                return Some(());
+                            }
+                        }
+                        // It goes on somewhere when it ends, and only who comes knows where.
+                        _ if of.has_a_finally && d.a == 0 => return None,
+                        _ => {}
+                    }
+                    open = around;
+                }
                 Op::TRY_ENTER => open = self.open(d.b_u, open, nest)?,
                 _ => {}
             }
@@ -236,53 +366,88 @@ impl Walk<'_> {
         }
     }
 
-    /// A `try.enter` of `handler` is reached, with these tries open. Its catch can
-    /// be reached from anywhere in its body. What is open in the body.
+    /// A `try.enter` of `handler` is reached, with these tries open. Its catch and its
+    /// `finally` can be reached from anywhere in its body. What is open in the body.
     ///
     /// It counts as another `try` each time. So where the walk comes here again,
     /// since it's reached in different loops, what stands behind it is reached with
     /// other tries open than before, and the function isn't quiet. The same goes for
     /// the catch of a handler that is opened at two places.
     fn open(&mut self, handler: u32, around: u32, nest: u32) -> Option<u32> {
-        let catch = self.handlers.get(handler as usize)?.handler_pc;
-        let body = u32::try_from(self.tries.len()).ok()?.checked_mul(2)?;
+        let of = self.handlers.get(handler as usize)?;
+        let (catch, finally) = (of.handler_pc, of.finally_pc);
+        let at = self.tries.len();
+        let (error, exit) = self.lands(around);
         let outer = self.body(around);
-        self.tries.push(Try {
+        // What is raised in this body after `exit()` may be for the one around it. That takes
+        // it if its range does.
+        if let Some(outer) = outer {
+            let handler = self.tries.get(outer as usize)?.handler;
+            let outer = self.handlers.get(handler as usize)?;
+            if of.pc_start < outer.pc_start || outer.pc_end < of.pc_end {
+                return None;
+            }
+        }
+        let its = Try {
             handler,
             nest,
+            has_a_catch: catch != finally,
+            has_a_finally: finally != RESERVED_U32,
             around,
             outer,
-        });
-        let open = body + 1;
-        self.lead(catch, Reached { open, nest })?;
-        Some(body)
+            error,
+            exit,
+            others: self.waiting(around),
+        };
+        let has = [
+            (its.has_a_catch, catch, Part::Catch),
+            (its.has_a_finally, finally, Part::Finally),
+        ];
+        self.tries.push(its);
+        for (_, pc, part) in has.into_iter().filter(|(has, ..)| *has) {
+            let open = within(at, part)?;
+            self.lead(pc, Reached { open, nest })?;
+        }
+        within(at, Part::Body)
     }
 
     /// The table, once everything was followed. An instruction that nothing leads
     /// to doesn't part two rows.
-    fn table(&self) -> Quiet {
-        let mut rows: Vec<Takes> = Vec::new();
-        let mut last = None;
+    fn table(&mut self) -> Quiet {
+        let takes = |lands: Lands| {
+            let (at, waits) = lands?;
+            let of = self.tries.get(at as usize)?;
+            Some(Takes {
+                handler: of.handler,
+                nest: of.nest,
+                waits,
+                others: of.others,
+            })
+        };
+        let mut rows: Vec<Row> = Vec::new();
+        let mut last = (None, None);
         for d in self.code.iter().flatten() {
             let open = self.at.get(d.pc as usize).map_or(NOT_YET, |at| at.open);
             if open == NOT_YET {
                 continue;
             }
-            let body = self.body(open);
-            let of = body.and_then(|body| self.tries.get(body as usize));
+            let now = self.lands(open);
             let to = d.pc + d.width;
-            match (of, rows.last_mut()) {
-                (Some(_), Some(row)) if body == last => row.to = to,
-                (Some(of), _) => rows.push(Takes {
+            match rows.last_mut() {
+                _ if now == (None, None) => {}
+                Some(row) if now == last => row.to = to,
+                _ => rows.push(Row {
                     from: d.pc,
                     to,
-                    handler: of.handler,
-                    nest: of.nest,
+                    error: takes(now.0),
+                    exit: takes(now.1),
                 }),
-                (None, _) => {}
             }
-            last = body;
+            last = now;
         }
-        Quiet { rows }
+        let mut ends = std::mem::take(&mut self.ends);
+        ends.sort_unstable();
+        ends.dedup();
+        Quiet { rows, ends }
     }
 }
