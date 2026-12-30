@@ -596,10 +596,9 @@ struct Attached {
     /// The generator the header names, for the run's record: of an entry
     /// whose head passed too.
     made_by: Option<String>,
-    /// The entry is not used from the start: the run takes it at this sample
-    /// of its bytecode, with so many steps from one sample to the next
-    /// ([`late_by_env`]).
-    late: Option<(u64, u64)>,
+    /// The entry is not used from the start: the run takes it at a sample of its
+    /// bytecode ([`late_by_env`]).
+    late: Option<ComesAt>,
     /// The steps a body is given at a time ([`slice_by_env`]), where a suite
     /// says how many.
     slice: Option<u32>,
@@ -638,15 +637,37 @@ fn tries_by_env() -> Option<crate::vm::trying::Rule> {
 /// The variable [`late_by_env`] reads.
 const NATIVE_AT_ENV: &str = "CIG_INTERNAL_NATIVE_AT";
 
+/// When a suite's run takes the entry it found.
+#[derive(Clone, Copy)]
+struct ComesAt {
+    /// The sample it takes it at.
+    first: u64,
+    /// The steps from one sample to the next.
+    every: u64,
+    /// How many samples later it takes it once more, as another build. 0: it doesn't.
+    again: u64,
+}
+
 /// For a suite that has runs go over to their native code in the middle
 /// (decision 0015): with `CIG_INTERNAL_NATIVE_AT=<n>:<steps>` a run that found
 /// an entry takes it at its `n`th sample, and it takes a sample each `steps`
-/// steps. Read by a run that found an entry, and by no other. Unset outside
-/// tests.
-fn late_by_env() -> Option<(u64, u64)> {
-    let said = std::env::var(NATIVE_AT_ENV).ok()?;
-    let (at, every) = said.split_once(':')?;
-    Some((at.parse().ok()?, every.parse().ok()?))
+/// steps. With `:<more>` behind that it takes it again so many samples later, as
+/// a run takes a second build that knows more. Read by a run that found an
+/// entry, and by no other. Unset outside tests.
+fn late_by_env() -> Option<ComesAt> {
+    comes_at(&std::env::var(NATIVE_AT_ENV).ok()?)
+}
+
+/// What [`late_by_env`] reads.
+fn comes_at(said: &str) -> Option<ComesAt> {
+    let mut parts = said.split(':').map(|part| part.parse().ok());
+    let (first, every) = (parts.next()??, parts.next()??);
+    let again = parts.next().unwrap_or(Some(0))?;
+    parts.next().is_none().then_some(ComesAt {
+        first,
+        every,
+        again,
+    })
 }
 
 impl Drop for Attached {
@@ -656,6 +677,9 @@ impl Drop for Attached {
         let mut line = stats_line(self.bodies, worked, self.entries, unit);
         if let Some(given_up) = held.map(|worked| worked.given_up).filter(|n| *n > 0) {
             line = format!("{} given_up={given_up}\n", line.trim_end());
+        }
+        if let Some(builds) = held.map(|worked| worked.builds).filter(|n| *n > 1) {
+            line = format!("{} builds={builds}\n", line.trim_end());
         }
         note_attached(&line);
     }
@@ -1624,15 +1648,18 @@ fn sleeps(text: &str) -> bool {
     text.contains("time.sleep_ms")
 }
 
-/// Whether the compiler that a run of `script` asks while it goes on shares the processor with
-/// it, and doesn't wait until nobody wants it. The run asks this of itself, and so does the
-/// process it starts.
+/// Whether the compiler that a run of `script` asks while it goes on keeps an ordinary
+/// priority until the run is over. The run asks this of itself, and so does the process it
+/// starts.
 ///
-/// Where there's one processor and the script never sleeps. One that does, as a game does
-/// between two frames, leaves the processor by itself: the compiler gets its turn there, and
-/// no frame comes late for it (decision 0015).
-fn shares_with(script: &std::path::Path) -> bool {
-    on_one_processor() && std::fs::read_to_string(script).is_ok_and(|text| !sleeps(&text))
+/// The run is waiting for it: until the machine code is there it takes ten or thirty times
+/// as long. A process that gives way to everything runs where nobody else wants the
+/// processor, and on a busy machine that is never. So the compiler gets its turn like the
+/// run itself, for the tens of milliseconds that it takes. Where a script sleeps, as a game
+/// does between two frames, it gets that turn by itself, and no frame comes late for it
+/// (decision 0015).
+fn is_waited_for(script: &std::path::Path) -> bool {
+    cfg!(unix) && std::fs::read_to_string(script).is_ok_and(|text| !sleeps(&text))
 }
 
 /// Whether this process has one processor and no more: the machine has one, it was put on
@@ -1642,7 +1669,7 @@ fn shares_with(script: &std::path::Path) -> bool {
 /// processor and a script that computes that's never: the compiler which the run asked
 /// got its turn when the run was over, and a first run was as slow as one without a
 /// compiler (#388: 0.39 s where two processors take 0.11). So the compiler shares the
-/// processor there ([`shares_with`]). That costs the run what the compile takes, and a run
+/// processor there ([`is_waited_for`]). That costs the run what the compile takes, and a run
 /// asks when it has taken as long as that already (decision 0015, section 2): whenever it
 /// ends, it's never twice as long for it.
 fn on_one_processor() -> bool {
@@ -2162,7 +2189,7 @@ pub fn internal_warm(
         crate::room::goes_first();
         // A run that isn't over names what it's in, and waits for what comes of
         // this. On its only processor it shares.
-        if running.is_empty() || !shares_with(file) {
+        if running.is_empty() || !is_waited_for(file) {
             give_way();
         }
         name_self();
@@ -2513,7 +2540,9 @@ fn asks_while_it_runs(
         a_try: costs.saturating_mul(crate::vm::trying::BUDGET),
         built,
         whom: crate::vm::asking::Whom::ACompiler(ask_beside),
-        shares: |interp| interp.script_path.as_deref().is_some_and(shares_with),
+        shares: |interp| {
+            on_one_processor() && interp.script_path.as_deref().is_some_and(is_waited_for)
+        },
     })
 }
 
@@ -2626,7 +2655,7 @@ fn asked_of(
     let mut child = warm_command(script, waits, &question.running, tries)?
         .spawn()
         .ok()?;
-    if !waits && shares_with(script) {
+    if !waits && is_waited_for(script) {
         shared_until_over(&mut child)?;
     } else {
         if !waits {
@@ -3745,17 +3774,18 @@ fn run_source_inner(
             let late = attached.as_ref().and_then(|a| a.late);
             let slice = attached.as_ref().and_then(|a| a.slice);
             let tries = attached.as_ref().and_then(|a| a.tries);
-            if let (Some((at, every)), Some(hash)) = (late, kept_module) {
+            if let (Some(late), Some(hash)) = (late, kept_module) {
                 let program = std::rc::Rc::as_ptr(module) as usize;
-                interp.arm_samples(every, program, hash);
+                interp.arm_samples(late.every, program, hash);
                 interp.asks = Some(crate::vm::asking::Asks {
-                    first: at,
+                    first: late.first,
                     alone: 0,
                     a_try: 0,
                     built: None,
-                    whom: crate::vm::asking::Whom::TheTin(|module| {
-                        entry_of(crate::burn::nativecache::find(module)?)
-                    }),
+                    whom: crate::vm::asking::Whom::TheTin {
+                        entry: |module| entry_of(crate::burn::nativecache::find(module)?),
+                        again: late.again,
+                    },
                     shares: |_| false,
                 });
                 if let Some(slice) = slice {
@@ -5003,6 +5033,16 @@ mod engine_tests {
     /// whose body was asked for and not used: read from the program's
     /// `Worked`, and three zeros after `loaded=no` with none. The two
     /// that follow are of the typed entries.
+    #[test]
+    fn a_suite_says_when_native_code_comes_and_whether_it_comes_again() {
+        let at = |said: &str| comes_at(said).map(|at| (at.first, at.every, at.again));
+        assert_eq!(at("3:1"), Some((3, 1, 0)));
+        assert_eq!(at("3:1:5"), Some((3, 1, 5)));
+        for wrong in ["", "3", "3:", "3:x", "3:1:", "3:1:x", "3:1:5:2"] {
+            assert_eq!(at(wrong), None, "{wrong:?}");
+        }
+    }
+
     #[test]
     fn the_stats_line_has_five_fields_and_says_what_was_refused() {
         let worked = crate::vm::Worked {

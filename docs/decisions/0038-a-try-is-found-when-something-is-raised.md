@@ -46,6 +46,14 @@ From `cig-native`'s interface 16 on, machine code opens and closes no `try` of a
 
 A tail call puts the new function into the frame of the old one. It did that before it asked for the room that the new one's registers need. If there was none, the error had the old function's pc in the new function's frame, and the table would have been the wrong one. It asks first now. Such an error is offered to the tries of the function that makes the call, as an error about its arguments always was. Only modules written by hand have tail calls.
 
+### 5. Machine code calls such a function by itself
+
+(Amended on 30 December 2026.) A call that machine code makes leaves a word behind and no frame ([0029](0029-a-frame-is-one-word-until-somebody-looks.md)). So it called functions whose frame is their registers alone, and one with a `try` wasn't among them, since somebody had to make its records. The VM made those calls, and a loop that did little else got no machine code.
+
+A quiet function has no records. An error in it comes back to the machine code that called it as a stop with its pc. The runtime makes the frames of the calls then, finds the catch by the pc, and runs the function on from there. The caller goes on behind its call.
+
+The VM opens a function to machine code where it enters its body the first time, and asks whether anything beside registers belongs to its frame (`Proto::can_be_called`). A `try` with a record does, and one without doesn't. So a function with a `finally` stays the VM's to call.
+
 ## What it gives
 
 The interpreter in builds as they ship, in machine instructions. A count is the same in every run.

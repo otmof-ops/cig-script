@@ -107,7 +107,7 @@ stick c = counter()
 exhale c.more("ab"), c.more("c"), c.add(0), tail(c.say)
 
 # Lists: the field's own grows, and one that somebody else has stays.
-stick q = {l: [0], k: null}
+stick q = {l: [0], k: [9]}
 stick old = q.l
 q.l = q.l + [1]
 exhale q.l, old

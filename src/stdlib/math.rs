@@ -9,6 +9,7 @@ use crate::diagnostics::{runtime, type_error, Diagnostic};
 use crate::interp::Interp;
 use crate::syntax::span::Span;
 use crate::value::{expect_num, Builtin, Effect, Value};
+use std::cmp::Ordering;
 
 pub static TABLE: &[Builtin] = &[
     b("math.abs", Effect::Pure, 1, Some(1), abs),
@@ -56,7 +57,15 @@ fn extreme(a: &[Value], name: &str, s: Span, want_min: bool) -> Result<Value, Di
                 type_error(format!("{name}: expected numbers, got {}", v.type_name())).at(s),
             );
         }
-        let ord = super::order::compare(v, &best);
+        let ord = match (v, &best) {
+            (Value::Int(x), Value::Int(y)) => x.cmp(y),
+            _ => match (v.as_f64(), best.as_f64()) {
+                // Beside a NaN the first of the two stays, as it does in machine code. A
+                // list's own `min` and `max` go by the order of all values.
+                (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
+                _ => super::order::compare(v, &best),
+            },
+        };
         if (want_min && ord.is_lt()) || (!want_min && ord.is_gt()) {
             best = v.clone();
         }
@@ -159,5 +168,25 @@ fn clamp(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
             }
             Ok(Value::float(x.clamp(lo, hi)))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn beside_a_nan_the_first_of_two_stays() {
+        let (nan, zero) = (Value::float(f64::NAN), Value::float(0.0));
+        let of = |a: &[Value], want_min| {
+            let one = extreme(a, "math.min", Span::default(), want_min).expect("numbers");
+            one.as_f64().expect("a number")
+        };
+        for want_min in [true, false] {
+            assert!(of(&[nan.clone(), zero.clone()], want_min).is_nan());
+            assert_eq!(of(&[zero.clone(), nan.clone()], want_min), 0.0);
+        }
+        let three = [Value::Int(2), nan, Value::Int(1)];
+        assert_eq!((of(&three, true), of(&three, false)), (1.0, 2.0));
     }
 }

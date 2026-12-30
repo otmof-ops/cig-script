@@ -93,8 +93,7 @@ fn the_host_hears_of_a_call_when_it_is_asked_for_something_and_not_before() {
 #[test]
 fn an_error_in_a_called_function_is_offered_where_it_is_and_at_the_call() {
     // Two calls deep, caught by the function around them, further out, and by
-    // nobody; and with the budget that ends the run wherever it does. The
-    // function that catches holds an open try: it is called by the VM.
+    // nobody; and with the budget that ends the run wherever it does.
     let functions = "pull at(xs, i) {\n  snuff xs[i]\n}\npull pair(xs, i) {\n  snuff at(xs, i) + at(xs, i + 1)\n}\npull sum(xs, n) {\n  roll t = 0\n  for i in 0..n {\n    t += pair(xs, i)\n  }\n  snuff t\n}\npull tried(xs, n) {\n  try {\n    snuff pair(xs, n) + sum(xs, n)\n  } ashtray e {\n    exhale \"${e.message} at ${e.line}\"\n    snuff -1\n  }\n}\n";
     let caught = format!(
         "{functions}exhale tried([1, 2, 3], 1)\nexhale tried([1, 2, 3], 2)\nfor k in 0..3 {{\n  try {{\n    exhale sum([4, 5], k)\n  }} ashtray e {{\n    exhale \"at ${{k}}: ${{e.message}}\"\n  }}\n}}\n"
@@ -110,6 +109,35 @@ fn an_error_in_a_called_function_is_offered_where_it_is_and_at_the_call() {
     // `at` through `pair` is two calls of theirs.
     let (_, (calls, _)) = called(&caught, PLAIN);
     assert!(calls[0] >= 6 && calls[1] >= 4, "{calls:?}");
+}
+
+/// A `try` that the VM keeps no record of ([`Proto::quiet`]) is nothing that a call has to
+/// make: a body calls such a function like any other. An error goes to its catch by where it
+/// was raised, and the bytecode runs that. The body that called goes on behind its call.
+#[test]
+fn a_function_whose_try_needs_no_record_is_a_bodys_to_call() {
+    let half = "pull half(x) {\n  if x % 2 == 1 {\n    cough \"odd ${x}\"\n  }\n  snuff x / 2\n}\n";
+    let tried = "pull tried(x) {\n  try {\n    snuff half(x)\n  } ashtray e {\n    x = len(e.message)\n  }\n  snuff 0 - x\n}\n";
+    let turns = "roll t = 0\nfor i in 0..12 {\n  t = t * 2 + tried(i)\n}\nexhale t\n";
+    let src = format!("{half}{tried}{turns}");
+    script_agrees_under_bodies(&src, 0);
+    for budget in (1..200).step_by(7) {
+        script_agrees_under_bodies(&src, budget);
+    }
+    let (said, (calls, _)) = called(&src, PLAIN);
+    // Twelve calls of each function, and the VM makes the first. `half` comes back with an
+    // error in six turns, and so does `tried`, whose catch is the bytecode's. What `tried`
+    // calls in the first turn, which is the VM's own, its body calls.
+    assert_eq!(calls, [10, 12, 0], "{said}");
+    // One with a `finally` has records, and is the VM's to call. So a body calls `half` alone.
+    let kept = tried.replace(
+        "  }\n  snuff 0 - x",
+        "  } finally {\n    x += 0\n  }\n  snuff 0 - x",
+    );
+    let src = format!("{half}{kept}{turns}");
+    assert_eq!(script_agrees_under_bodies(&src, 0), said);
+    let (_, (calls, _)) = called(&src, PLAIN);
+    assert_eq!(calls, [5, 6, 0]);
 }
 
 /// The budget ends inside a call whose caller is in a loop, and nothing was asked
@@ -284,8 +312,10 @@ fn a_function_whose_frame_is_more_than_registers_is_the_vms_to_call() {
     // keeps.
     let plain = of("  snuff x\n");
     let a_loop = of("  roll s = 0\n  for k in 0..x {\n    s += k\n  }\n  snuff s\n");
-    // A try, a register a closure shares, and an open burn.
+    // So is a frame with a try whose errors are found by where they were raised.
     let a_try = of("  try {\n    snuff x\n  } ashtray e {\n    snuff 0\n  }\n");
+    // A try that the VM has a record of, a register a closure shares, and an open burn.
+    let a_finally = of("  try {\n    snuff x\n  } finally {\n    x += 1\n  }\n");
     let shared = of("  roll n = x\n  stick g = pack() => n\n  n = n + 1\n  snuff g()\n");
     let a_burn = of("  burn {\n    snuff x\n  }\n");
     // And a caller with a shared register, whose calls take cells away.
@@ -293,7 +323,8 @@ fn a_function_whose_frame_is_more_than_registers_is_the_vms_to_call() {
     for (what, src, calls) in [
         ("registers alone", &plain, 4),
         ("a loop", &a_loop, 4),
-        ("a try", &a_try, 0),
+        ("a try", &a_try, 4),
+        ("a try with a finally", &a_finally, 0),
         ("a shared register", &shared, 0),
         ("a burn", &a_burn, 0),
         ("a caller with a shared register", &caller, 0),

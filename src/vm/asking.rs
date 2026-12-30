@@ -68,9 +68,13 @@ pub(crate) enum Whom {
     /// A compiler, by this. `None` is a question that could not be asked.
     ACompiler(fn(&Interp, Question) -> Option<Asked>),
     /// Nobody: the tin has an entry, and the run takes it at the first sample
-    /// it would ask at. For the suites, which have a run go over to its native
-    /// code at every place it can.
-    TheTin(fn(&[u8; 32]) -> Option<Entry>),
+    /// it would ask at, and once more, as a build of its own, `again` samples
+    /// later where that isn't 0. For the suites, which have a run go over to its
+    /// native code at every place it can, and from one build to the next.
+    TheTin {
+        entry: fn(&[u8; 32]) -> Option<Entry>,
+        again: u64,
+    },
 }
 
 /// What a run asks about.
@@ -215,11 +219,17 @@ pub(super) fn at_a_sample(interp: &mut Interp, program: &Rc<Program>, frames: &[
                 }
             }
         }
-        Whom::TheTin(entry) => {
-            interp.asks = None;
+        Whom::TheTin { entry, again } => {
+            interp.asks = (again != 0).then_some(Asks {
+                whom: Whom::TheTin { entry, again: 0 },
+                ..asks
+            });
+            if let Some(table) = interp.samples.as_deref_mut() {
+                table.asking.next = taken.saturating_add(again);
+            }
             let module = interp.sampling().map(|(_, _, module)| module);
             if let Some(entry) = module.and_then(|module| entry(&module)) {
-                take(interp, program, entry);
+                go_on_in(interp, program, entry);
             }
         }
     }
@@ -311,9 +321,6 @@ fn ask(
 /// The program goes on with the native code that came, where it is another
 /// build than the one it has: then this is `true`.
 fn take(interp: &mut Interp, program: &Rc<Program>, entry: Entry) -> bool {
-    let Some((_, _, module)) = interp.sampling() else {
-        return false;
-    };
     // The same build is not taken twice. One that holds a body to be tried
     // is another than the one without it, though both are of one profile.
     let to_try = entry
@@ -323,6 +330,14 @@ fn take(interp: &mut Interp, program: &Rc<Program>, entry: Entry) -> bool {
     if built(interp) == Some(entry.built) && to_try == program.tries() {
         return false;
     }
+    go_on_in(interp, program, entry)
+}
+
+/// The program goes on with this native code, whatever it has.
+fn go_on_in(interp: &mut Interp, program: &Rc<Program>, entry: Entry) -> bool {
+    let Some((_, _, module)) = interp.sampling() else {
+        return false;
+    };
     let Entry {
         head,
         built,
