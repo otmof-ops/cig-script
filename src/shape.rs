@@ -1827,6 +1827,16 @@ impl Entries {
         }
     }
 
+    /// The keys of a row, first to last, as they lie: one list for all maps of a shape, and
+    /// one for all that came with the same data. `None` for a table.
+    #[inline]
+    pub(crate) fn row_keys(&self) -> Option<&[Key]> {
+        match self.table() {
+            Some(_) => None,
+            None => self.beside().keys().get(..self.row().len()),
+        }
+    }
+
     /// Every key, first to last.
     #[inline]
     pub fn keys(&self) -> Keys<'_> {
