@@ -54,7 +54,7 @@ footer         80 bytes, at the body's end
 | 0 | 8 | magic, ASCII `CIGNATV1` |
 | 8 | 4 | format version: `4` |
 | 12 | 4 | architecture: `1` x86-64, `2` aarch64 |
-| 16 | 4 | interface version: `15` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
+| 16 | 4 | interface version: `16` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
 | 20 | 4 | code length |
 | 24 | 4 | entry count |
 | 28 | 4 | site count |
@@ -454,7 +454,8 @@ and raise no error. So none of them is given a
 register's number, nothing has to be in the frame that the body has in the
 machine's registers, and everything in view stands. A body fills a new block by
 itself: the values, each that owns memory with a holder counted for it, then how
-many there are, and for a map the shape that its literal's cell has. `src/block.rs`
+many there are, and for a map the shape that its literal's cell has. The items of a
+new block with room for 32 or fewer lie in the block itself. `src/block.rs`
 says where all of that lies, and in which order it is written. What a body lets
 go of lies in a register or in `ctx.slots`, never in a list or a map: the value
 may be the last holder of that very list. So where it puts a value in the place

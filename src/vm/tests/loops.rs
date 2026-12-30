@@ -253,7 +253,7 @@ fn the_first_tier_copies_the_item_and_drops_what_the_variable_held() {
     (w[1], w[2], w[3]) = (list, Value::Int(0), old);
     let counts = || {
         (
-            Rc::strong_count(&list_rc),
+            List::strong_count(&list_rc),
             Text::count(&a_rc),
             Text::count(&b_rc),
             Text::count(&old_rc),
@@ -515,9 +515,9 @@ fn start_walk() -> (Rc<Program>, DecodedInstr) {
 }
 
 /// The list `v` is, as the handle that holds it.
-fn list_of_value(v: &Value) -> crate::value::List {
+fn list_of_value(v: &Value) -> List {
     match v {
-        Value::List(l) => Rc::clone(l),
+        Value::List(l) => List::clone(l),
         other => panic!("no list: {}", other.repr()),
     }
 }
@@ -553,8 +553,8 @@ fn a_loop_that_runs_again_writes_its_snapshot_over_its_last_one() {
                 regs[2] = Value::Int(77);
             }
             let (was_w, was_s) = (
-                Rc::as_ptr(&list_of_value(&w[1])),
-                Rc::as_ptr(&list_of_value(&s[1])),
+                List::address(&list_of_value(&w[1])),
+                List::address(&list_of_value(&s[1])),
             );
             assert_eq!(second_tier(&mut *w, proto, &d), Some(1), "{what}");
             assert_eq!(second_tier(&mut s[..], proto, &d), Some(1), "{what}");
@@ -564,10 +564,14 @@ fn a_loop_that_runs_again_writes_its_snapshot_over_its_last_one() {
                 assert_eq!(got, want, "{what}: the snapshot");
                 assert_eq!(regs[2].repr(), "0", "{what}: the index");
                 // The loop's own list, and not the source's.
-                assert_eq!(Rc::as_ptr(&kept), was, "{what}: the last run's list again");
-                assert!(!Rc::ptr_eq(&kept, &list_of_value(&source)), "{what}");
                 assert_eq!(
-                    Rc::strong_count(&kept),
+                    List::address(&kept),
+                    was,
+                    "{what}: the last run's list again"
+                );
+                assert!(!List::ptr_eq(&kept, &list_of_value(&source)), "{what}");
+                assert_eq!(
+                    List::strong_count(&kept),
                     2,
                     "{what}: the register and this test"
                 );
@@ -599,10 +603,10 @@ fn a_loops_list_gives_back_the_room_of_a_walk_far_longer_than_this_one() {
     ] {
         let mut w: Box<Window> = Box::new(std::array::from_fn(|_| Value::Null));
         (w[0], w[1]) = (ints(now), ints(had));
-        let was = Rc::as_ptr(&list_of_value(&w[1]));
+        let was = List::address(&list_of_value(&w[1]));
         assert_eq!(second_tier(&mut *w, proto, &d), Some(1));
         let kept = list_of_value(&w[1]);
-        assert_eq!(Rc::as_ptr(&kept), was, "{had}, {now}: the same list");
+        assert_eq!(List::address(&kept), was, "{had}, {now}: the same list");
         assert_eq!(kept.borrow().len(), now, "{had}, {now}");
         assert_eq!(kept.borrow().capacity(), has, "{had}, {now}");
     }
@@ -629,10 +633,10 @@ fn a_snapshot_something_else_holds_is_left_as_it_is() {
     let mut w: Box<Window> = Box::new(std::array::from_fn(|_| Value::Null));
     (w[0], w[1]) = (source.clone(), last);
     assert_eq!(second_tier(&mut *w, proto, &d), Some(1));
-    assert_eq!(Value::List(Rc::clone(&held)).repr(), "[7, \"kept\"]");
-    assert_eq!(Rc::strong_count(&held), 1, "the register let go of it");
+    assert_eq!(Value::List(List::clone(&held)).repr(), "[7, \"kept\"]");
+    assert_eq!(List::strong_count(&held), 1, "the register let go of it");
     let made = list_of_value(&w[1]);
-    assert!(!Rc::ptr_eq(&made, &held) && !Rc::ptr_eq(&made, &list_of_value(&source)));
+    assert!(!List::ptr_eq(&made, &held) && !List::ptr_eq(&made, &list_of_value(&source)));
     assert_eq!(w[1].repr(), "[1]");
     // A loop over its own last snapshot (a module's doing, again): the
     // source is held twice, so it is read and a list of its own made.
@@ -644,7 +648,7 @@ fn a_snapshot_something_else_holds_is_left_as_it_is() {
         (w[0].repr(), w[1].repr()),
         ("[4, 5]".to_string(), "[4, 5]".to_string())
     );
-    assert!(!Rc::ptr_eq(&list_of_value(&w[0]), &list_of_value(&w[1])));
+    assert!(!List::ptr_eq(&list_of_value(&w[0]), &list_of_value(&w[1])));
 }
 
 #[test]

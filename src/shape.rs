@@ -87,6 +87,7 @@
 
 mod table;
 
+use crate::held::{Kind, New, Part, Row};
 use crate::value::{Text, Value};
 use indexmap::IndexMap;
 use std::cell::{Cell, RefCell};
@@ -636,6 +637,13 @@ const FEW: usize = 8;
 /// about 950 as a table. A field's name is rarely this long.
 const SHORT: usize = 24;
 
+/// How many entries a script's `{}` has room for in its own block. Such a map is a
+/// record that gets its fields one after another, or a dictionary: with room for four
+/// an object of three fields is made in one block and not in two, which takes 0.90 of
+/// the time. One that stays empty has the room for nothing, 64 bytes. (A `[]` has none:
+/// lists that stay empty are many, the children of every leaf.)
+pub const FIRST: usize = 4;
+
 /// The room a map's table is made with when it leaves the row: what a
 /// table of twice the row's slots holds before it grows.
 const SPILL: usize = RECORD + RECORD * 3 / 4;
@@ -774,24 +782,6 @@ pub(crate) fn takes(at: usize, key_len: usize) -> bool {
     at < FEW || (at < RECORD && key_len <= SHORT)
 }
 
-/// `row.push(value)`. The room is asked for first: where there is some, nothing
-/// can fail any more once the value is made, and its two words go straight to their
-/// places. By way of the stack they are written one by one and read back as one, and
-/// the processor waits for that.
-#[inline(always)]
-pub(crate) fn push(row: &mut Vec<Value>, value: Value) {
-    if row.len() < row.capacity() {
-        row.push(value);
-    } else {
-        push_and_grow(row, value);
-    }
-}
-
-#[inline(never)]
-fn push_and_grow(row: &mut Vec<Value>, value: Value) {
-    row.push(value);
-}
-
 /// The key a map takes for `name`: the string the caller holds, or one
 /// made of the text.
 #[inline]
@@ -830,16 +820,23 @@ fn key_of(name: &str, held: Option<&Key>) -> Key {
 ///    the tree, one that puts a value where a key already is leaves it, and
 ///    anything else drops it.
 ///
-/// Its layout is stated, because native code finds a record's values and
-/// its shape by it ([`cig_native::block`]).
-#[repr(C)]
-pub struct Entries {
-    /// The values of a map that is a row, in the order its keys came. Empty
-    /// where the map is a table.
-    row: Vec<Value>,
-    beside: Beside,
-    /// The end of this map's drop ([`crate::drops`]): the last field.
-    _leave: crate::drops::Leave,
+/// A map's row ([`Row`]) and what it has beside it lie in one block, which its
+/// holders point to ([`crate::held`]). Its layout is stated, because native code
+/// finds a record's values and its shape by it ([`cig_native::block`]). There is
+/// an `Entries` in such a block and nowhere else: a map that is being made is a
+/// [`NewEntries`], which has a block already.
+pub type Entries = Part<AMap>;
+
+/// A map that nobody has yet but who makes it.
+pub type NewEntries = New<AMap>;
+
+/// A block that is a map's. Its row has no more than [`RECORD`] values, so its
+/// numbers are short.
+pub enum AMap {}
+
+impl Kind for AMap {
+    type Beside = Beside;
+    type Width = u32;
 }
 
 /// What a map has beside its row: the word that says who has its keys, or the
@@ -856,7 +853,7 @@ pub struct Entries {
 /// or behind no more than three bytes, lies four bytes in.
 #[repr(u8)]
 #[derive(Clone)]
-enum Beside {
+pub enum Beside {
     /// The keys are those of this shape. The one of a map with no key is
     /// [`EMPTY`].
     Shape { shape: u32 },
@@ -1022,7 +1019,7 @@ impl DataKeys {
 
 /// The keys of a row that has no shape. Maps that came with the same keys share
 /// one list.
-struct List(Vec<Key>);
+pub struct List(Vec<Key>);
 
 impl Clone for List {
     /// A list that maps share is copied where one of them is about to change
@@ -1034,62 +1031,22 @@ impl Clone for List {
     }
 }
 
-// What native code is compiled against, as far as cig's own types decide it:
-// the row is the first thing in a map, its shape lies where the constant
-// says, four bytes into what the map has beside it, and a row is values and
-// nothing between them. Each kind of what is beside it is asked for its shape's
-// place before native code runs, and so is where the library puts a vector's
-// words and a cell's flag ([`agrees`]).
+// What native code is compiled against, as far as it is decided here: a map's
+// shape lies four bytes into what the map has beside its row, whichever kind that
+// is ([`Beside::shape`] is asked for each by a test), and a row is values and
+// nothing between them.
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use cig_native::block;
-    use std::mem::offset_of;
-    assert!(offset_of!(Entries, row) == 0);
-    assert!(block::ROOM + offset_of!(Entries, beside) + 4 == block::SHAPE);
     assert!(STEP == block::ENTRY);
     assert!(block::ENTRY_VALUE == 0);
 };
 
-/// Whether a map's block lies as native code reads it, whatever the map has
-/// beside its row. The ones this looks at are no script's maps: what they say
-/// need not hold ([`Entries::holds`]), and the thread's tree is not asked.
-pub(crate) fn agrees() -> bool {
-    let keys = || ["a", "b"].map(Text::from).into();
-    let kinds = [
-        Beside::NEW,
-        Beside::Shape { shape: 7 },
-        Beside::DATA,
-        Beside::of_keys(keys()),
-        Beside::of_table(Table::with_capacity(1)),
-    ];
-    kinds.into_iter().all(|beside| {
-        let mut row = Vec::with_capacity(5);
-        row.extend([Value::Null, Value::Null]);
-        let said = (row.as_ptr().cast(), row.capacity(), row.len());
-        let map = Rc::new(RefCell::new(Entries {
-            row,
-            beside,
-            _leave: crate::drops::Leave::new(),
-        }));
-        let shape: *const u32 = map.borrow().beside.shape();
-        cig_native::block::agrees(&map, said) && cig_native::block::says_shape(&map, shape)
-    })
-}
-
-impl Default for Entries {
-    fn default() -> Entries {
-        Entries::new()
-    }
-}
-
 impl Entries {
     /// No entries: the root shape.
-    pub fn new() -> Entries {
-        Entries {
-            row: Vec::new(),
-            beside: Beside::NEW,
-            _leave: crate::drops::Leave::new(),
-        }
+    #[allow(clippy::new_ret_no_self)]
+    pub fn new() -> NewEntries {
+        NewEntries::with_room(0)
     }
 
     /// Whether what always holds of a map holds of this one. Asked where a map
@@ -1119,25 +1076,30 @@ impl Entries {
         self.beside.table_mut()
     }
 
-    /// No entries, with room for `n` in one block. Room for more than a
-    /// row holds makes the table at once, and so a map with no shape.
-    pub fn with_capacity(n: usize) -> Entries {
-        let mut made = Entries::new();
-        made.make_room(n);
-        made
+    /// No entries, with room for `n` in the map's own block. Room for more
+    /// than a row holds makes the table at once, and so a map with no shape.
+    #[inline(always)]
+    pub fn with_capacity(n: usize) -> NewEntries {
+        if n > RECORD {
+            return Entries::table_of(n);
+        }
+        NewEntries::with_room(n)
     }
 
-    /// Give a new map the room [`Entries::with_capacity`] makes one with:
-    /// for a map that is made where it will lie. (It has none yet, so its row
-    /// is a new one of that room, and not one that grows: what lists grow by
-    /// stays with the lists, in the compiler's eyes too.)
-    #[inline]
-    pub fn make_room(&mut self, n: usize) {
-        if n > RECORD {
-            self.beside = Beside::of_table(Table::with_capacity(n));
-        } else {
-            self.row = Vec::with_capacity(n);
-        }
+    /// The map of a literal with `n` entries, which are put into it next. One that is
+    /// written with none, `{}`, is mostly about to get some, and has room for
+    /// [`FIRST`].
+    #[inline(always)]
+    pub fn of_literal(n: usize) -> NewEntries {
+        Entries::with_capacity(if n == 0 { FIRST } else { n })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn table_of(n: usize) -> NewEntries {
+        let mut made = Entries::new();
+        made.beside = Beside::of_table(Table::with_capacity(n));
+        made
     }
 
     /// The room a row has, and `None` of a table: for tests outside
@@ -1163,9 +1125,11 @@ impl Entries {
     /// keys ask the tree nothing while they are put. It gets its shape when
     /// somebody asks ([`Entries::read_by_name`]). One left empty has none
     /// either; [`Entries::clear`] makes it the new map a script's `{}` is.
-    pub fn unshaped(n: usize) -> Entries {
-        let mut made = Entries::new();
-        made.for_data(n);
+    pub fn unshaped(n: usize) -> NewEntries {
+        let mut made = Entries::with_capacity(n);
+        if let Beside::Shape { .. } = made.beside {
+            made.beside = Beside::DATA;
+        }
         made
     }
 
@@ -1173,8 +1137,10 @@ impl Entries {
     /// it will lie.
     #[inline]
     pub fn for_data(&mut self, n: usize) {
-        self.make_room(n);
-        if let Beside::Shape { .. } = self.beside {
+        if n > RECORD {
+            self.beside = Beside::of_table(Table::with_capacity(n));
+        } else {
+            self.row.reserve_exact(n);
             self.beside = Beside::DATA;
         }
     }
@@ -1211,14 +1177,11 @@ impl Entries {
         }
     }
 
-    /// A map from data that came with these keys, and with `values` under them, one for each.
+    /// A map from data that came with these keys, and with `values` under them, one for each:
+    /// it is the block that they were put together in.
     #[inline(always)]
-    pub fn came_with(keys: &DataKeys, values: Vec<Value>) -> Entries {
-        let map = Entries {
-            row: values,
-            beside: keys.beside(),
-            _leave: crate::drops::Leave::new(),
-        };
+    pub fn came_with(keys: &DataKeys, values: New<crate::value::AList>) -> NewEntries {
+        let map: NewEntries = values.becomes(keys.beside());
         debug_assert!(map.holds());
         map
     }
@@ -1227,8 +1190,14 @@ impl Entries {
     /// it has that one's shape, or its list of keys.
     pub fn repeats(&mut self, like: &Entries) {
         debug_assert!(self.keys().eq(like.keys()));
+        // The values of two rows lie as they did, whoever has the keys.
+        if self.table().is_none() && like.table().is_none() {
+            self.beside = like.beside.clone();
+            debug_assert!(self.holds());
+            return;
+        }
         let values = match self.table_mut() {
-            None => std::mem::take(&mut self.row),
+            None => self.row.take(),
             Some(many) => {
                 let entries = many.iter_mut();
                 let values = entries.map(|(_, v)| std::mem::replace(v, Value::Null));
@@ -1267,11 +1236,11 @@ impl Entries {
                     shape: NONE,
                     keys: Some(Rc::new(List(keys))),
                 };
-                self.row = values;
+                self.row.put(values);
             }
             theirs => {
                 self.beside = theirs.clone();
-                self.row = values;
+                self.row.put(values);
             }
         }
         debug_assert!(self.holds());
@@ -1285,7 +1254,7 @@ impl Entries {
     pub fn fill_known(
         &mut self,
         to: u32,
-        fill: impl FnOnce(&mut Vec<Value>) -> Option<()>,
+        fill: impl FnOnce(&mut Row<u32>) -> Option<()>,
     ) -> Option<()> {
         debug_assert!(self.row.is_empty() && self.shape() == EMPTY);
         if fill(&mut self.row).is_none() {
@@ -1524,7 +1493,7 @@ impl Entries {
         debug_assert!(self.find_field(name.text()).is_none());
         let shaped = matches!(self.beside, Beside::Shape { .. });
         if shaped && takes(self.row.len(), name.text().len()) {
-            push(&mut self.row, value);
+            self.row.push(value);
             self.goes_on_as(to);
         } else {
             self.push_new(key_of(name.text(), name.held()), value);
@@ -1622,7 +1591,7 @@ impl Entries {
             }
             Given::New(NONE) => (self.push_new(key_of(name, held), value), None),
             Given::New(to) => {
-                push(&mut self.row, value);
+                self.row.push(value);
                 self.goes_on_as(to);
                 (len, None)
             }
@@ -1642,13 +1611,13 @@ impl Entries {
         match &mut self.beside {
             Beside::Table { table, .. } => return table.insert_full(key, value).0,
             Beside::Keys { keys, .. } => {
-                push(&mut self.row, value);
+                self.row.push(value);
                 let room = self.row.capacity().max(FEW);
                 let list = || Rc::new(List(Vec::with_capacity(room)));
                 Rc::make_mut(keys.get_or_insert_with(list)).0.push(key);
             }
             Beside::Shape { shape } => {
-                push(&mut self.row, value);
+                self.row.push(value);
                 let mut keys = keys_with_room(*shape, self.row.capacity().max(FEW));
                 keys.push(key);
                 self.beside = Beside::of_keys(keys);
@@ -1664,7 +1633,7 @@ impl Entries {
     /// map has no shape from then on.
     #[inline(never)]
     fn push_past_row(&mut self, key: Key, value: Value) -> usize {
-        let row = std::mem::take(&mut self.row);
+        let row = self.row.take();
         let keys = match std::mem::take(&mut self.beside) {
             Beside::Keys {
                 keys: Some(keys), ..
@@ -1779,9 +1748,27 @@ impl Entries {
     /// repeats its header. The same keys in the same order have the
     /// same shape, so the new map has this one's, or its list of keys
     /// ([`Entries::fill_like`]); no key is looked for and none is hashed.
-    pub fn like(&self, value: impl FnMut(usize) -> Value) -> Entries {
-        let mut made = Entries::new();
-        made.fill_like(self, (0..self.len()).map(value).collect());
+    pub fn like(&self, mut value: impl FnMut(usize) -> Value) -> NewEntries {
+        if self.table().is_some() {
+            let mut made = Entries::new();
+            made.fill_like(self, (0..self.len()).map(value).collect());
+            return made;
+        }
+        let len = self.row.len();
+        let mut made = NewEntries::with_room(len);
+        let _ = made.row.fill(len, |at| Some(value(at)));
+        made.beside = self.beside.clone();
+        debug_assert!(made.holds());
+        made
+    }
+
+    /// The same entries in a map of its own. They have the same shape, and where
+    /// they have none, one list of keys. A table is copied; its keys are shared.
+    pub fn copied(&self) -> NewEntries {
+        let len = self.row.len();
+        let mut made = NewEntries::with_room(len);
+        let _ = made.row.fill(len, |at| self.row.get(at).map(|v| v.copy()));
+        made.beside = self.beside.clone();
         made
     }
 
@@ -1842,61 +1829,45 @@ impl Entries {
         self
     }
 
-    /// The entries as a map by `String`, the map given up: each key is
+    /// The entries as a map by `String`, the map left with none: each key is
     /// copied. For a caller outside the runtime that wants a map of its
     /// own; inside it a map is walked ([`Entries::iter`]).
-    pub fn into_inner(mut self) -> IndexMap<String, Value> {
+    pub fn into_inner(&mut self) -> IndexMap<String, Value> {
         let mut out = IndexMap::with_capacity(self.len());
-        let row = std::mem::take(&mut self.row);
-        let keys = self.beside.keys().iter();
-        out.extend(keys.map(|k| k.to_string()).zip(row));
-        if let Beside::Table { table, .. } = std::mem::take(&mut self.beside) {
+        let row = self.row.take();
+        let beside = std::mem::take(&mut self.beside);
+        out.extend(beside.keys().iter().map(|k| k.to_string()).zip(row));
+        if let Beside::Table { table, .. } = beside {
             out.extend(table.into_entries().map(|(k, v)| (k.to_string(), v)));
         }
         out
     }
+}
 
-    /// What a drop too deep to drop its children where they are does:
-    /// the entries are handed over whole. A list of keys is as deep as it
-    /// looks, and goes where it is.
-    #[cold]
-    #[inline(never)]
-    fn hand_over(&mut self) {
-        if !self.row.is_empty() {
-            crate::drops::later_all(&mut self.row);
-        }
-        if self.table().is_some() {
-            crate::drops::later_all(&mut self.beside);
-        }
+impl Clone for NewEntries {
+    fn clone(&self) -> NewEntries {
+        self.copied()
     }
 }
 
-impl Drop for Entries {
-    /// A value can be a map, so the entries are dropped no deeper on
-    /// the stack however deep the map is nested ([`crate::drops`]).
-    #[inline(always)]
-    fn drop(&mut self) {
-        if !crate::drops::enter() {
-            self.hand_over();
-        }
-    }
-}
-
-impl From<IndexMap<String, Value>> for Entries {
+impl From<IndexMap<String, Value>> for NewEntries {
     /// Entries made elsewhere: an empty map has the root shape, any
     /// other none (its keys did not come through the tree). Each key is
     /// copied into a string the map holds.
-    fn from(map: IndexMap<String, Value>) -> Entries {
+    fn from(map: IndexMap<String, Value>) -> NewEntries {
         if map.is_empty() {
             return Entries::new();
         }
-        let mut out = Entries::new();
         // A row where a row would have taken each key in its turn. The keys of
         // a map differ: none is looked for.
-        if map.len() <= RECORD && map.keys().skip(FEW).all(|k| k.len() <= SHORT) {
-            let entries = map.into_iter().map(|(k, v)| (Key::from(k), v));
-            let keys;
-            (keys, out.row) = entries.unzip();
+        let is_row = map.len() <= RECORD && map.keys().skip(FEW).all(|k| k.len() <= SHORT);
+        let mut out = NewEntries::with_room(if is_row { map.len() } else { 0 });
+        if is_row {
+            let mut keys = Vec::with_capacity(map.len());
+            for (k, v) in map {
+                keys.push(Key::from(k));
+                out.row.push(v);
+            }
             out.beside = Beside::of_keys(keys);
         } else {
             let mut many = Table::with_capacity(map.len().max(RECORD + 1));
@@ -1910,18 +1881,6 @@ impl From<IndexMap<String, Value>> for Entries {
     }
 }
 
-impl Clone for Entries {
-    /// The same entries have the same shape, and where they have none, one
-    /// list of keys. A table is copied; its keys are shared.
-    fn clone(&self) -> Entries {
-        Entries {
-            row: self.row.clone(),
-            beside: self.beside.clone(),
-            _leave: crate::drops::Leave::new(),
-        }
-    }
-}
-
 impl Extend<(Key, Value)> for Entries {
     /// Each entry as [`Entries::insert`] puts it.
     fn extend<I: IntoIterator<Item = (Key, Value)>>(&mut self, entries: I) {
@@ -1931,9 +1890,9 @@ impl Extend<(Key, Value)> for Entries {
     }
 }
 
-impl FromIterator<(Key, Value)> for Entries {
+impl FromIterator<(Key, Value)> for NewEntries {
     /// Each entry as [`Entries::insert`] puts it into an empty map.
-    fn from_iter<I: IntoIterator<Item = (Key, Value)>>(entries: I) -> Entries {
+    fn from_iter<I: IntoIterator<Item = (Key, Value)>>(entries: I) -> NewEntries {
         let entries = entries.into_iter();
         let mut out = Entries::with_capacity(entries.size_hint().0.min(RECORD));
         out.extend(entries);
@@ -2173,8 +2132,9 @@ impl ExactSizeIterator for ValuesMut<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::value::Map;
 
-    fn record(keys: &[&str]) -> Entries {
+    fn record(keys: &[&str]) -> NewEntries {
         let mut e = Entries::new();
         for (n, k) in keys.iter().enumerate() {
             assert!(e.add_field(k, Value::Int(n as i64)).is_none());
@@ -2641,7 +2601,7 @@ mod tests {
                         .map(|(k, v)| (k.as_str(), v.to_string()))
                         .collect();
                     assert_eq!(read, want, "into_inner");
-                    e = Entries::from(out);
+                    e = NewEntries::from(out);
                     let made = if model.is_empty() { EMPTY } else { NONE };
                     assert_eq!(e.shape(), made, "entries made elsewhere");
                     spilled = a_table_when_made_anew(&model);
@@ -2899,14 +2859,14 @@ mod tests {
     /// its own model after every step, whichever of them was changed.
     fn histories_of_five(rolls: &mut Rolls, keys: &[Key], steps: usize, met: &mut Together) {
         type Model = IndexMap<String, i64>;
-        let mut maps: Vec<(Entries, Model)> = Vec::new();
+        let mut maps: Vec<(NewEntries, Model)> = Vec::new();
         maps.resize_with(5, Default::default);
         let mut n = 0;
         for step in 0..steps {
             n += 100;
             let (at, other) = (rolls.below(5), rolls.below(5));
             let key = &keys[rolls.below(keys.len())];
-            let shares = |maps: &[(Entries, Model)], at: usize| {
+            let shares = |maps: &[(NewEntries, Model)], at: usize| {
                 let mut others = (0..5).filter(|i| *i != at);
                 others.any(|i| maps[i].0.shares_keys_with(&maps[at].0))
             };
@@ -3036,7 +2996,7 @@ mod tests {
                         let filled = made.fill_known(like.shape(), |row| {
                             (n..)
                                 .take(model.len())
-                                .for_each(|n| push(row, Value::Int(n)));
+                                .for_each(|n| row.push(Value::Int(n)));
                             Some(())
                         });
                         assert!(filled.is_some());
@@ -3047,8 +3007,8 @@ mod tests {
                     "a literal with its shape"
                 }
                 _ => {
-                    let e = std::mem::take(&mut maps[at].0);
-                    maps[at].0 = Entries::from(e.into_inner());
+                    let mut e = std::mem::take(&mut maps[at].0);
+                    maps[at].0 = NewEntries::from(e.into_inner());
                     "out and in again"
                 }
             };
@@ -3136,10 +3096,11 @@ mod tests {
 
     #[test]
     fn what_always_holds_of_a_map_is_told_from_what_does_not() {
-        let made = |values: usize, beside: Beside| Entries {
-            row: (0..values as i64).map(Value::Int).collect(),
-            beside,
-            _leave: crate::drops::Leave::new(),
+        let made = |values: usize, beside: Beside| {
+            let mut made = Entries::new();
+            made.row.extend((0..values as i64).map(Value::Int));
+            made.beside = beside;
+            made
         };
         let of = |shape: u32| Beside::Shape { shape };
         let keys = |n| Beside::of_keys((0..n).map(|i| Text::from(format!("k{i}"))).collect());
@@ -3175,12 +3136,10 @@ mod tests {
 
     #[test]
     fn every_kind_of_map_says_its_shape_where_native_code_reads_it() {
-        // By a map of each kind that a script makes, beside those that
-        // `agrees` makes for itself.
-        assert!(agrees());
+        // By a map of each kind there is.
         let mut lost = record(&["x", "y"]);
         lost.shift_remove("x");
-        let many: Entries = (0..40)
+        let many: NewEntries = (0..40)
             .map(|i| (format!("k{i}").into(), Value::Null))
             .collect();
         for (map, shaped) in [
@@ -3191,10 +3150,10 @@ mod tests {
             (many, false),
         ] {
             assert_eq!(map.shape() != NONE, shaped);
-            let map = Rc::new(RefCell::new(map));
+            let map = Map::from(map);
             let word: *const u32 = map.borrow().beside.shape();
-            assert!(cig_native::block::says_shape(&map, word));
-            assert!(!cig_native::block::says_shape(&map, word.wrapping_sub(1)));
+            let at = word as usize - Map::address(&map);
+            assert!(at == cig_native::block::SHAPE || cfg!(target_pointer_width = "32"));
         }
     }
 
@@ -3206,7 +3165,7 @@ mod tests {
             let mut map = Entries::with_capacity(3);
             let filled = map.fill_known(to, |row| {
                 for _ in 0..before {
-                    push(row, Value::Str(Text::clone(&held)));
+                    row.push(Value::Str(Text::clone(&held)));
                 }
                 None
             });
@@ -3218,15 +3177,14 @@ mod tests {
             map.add_field("a", Value::Int(1));
             assert_eq!(map.keys().map(|k| &**k).collect::<Vec<_>>(), ["a"]);
         }
-        // In the block it would have had, as the VM makes one.
-        let given_up = Value::record_with(|map| {
-            map.make_room(3);
-            map.fill_known(to, |row| {
-                push(row, Value::Str(Text::clone(&held)));
-                None
-            })
+        // As the VM fills one, with the values that were there when it gave up.
+        let mut map = Entries::with_capacity(3);
+        let filled = map.fill_known(to, |row| {
+            row.fill(3, |at| (at < 2).then(|| Value::Str(Text::clone(&held))))
         });
-        assert!(given_up.is_none());
+        assert!(filled.is_none() && map.holds());
+        assert_eq!((map.len(), Text::count(&held)), (0, 1));
+        drop(map);
         assert_eq!(Text::count(&held), 1, "what it had is dropped");
     }
 
@@ -3500,7 +3458,7 @@ mod tests {
             let made: IndexMap<String, Value> = (0..n)
                 .map(|i| (format!("m{i}"), Value::Int(i as i64)))
                 .collect();
-            let e = Entries::from(made.clone());
+            let mut e = NewEntries::from(made.clone());
             assert_eq!(
                 e.table().is_some(),
                 n > RECORD,
@@ -3589,8 +3547,11 @@ mod tests {
             let long_first: Vec<Key> = (0..FEW).map(long).chain((0..9).map(short)).collect();
             let long_late: Vec<Key> = (0..FEW).map(short).chain([long(0)]).collect();
             for (keys, table) in [(all_short, false), (long_first, false), (long_late, true)] {
-                assert_eq!(Entries::from(made(keys.clone())).table().is_some(), table);
-                let collected: Entries =
+                assert_eq!(
+                    NewEntries::from(made(keys.clone())).table().is_some(),
+                    table
+                );
+                let collected: NewEntries =
                     keys.iter().map(|k| (Text::clone(k), Value::Null)).collect();
                 assert_eq!(collected.table().is_some(), table);
                 assert_eq!(collected.len(), keys.len());
@@ -3763,10 +3724,10 @@ mod tests {
     }
 
     #[test]
-    fn a_map_is_as_small_as_its_two_stores_make_it() {
-        // The block a map is: its row, the address of what it keeps of its
-        // own, its shape.
-        assert_eq!(std::mem::size_of::<Entries>(), 40);
+    fn what_a_map_has_beside_its_values_is_two_words() {
+        // Which kind it is and its shape, and the address of its keys or its
+        // table.
+        assert_eq!(std::mem::size_of::<Beside>(), 8 + size_of::<usize>());
     }
 
     fn names(shape: u32) -> Vec<String> {
@@ -3872,9 +3833,9 @@ mod tests {
         // Entries made elsewhere came through no tree.
         let mut made = IndexMap::new();
         made.insert("x".to_string(), Value::Null);
-        assert_eq!(Entries::from(made).shape(), NONE);
+        assert_eq!(NewEntries::from(made).shape(), NONE);
         assert_eq!(
-            Entries::from(IndexMap::<String, Value>::new()).shape(),
+            NewEntries::from(IndexMap::<String, Value>::new()).shape(),
             EMPTY
         );
         // A copy has the entries, so it has the shape.
@@ -3927,7 +3888,7 @@ mod tests {
         // the map it would have been.
         let room = MAX_KIDS - kids_of(EMPTY);
         assert!(room > 0, "this thread's root is full");
-        let firsts: Vec<Entries> = (0..MAX_KIDS + 3)
+        let firsts: Vec<NewEntries> = (0..MAX_KIDS + 3)
             .map(|n| {
                 let mut e = Entries::new();
                 e.add_field(&format!("first{n}"), Value::Int(n as i64));
@@ -3952,7 +3913,7 @@ mod tests {
     }
 
     /// A map from data with these keys.
-    fn of_data(keys: &[&str]) -> Entries {
+    fn of_data(keys: &[&str]) -> NewEntries {
         let mut e = Entries::unshaped(keys.len());
         for (n, key) in keys.iter().enumerate() {
             e.insert(Key::from(*key), Value::Int(n as i64));
@@ -4006,7 +3967,7 @@ mod tests {
         e.read_by_name();
         assert_eq!(e.shape(), NONE);
         let elsewhere = ["x", "y"].map(|key| (key.to_string(), Value::Null));
-        let mut e = Entries::from(IndexMap::from(elsewhere));
+        let mut e = NewEntries::from(IndexMap::from(elsewhere));
         assert_eq!(e.shape(), NONE);
         e.read_by_name();
         assert_eq!(e.shape(), written);
