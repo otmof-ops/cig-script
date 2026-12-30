@@ -1,8 +1,8 @@
 [
   {
-    "name": "s3-base",
+    "name": "s3-walk",
     "repository": "cig-script",
-    "commit": "844b226b1d808b479277822b2e11769ab62e3f58",
+    "commit": "33ba5d1b16cb800a7ea16e96f1a34c3fd51a342f",
     "bins": "cig",
     "trained": true,
     "layouts": {
