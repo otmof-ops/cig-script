@@ -1,8 +1,8 @@
 [
     {
-        "name": "pair-sort",
+        "name": "pair-handed",
         "repository": "cig-compile",
-        "commit": "cf0d60dc31754f360bab2fae4d7d4de2273ad508",
+        "commit": "d0caa12224eedecef6480f3ae5900cd0059a0101",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
