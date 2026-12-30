@@ -62,6 +62,15 @@ the release does not publish without one (`tests/release_corpus.rs`,
   9223372036854775807, 2)` has one number. Both went on without an end in every release and
   took memory until the process was ended: the first one's size was reckoned in ints that
   don't hold it, and the second one looked for the number behind the last.
+- **Machine code calls most builtins without a frame** (#388, decision 0048). 109 of the 178
+  builtins and methods are given their arguments and nothing else, and their type says so now.
+  A body calls one with up to three values in the machine's registers, and an error gets its
+  line when the VM has the frame. A text in quotes with up to three parts that aren't
+  constants is put together the same way. And a body asks once where the value under a
+  key of a map lies, for `m[k]`, `m[k] = v`, `m.has(k)`, `m.get(k)` and `m.inc(k)`.
+  Nothing in cig asks for any of this yet; the next CigCompile does.
+  `cig-native`'s interface is 18, so machine code that was made for an older one is made
+  again.
 - **`json.stringify` writes texts by the word** (#388). Each key and each text was looked
   at byte by byte for what JSON writes another way, and copied by a call. Now that goes
   eight bytes at a time, and a short one is written where it belongs in two moves. Long

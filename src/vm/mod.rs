@@ -117,7 +117,10 @@ pub use native::{stack_starts_here, Native, Unit, Worked};
 
 use cig_native::frames::{Frame, Frames, Functions, BUILD, HERE, IN_PLACE, NEW, NO_UPVALUES};
 use cig_native::layout::{self, field_cell, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED};
-use cig_native::{Compare as NativeCompare, Context as NativeCtx, Host};
+use cig_native::{
+    ByKey as NativeByKey, Came as NativeCame, Compare as NativeCompare, Context as NativeCtx, Host,
+    Lies as NativeLies,
+};
 use cig_native::{Item as NativeItem, Record, Stop as NativeStop};
 
 /// `CIG_VM_STATS=1`: instructions executed and time by opcode, written to
@@ -450,14 +453,16 @@ impl Proto {
     }
 
     /// A frame of it holds its registers and nothing beside them: no cell, no
-    /// try, no burn and no nesting, since it has no loop. (One that always ends
-    /// in its first turn has no way back and is a loop all the same.) A body may
-    /// have a call of it in place ([`cig_native::Placed`]).
+    /// record of a try, no burn and no nesting, since it has no loop. (One that
+    /// always ends in its first turn has no way back and is a loop all the
+    /// same.) A body may have a call of it in place ([`cig_native::Placed`]).
+    /// An error in there is offered to its own tries first, once its frame is
+    /// made.
     fn is_bare(&self) -> bool {
         let back = |d: &DecodedInstr| jump_target(d).is_some_and(|to| to <= d.pc as usize);
         self.plain
             && !self.loops
-            && self.handlers.is_empty()
+            && (self.handlers.is_empty() || self.quiet.is_some())
             && self.regions.is_empty()
             && !self.code.iter().flatten().any(back)
     }
@@ -1958,6 +1963,12 @@ impl $Host<'_, '_, '_> {
                     f.pc = pc as usize;
                 }
                 self.an_error_ended_it(pc, inside);
+                if let Some(raised) = &mut self.raised {
+                    // Of a builtin that machine code called: here is where.
+                    if raised.span.is_none_or(|at| at == NOWHERE) {
+                        raised.is_at(span_at(self.proto, pc));
+                    }
+                }
                 Err(self.raised.take().unwrap_or_else(|| {
                     Box::new(
                         internal(format!(
@@ -3117,11 +3128,60 @@ impl Host for $Host<'_, '_, '_> {
         crate::value::repeated(value, times)
     }
 
+    fn at_key(how: NativeByKey, map: &Value, key: &Value) -> NativeLies<Value> {
+        let (Value::Map(map), Value::Str(key)) = (map, key) else {
+            return NativeLies::AnotherWay;
+        };
+        let makes = match how {
+            NativeByKey::Item | NativeByKey::Has | NativeByKey::Get => None,
+            NativeByKey::Inc => Some(Value::Int(0)),
+            NativeByKey::Set => Some(Value::Null),
+        };
+        let found = {
+            let Ok(map) = map.try_borrow() else {
+                return NativeLies::AnotherWay;
+            };
+            let own = how.method().and_then(|name| map.under_a_methods_name(name));
+            if matches!(own, Some(Value::Func(_) | Value::Builtin(_))) {
+                return NativeLies::AnotherWay;
+            }
+            let found = map.get_index_of(key).and_then(|at| map.value_at(at));
+            found.map(std::ptr::from_ref)
+        };
+        let (None, Some(first)) = (found, makes) else {
+            return found.map_or(NativeLies::Nowhere, NativeLies::At);
+        };
+        let Some(mut map) = map.plain_mut() else {
+            return NativeLies::AnotherWay;
+        };
+        let (at, _) = map.insert_full(Text::clone(key), first);
+        let made = map.value_at(at).map(std::ptr::from_ref);
+        made.map_or(NativeLies::AnotherWay, NativeLies::At)
+    }
+
     fn compares(how: NativeCompare, x: &Value, y: &Value) -> Option<bool> {
         match how {
             NativeCompare::Equal => Some(cmp_eq(x, y)),
             NativeCompare::Less => cmp_lt(x, y),
             NativeCompare::LessOrEqual => cmp_le(x, y),
+        }
+    }
+
+    fn builtin(&mut self, which: u32, args: &[Value]) -> NativeCame<Value> {
+        if let Some(parts) = crate::stdlib::parts_by_their_number(which) {
+            let made = made_text(self.program, parts, args);
+            return made.map_or(NativeCame::AnotherWay, NativeCame::Back);
+        }
+        let Some(f) = crate::stdlib::alone_by_its_number(which, args) else {
+            return NativeCame::AnotherWay;
+        };
+        match f(args, NOWHERE) {
+            Ok(value) => NativeCame::Back(value),
+            Err(error) => {
+                self.raised = Some(Box::new(error));
+                self.quick_raised = true;
+                NativeCame::Raised
+            }
         }
     }
 }
@@ -8027,6 +8087,16 @@ fn part_span(proto: &Proto, next: usize, i: usize, span: Span) -> Span {
         .unwrap_or(span)
 }
 
+/// What a builtin is told of its call's position where nobody knows it yet: no text ends in
+/// front of where it begins. The error it raises gets its position from whoever does
+/// ([`Host::builtin`]).
+const NOWHERE: Span = Span {
+    start: usize::MAX,
+    end: 0,
+    line: 0,
+    col: 0,
+};
+
 /// The position of the instruction at `pc` (the function's first token's
 /// when the line table gives none), as the general path takes it.
 #[inline]
@@ -9877,7 +9947,7 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
                 }
             }
             let span = span_of(proto, pc);
-            match (b.func)(interp, argv, span) {
+            match b.run(interp, argv, span) {
                 Ok(v) => {
                     put_result(regs, d.a, v);
                     Some(Ok(next))
@@ -10256,22 +10326,17 @@ fn fast_callb_l<R: FrameRegs + ?Sized>(
         return None;
     }
     let span = span_of(proto, pc);
-    let f = b.func;
     // One operand is handed over where it lies: what the lowering
     // writes. More are copied side by side.
-    let out = match list {
-        [one] => f(
-            interp,
-            std::slice::from_ref(operand(&*regs, &proto.consts, *one)?),
-            span,
-        ),
-        _ => f(
-            interp,
-            &many_side_by_side(&*regs, &proto.consts, list)?,
-            span,
-        ),
+    let many;
+    let args = match list {
+        [one] => std::slice::from_ref(operand(&*regs, &proto.consts, *one)?),
+        _ => {
+            many = many_side_by_side(&*regs, &proto.consts, list)?;
+            &many[..]
+        }
     };
-    match out {
+    match b.run(interp, args, span) {
         Ok(v) => {
             put_result(regs, d.a, v);
             Some(Ok(pc + d.width as usize))
@@ -10321,18 +10386,17 @@ fn fast_callm_l<R: FrameRegs + ?Sized>(
         }
     }
     let span = span_of(proto, pc);
-    let f = b.func;
     // The receiver alone is handed over where it lies: what the
     // lowering writes. With arguments, all are copied side by side.
-    let out = match list {
-        [_] => f(interp, std::slice::from_ref(recv), span),
-        _ => f(
-            interp,
-            &many_side_by_side(&*regs, &proto.consts, list)?,
-            span,
-        ),
+    let many;
+    let args = match list {
+        [_] => std::slice::from_ref(recv),
+        _ => {
+            many = many_side_by_side(&*regs, &proto.consts, list)?;
+            &many[..]
+        }
     };
-    match out {
+    match b.run(interp, args, span) {
         Ok(v) => {
             put_result(regs, d.a, v);
             Some(Ok(pc + d.width as usize))
@@ -10462,6 +10526,23 @@ fn fast_mapof<R: FrameRegs + ?Sized>(
     let made = map_of(proto.sites.get(pc)?, list, regs, &proto.consts)?;
     put_result(regs, d.a, made);
     Some(Ok(pc + d.width as usize))
+}
+
+/// The text that machine code asks for with no frame: `args` are the parts that it has in
+/// registers. `None` where there is no such list, or it wants others.
+#[inline(always)]
+fn made_text(program: &Program, parts: crate::stdlib::Parts, args: &[Value]) -> Option<Value> {
+    let (func, list) = match parts {
+        crate::stdlib::Parts::All => return text_of(args.iter().map(Some)),
+        crate::stdlib::Parts::List(func, list) => (func, list),
+    };
+    let proto = program.funcs.get(func)?;
+    let mut given = args.iter();
+    let part = move |o: &Operand| match o {
+        Operand::Const(k) => proto.consts.get(*k as usize),
+        Operand::Reg(_) => given.next(),
+    };
+    text_of(proto.lists.get(list)?.iter().map(part))
 }
 
 /// `interp.l`'s string: every part read in place, and none written before

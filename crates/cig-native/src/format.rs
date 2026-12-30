@@ -109,8 +109,11 @@ pub const VERSION: u32 = 4;
 /// [`Helpers::captured`](crate::Helpers::captured) says where the value of a cell lies that a
 /// register of the body's own function carries
 /// ([`layout::OWN_CELL`](crate::layout::OWN_CELL)), and a function that has such registers
-/// may have calls in place, which was no body before.
-pub const INTERFACE: u32 = 17;
+/// may have calls in place, which was no body before. Interface 18 has the builtins that look
+/// at nothing but their arguments, called with no frame, and texts put together the same way
+/// ([`Helpers::builtin`](crate::Helpers::builtin)). And it says where the value under a key of
+/// a map lies ([`Helpers::at_key`](crate::Helpers::at_key)).
+pub const INTERFACE: u32 = 18;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64

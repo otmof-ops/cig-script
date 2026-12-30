@@ -3,7 +3,7 @@
 
 //! Global functions.
 
-use super::b;
+use super::{alone, b};
 use crate::diagnostics::{runtime, type_error, Diagnostic, Kind};
 use crate::interp::Interp;
 use crate::syntax::span::Span;
@@ -11,17 +11,17 @@ use crate::value::{expect_int, expect_map, Builtin, Effect, Text, Value};
 use std::io::Read;
 
 pub static GLOBALS: &[Builtin] = &[
-    b("len", Effect::Pure, 1, Some(1), len),
-    b("str", Effect::Pure, 1, Some(1), to_str),
-    b("repr", Effect::Pure, 1, Some(1), repr),
-    b("int", Effect::Pure, 1, Some(1), to_int),
-    b("float", Effect::Pure, 1, Some(1), to_float),
-    b("bool", Effect::Pure, 1, Some(1), to_bool),
-    b("type_of", Effect::Pure, 1, Some(1), type_of),
-    b("range", Effect::Pure, 1, Some(3), range),
-    b("keys", Effect::Pure, 1, Some(1), keys),
-    b("values", Effect::Pure, 1, Some(1), values),
-    b("entries", Effect::Pure, 1, Some(1), entries),
+    alone("len", 1, Some(1), len),
+    alone("str", 1, Some(1), to_str),
+    alone("repr", 1, Some(1), repr),
+    alone("int", 1, Some(1), to_int),
+    alone("float", 1, Some(1), to_float),
+    alone("bool", 1, Some(1), to_bool),
+    alone("type_of", 1, Some(1), type_of),
+    alone("range", 1, Some(3), range),
+    alone("keys", 1, Some(1), keys),
+    alone("values", 1, Some(1), values),
+    alone("entries", 1, Some(1), entries),
     b("assert", Effect::Pure, 1, Some(2), assert),
     b("exit", Effect::Pure, 0, Some(1), exit),
     b("stdin", Effect::Read, 0, Some(0), stdin).only_once(),
@@ -30,7 +30,7 @@ pub static GLOBALS: &[Builtin] = &[
         .only_once(),
 ];
 
-fn len(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+fn len(args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     Ok(Value::Int(match &args[0] {
         Value::Str(s) => Text::characters(s) as i64,
         Value::List(l) => l.borrow().len() as i64,
@@ -44,14 +44,14 @@ fn len(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> 
 /// `str(v)`: `v` as `exhale` shows it. A string is itself, shared; anything
 /// else is written as a part of a text would be ([`crate::value::shown`]).
 /// No `String` is made and dropped.
-fn to_str(_: &mut Interp, args: &[Value], _: Span) -> Result<Value, Diagnostic> {
+fn to_str(args: &[Value], _: Span) -> Result<Value, Diagnostic> {
     Ok(match &args[0] {
         Value::Str(_) => args[0].clone(),
         other => crate::value::shown(other),
     })
 }
 
-fn repr(_: &mut Interp, args: &[Value], _: Span) -> Result<Value, Diagnostic> {
+fn repr(args: &[Value], _: Span) -> Result<Value, Diagnostic> {
     Ok(Value::str(args[0].repr()))
 }
 
@@ -94,7 +94,7 @@ fn plain_int(text: &[u8]) -> Option<i64> {
     Some(if is_less { -int } else { int })
 }
 
-pub(super) fn to_int(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+pub(super) fn to_int(args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     match &args[0] {
         Value::Int(i) => Ok(Value::Int(*i)),
         Value::Float(f) if f.get().is_finite() => int_from_float(f.get(), span),
@@ -121,7 +121,7 @@ pub(super) fn to_int(_: &mut Interp, args: &[Value], span: Span) -> Result<Value
     }
 }
 
-pub(super) fn to_float(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+pub(super) fn to_float(args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     match &args[0] {
         Value::Int(i) => Ok(Value::float(*i as f64)),
         Value::Float(f) => Ok(Value::Float(*f)),
@@ -137,15 +137,15 @@ pub(super) fn to_float(_: &mut Interp, args: &[Value], span: Span) -> Result<Val
     }
 }
 
-fn to_bool(_: &mut Interp, args: &[Value], _: Span) -> Result<Value, Diagnostic> {
+fn to_bool(args: &[Value], _: Span) -> Result<Value, Diagnostic> {
     Ok(Value::bool(args[0].truthy()))
 }
 
-fn type_of(_: &mut Interp, args: &[Value], _: Span) -> Result<Value, Diagnostic> {
+fn type_of(args: &[Value], _: Span) -> Result<Value, Diagnostic> {
     Ok(Value::str(args[0].type_name()))
 }
 
-fn range(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+fn range(args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let (start, end, step) = match args.len() {
         1 => (0, expect_int(args, 0, "range", span)?, 1),
         2 => (
@@ -179,19 +179,19 @@ fn range(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic
     Ok(Value::list((0..count).map(number).collect()))
 }
 
-fn keys(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+fn keys(args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let m = expect_map(args, 0, "keys", span)?;
     let m = m.borrow();
     Ok(Value::list_of(m.keys().map(|k| Value::Str(k.clone()))))
 }
 
-fn values(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+fn values(args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let m = expect_map(args, 0, "values", span)?;
     let m = m.borrow();
     Ok(Value::list_of(m.values().map(|v| v.copy())))
 }
 
-fn entries(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+fn entries(args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let m = expect_map(args, 0, "entries", span)?;
     let m = m.borrow();
     let entry = |(k, v): (&crate::value::Text, &Value)| {
@@ -276,11 +276,10 @@ mod tests {
 
     #[test]
     fn a_range_knows_the_ends_of_the_ints() {
-        let mut interp = Interp::new(crate::burn::Kernel::ephemeral(crate::burn::Mode::Run));
         let (least, most) = (i64::MIN, i64::MAX);
-        let mut of = |args: &[i64]| {
+        let of = |args: &[i64]| {
             let args: Vec<Value> = args.iter().copied().map(Value::Int).collect();
-            match range(&mut interp, &args, Span::default()) {
+            match range(&args, Span::default()) {
                 Ok(list) => list.repr(),
                 Err(e) => e.code.to_string(),
             }
