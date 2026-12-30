@@ -42,7 +42,7 @@ What a compiler that goes wrong costs the run that asked it:
 | never ends | the compile, and a processor until the run ends | the compile |
 | aborts | **the run** | the compile |
 | overflows its stack | **the run** | the compile |
-| eats the memory there is | **the run** | the compile |
+| eats the memory there is | **the run** | the compile (and see section 5: in a container it could be the run) |
 
 ## The decision
 
@@ -124,6 +124,14 @@ Code that was there before stays until the run ends, since a frame may be in it.
 - Where a process is at work still, the run starts no other.
 - **Its time is no sample** of either path (decision 0012): it was on both.
 - A script whose first run got its code this way has no run on the bytecode to hold the next ones to. The fifth run after it is one: three on the native code are held to it, and where they are plainly faster that is all.
+
+**Where memory is short** (added on 30 December 2026). The table above says of a compiler that eats all the memory there is that it costs a run its compile. In a container that wasn't so. The container has a limit for all of its processes together, and when they reach it the kernel ends the largest one, which can be the run: Bounce and Json of Are We Fast Yet ran in 16 and 32 MB with no compiler there, and with one they were ended in 32 and 128. So
+
+- the process that a run leaves to ask, and the compiler it starts, are **the first that the kernel ends** (`oom_score_adj` 1000, which anybody may ask for): the run goes on by its bytecode;
+- it looks **how much is left** before it asks: the least of what the machine has available and what each control group it's in may still take. With less than 256 MB the compiler makes one function at a time. With less than 8 it isn't asked, and no try is counted. (A question takes 9 to 57 MB. One that turns out to need more than there is costs the compiler, and the run goes on.)
+- where a container ends **all** of its processes when it's full (`memory.oom.group`, which Kubernetes sets), 128 MB have to be left.
+
+A person who types `cig cherry warm` waits for the answer: nothing goes first there, and only the number of functions at a time follows the memory.
 
 ### 6. It can be seen, and turned off
 

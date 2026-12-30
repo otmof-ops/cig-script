@@ -1,0 +1,259 @@
+// SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+// SPDX-License-Identifier: FSL-1.1-ALv2
+
+//! How much memory there is for a compiler beside a run (decision 0015, section 5).
+//!
+//! A script may have a container to itself that is hardly larger than it is, and the compiler
+//! its run asks for machine code takes as much memory as the script, or more. When a container
+//! is full the kernel ends one of its processes, and where the container says so all of them
+//! together (`memory.oom.group`, which Kubernetes sets). A script that ran well without a
+//! compiler would end because it has one.
+//!
+//! So whoever starts a compiler that nobody waits for looks here first. Nothing on a run's own
+//! way reads any of this.
+
+/// What there is room for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Room {
+    /// No compiler.
+    None,
+    /// One that makes a function at a time.
+    One,
+    /// One that makes as many as there are processors.
+    Many,
+}
+
+#[cfg(any(test, target_os = "linux"))]
+const MB: u64 = 1 << 20;
+
+/// A question takes 9 to 57 MB with one function at a time (seven scripts, 30 December 2026).
+/// If there isn't enough for one the compiler is what ends ([`goes_first`]), and the run has
+/// lost nothing. With less than this there's no point in trying.
+#[cfg(any(test, target_os = "linux"))]
+const LEAST: u64 = 8 * MB;
+
+/// Where all of a container ends when it's full, it has to be enough.
+#[cfg(any(test, target_os = "linux"))]
+const LEAST_WHERE_ALL_END: u64 = 128 * MB;
+
+/// Six at a time took up to 93 MB for the same questions.
+#[cfg(any(test, target_os = "linux"))]
+const SIDE_BY_SIDE: u64 = 256 * MB;
+
+/// The room there is now. A system that doesn't say has enough.
+pub(crate) fn room() -> Room {
+    #[cfg(target_os = "linux")]
+    {
+        room_by("/proc".as_ref(), "/sys/fs/cgroup".as_ref())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Room::Many
+    }
+}
+
+/// What `proc` and the control groups under `groups` say: the least of what the machine has
+/// available and what each group this process is in may still take. A group's files count
+/// against its limit too, but those nobody uses go by themselves.
+#[cfg(any(test, target_os = "linux"))]
+fn room_by(proc: &std::path::Path, groups: &std::path::Path) -> Room {
+    let read = |file: std::path::PathBuf| std::fs::read_to_string(file).unwrap_or_default();
+    let number = |text: String| text.trim().parse::<u64>().ok();
+    // The number behind a name, in a list of them.
+    let named = |text: String, name: &str| {
+        let mut lines = text.lines().map(str::split_whitespace);
+        let line = lines.find_map(|mut words| (words.next()? == name).then_some(words));
+        line?.next()?.parse::<u64>().ok()
+    };
+    let machine = named(read(proc.join("meminfo")), "MemAvailable:");
+    let mut left = machine.map_or(u64::MAX, |kb| kb.saturating_mul(1024));
+    let mut least = LEAST;
+    // The second version of control groups has one line, `0::/path/of/the/group`. In a
+    // container that is the root of what it sees. One outside of that has `..` in its path,
+    // and then only the root is looked at.
+    let own = read(proc.join("self/cgroup"));
+    let own = own.lines().find_map(|line| line.strip_prefix("0::/"));
+    let own = own.filter(|path| !path.split('/').any(|part| part == ".."));
+    let mut group = groups.join(own.unwrap_or_default());
+    loop {
+        let limit = number(read(group.join("memory.max")));
+        let used = number(read(group.join("memory.current")));
+        if let (Some(limit), Some(used)) = (limit, used) {
+            let files = named(read(group.join("memory.stat")), "inactive_file").unwrap_or(0);
+            left = left.min(limit.saturating_sub(used.saturating_sub(files)));
+            if number(read(group.join("memory.oom.group"))) == Some(1) {
+                least = LEAST_WHERE_ALL_END;
+            }
+        }
+        if group == groups || !group.pop() {
+            break;
+        }
+    }
+    match left {
+        left if left < least => Room::None,
+        left if left < SIDE_BY_SIDE => Room::One,
+        _ => Room::Many,
+    }
+}
+
+/// When memory runs out the kernel ends this process, and whatever it starts, before any
+/// other: nobody waits for its work, and the script beside it goes on without. Anybody may ask
+/// for that, and only with rights for the opposite. A system without this has its own ideas.
+pub(crate) fn goes_first() {
+    #[cfg(target_os = "linux")]
+    let _ = std::fs::write("/proc/self/oom_score_adj", "1000");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    /// A machine's `/proc` and its control groups, as files of a folder.
+    struct Machine(tempfile::TempDir);
+
+    impl Machine {
+        /// So many megabytes are available, and `cgroup` is what the process reads of itself.
+        fn new(available: u64, cgroup: &str) -> Machine {
+            let machine = Machine(tempfile::tempdir().expect("a folder"));
+            let available = available * 1024;
+            let said =
+                format!("MemTotal: 99999999 kB\nMemFree: 1 kB\nMemAvailable:   {available} kB\n");
+            machine.write("proc/meminfo", &said);
+            machine.write("proc/self/cgroup", cgroup);
+            machine
+        }
+
+        fn at(&self, file: &str) -> PathBuf {
+            self.0.path().join(file)
+        }
+
+        fn write(&self, file: &str, text: &str) {
+            let file = self.at(file);
+            std::fs::create_dir_all(file.parent().expect("a folder")).expect("makes it");
+            std::fs::write(file, text).expect("writes");
+        }
+
+        /// A group with a limit, of which so much is used, and so much of that by files, in
+        /// megabytes.
+        fn group(&self, path: &str, limit: Option<u64>, used: u64, files: u64) {
+            let limit = limit.map_or("max".to_string(), |mb| (mb * MB).to_string());
+            let base = Path::new("groups").join(path);
+            let file = |name: &str| base.join(name).display().to_string();
+            self.write(&file("memory.max"), &format!("{limit}\n"));
+            self.write(&file("memory.current"), &format!("{}\n", used * MB));
+            let stat = format!(
+                "anon 5\nfile 7\ninactive_file {}\nactive_file 3\n",
+                files * MB
+            );
+            self.write(&file("memory.stat"), &stat);
+        }
+
+        fn room(&self) -> Room {
+            room_by(&self.at("proc"), &self.at("groups"))
+        }
+    }
+
+    #[test]
+    fn a_machine_with_no_limits_has_what_is_available() {
+        for (available, room) in [
+            (7, Room::None),
+            (8, Room::One),
+            (255, Room::One),
+            (256, Room::Many),
+            (9000, Room::Many),
+        ] {
+            assert_eq!(
+                Machine::new(available, "0::/\n").room(),
+                room,
+                "{available} MB"
+            );
+        }
+    }
+
+    #[test]
+    fn a_container_has_what_its_limit_leaves() {
+        // In its own view its group is the root.
+        for (limit, used, files, room) in [
+            (Some(64), 60, 0, Room::None),
+            (Some(64), 60, 10, Room::One),
+            (Some(64), 56, 0, Room::One),
+            (Some(300), 20, 0, Room::Many),
+            (Some(300), 60, 0, Room::One),
+            (Some(300), 60, 30, Room::Many),
+            (None, 9000, 0, Room::Many),
+            // More than it may have: the kernel is at work on it.
+            (Some(64), 70, 0, Room::None),
+        ] {
+            let machine = Machine::new(9000, "0::/\n");
+            machine.group("", limit, used, files);
+            let room_ = machine.room();
+            assert_eq!(room_, room, "{limit:?} MB, {used} used, {files} by files");
+        }
+    }
+
+    /// Every group above one holds for it, and the tightest says how much is left.
+    #[test]
+    fn a_group_inside_others_has_the_least_of_theirs() {
+        let machine = Machine::new(9000, "0::/a/b/c\n");
+        machine.group("a/b/c", None, 10, 0);
+        machine.group("a/b", Some(1000), 10, 0);
+        machine.group("a", Some(2000), 10, 0);
+        assert_eq!(machine.room(), Room::Many);
+        machine.group("a", Some(2000), 1900, 0);
+        assert_eq!(machine.room(), Room::One);
+        machine.group("a/b/c", Some(20), 10, 0);
+        assert_eq!(machine.room(), Room::None);
+        // One beside it says nothing about it.
+        let machine = Machine::new(9000, "0::/a/b\n");
+        machine.group("a/c", Some(1), 1, 0);
+        assert_eq!(machine.room(), Room::Many);
+    }
+
+    #[test]
+    fn where_all_of_a_container_end_together_more_has_to_be_left() {
+        for (used, room) in [(300, Room::One), (384, Room::One), (385, Room::None)] {
+            let machine = Machine::new(9000, "0::/\n");
+            machine.group("", Some(512), used, 0);
+            machine.write("groups/memory.oom.group", "1\n");
+            assert_eq!(machine.room(), room, "{used} MB used");
+            machine.write("groups/memory.oom.group", "0\n");
+            assert_ne!(
+                machine.room(),
+                Room::None,
+                "{used} MB used, and one ends alone"
+            );
+        }
+    }
+
+    /// A kernel without these files, a file that says something else, a group outside of what a
+    /// container sees, the first version of control groups: enough, unless the machine says no.
+    #[test]
+    fn what_nobody_says_is_enough() {
+        let nothing = tempfile::tempdir().expect("a folder");
+        let (proc, groups) = (nothing.path().join("proc"), nothing.path().join("groups"));
+        assert_eq!(room_by(&proc, &groups), Room::Many);
+        let machine = Machine::new(9000, "0::/\n");
+        machine.write("groups/memory.max", "a lot\n");
+        machine.write("groups/memory.current", "\n");
+        assert_eq!(machine.room(), Room::Many);
+        let machine = Machine::new(9000, "4:memory:/docker/x\n");
+        assert_eq!(machine.room(), Room::Many);
+        let machine = Machine::new(9000, "0::/../../other\n");
+        machine.write("other/memory.max", "1\n");
+        machine.write("other/memory.current", "1\n");
+        assert_eq!(machine.room(), Room::Many);
+        machine.group("", Some(20), 10, 0);
+        assert_eq!(
+            machine.room(),
+            Room::None,
+            "and its root holds all the same"
+        );
+    }
+
+    /// The real files, which nobody can say anything about but that they are read.
+    #[test]
+    fn this_machine_says_something() {
+        let _ = room();
+    }
+}
