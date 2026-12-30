@@ -383,6 +383,37 @@ impl BodyEntry {
         self.calls.as_deref()
     }
 
+    /// What machine code does that has the VM run each of the function's instructions and
+    /// counts the steps itself: it goes on from `pc` until it has no more of them, or the VM
+    /// says that it isn't to.
+    #[cfg(test)]
+    fn goes_on<H: Host>(&self, mut pc: u32, ctx: &mut Context, host: &mut H) -> Stop {
+        loop {
+            let d = match self.at(pc as usize) {
+                Some(at) => self.taken[at as usize].expect("a way in").0,
+                None => {
+                    let between = self.between().expect("no loop runs in a body's turn");
+                    between.code[pc as usize].expect("an instruction")
+                }
+            };
+            let next = pc + d.width;
+            if d.op == Op::STEPS {
+                let steps = i64::from(d.b_u);
+                if ctx.steps_left < steps {
+                    return Stop::At(pc);
+                }
+                ctx.steps_left -= steps;
+                pc = next;
+                continue;
+            }
+            match host.run(ctx, pc, next) {
+                // What it leaves to the driver, as a return, it stops at.
+                Stop::At(on) if on != pc => pc = on,
+                stop => return stop,
+            }
+        }
+    }
+
     /// The pc of the instruction after the one at `pc`: one word on, or two
     /// where the word there starts none.
     #[cfg(test)]
@@ -1460,11 +1491,11 @@ impl Native {
                     };
                     body.calls = Some(Box::new(calls));
                 }
+                body.give(self.slice.get());
                 #[cfg(test)]
                 if self.every_pc {
                     return Some(body);
                 }
-                body.give(self.slice.get());
                 // A compiled program's bodies are in its one mapping,
                 // each at its index in the tables: there is nothing to
                 // load. A body of an entry is read, checked, sealed and
@@ -1726,6 +1757,9 @@ impl Native {
                             2 => Stop::Raised(pc),
                             _ => host.run(ctx, pc, pc.saturating_add(1)),
                         };
+                    }
+                    if GOES_ON.with(Cell::get) {
+                        return body.goes_on(pc, ctx, host);
                     }
                     let to = match ONE_AT_A_TIME.with(Cell::get) {
                         true => pc.saturating_add(1),
@@ -2098,6 +2132,8 @@ thread_local! {
     /// back, instead of the rest of the function: the body and the
     /// bytecode then take turns at every instruction.
     pub(crate) static ONE_AT_A_TIME: Cell<bool> = const { Cell::new(false) };
+    /// A test's body goes on by itself ([`BodyEntry::goes_on`]).
+    pub(crate) static GOES_ON: Cell<bool> = const { Cell::new(false) };
     /// The tests' bodies run the instruction they are entered at
     /// through `Host::again`, as a guess that failed, and come back.
     pub(crate) static THROUGH_AGAIN: Cell<bool> = const { Cell::new(false) };
@@ -2553,10 +2589,13 @@ impl Placing {
         };
         let calls = |func: usize| {
             let _ = program.ready(func, Span::default());
-            let of = program.funcs.get(func).filter(|of| of.plain);
-            let code = of.into_iter().flat_map(|of| of.code.iter().flatten());
+            let of = program.funcs.get(func);
+            let code = of.map(|of| of.code.iter().flatten().map(move |d| (of, d)));
             let mut calls = Vec::new();
-            for d in code {
+            for (of, d) in code.into_iter().flatten() {
+                if of.ends_a_cell(d) {
+                    continue;
+                }
                 let named = d.c as usize;
                 let funcs = match d.op {
                     Op::CALLF if program.can_be_in_place(named) => vec![named],
