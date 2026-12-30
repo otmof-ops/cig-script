@@ -123,6 +123,18 @@ everything else is true.
 **Equality.** `==` is structural: lists and maps compare by content, `1 == 1.0`
 is true, `"1" == 1` is false. Functions compare by identity.
 
+**Order.** `sort`, `sort_by`, `min` and `max` never fail: any two values have
+an order. First comes `null`, then `false` and `true`, numbers, strings, lists,
+maps, and functions last. Numbers go by size, ints and floats alike, and a NaN
+goes behind them. Strings go by their characters' code points. A list goes item
+by item, and one that is the start of another goes first; so a list is a key of
+several parts. A map goes by its entries in the order they were put in. What is
+equal keeps the order it had.
+
+```cig
+people.sort_by(pack(p) => [p.city, -p.age])   # by city, the oldest first
+```
+
 ## Declarations and assignment
 
 `roll` declares a variable (a mutable binding); `stick` declares a constant.

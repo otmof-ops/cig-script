@@ -19,11 +19,13 @@ pub mod json;
 mod log;
 mod math;
 mod methods;
+mod order;
 mod pass;
 mod path;
 pub(crate) mod proc;
 mod text;
 mod time;
+mod unique;
 
 use crate::value::{Builtin, Effect, Module, Value};
 use indexmap::IndexMap;
@@ -264,6 +266,10 @@ const SLOT_MAP: u32 = 0x8003;
 
 /// Every number that [`method_slot`] gives is at least this.
 pub const FIRST_SLOT: u32 = SLOT_STR << 16;
+
+/// [`method_slot`] of a list's `push`, which the VM runs without a call where it adds
+/// one item.
+pub const LIST_PUSH: u32 = SLOT_LIST << 16 | methods::PUSH_ROW;
 
 fn slot_kind(recv: &Value) -> Option<(u32, &'static [Builtin])> {
     match recv {

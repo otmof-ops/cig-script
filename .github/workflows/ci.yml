@@ -34,10 +34,11 @@ jobs:
       code_changed: ${{ steps.filter.outputs.code_changed }}
       test_jobs: ${{ steps.filter.outputs.test_jobs }}
     # The test jobs, one row each: the system, the legs the job runs (the steps of `test` are
-    # keyed on them) and its time limit in minutes, about twice what it takes. A system's rows
-    # together are the one job it had: the rows only say which legs share a runner, so that no
-    # job takes longer than a pull request should wait (15 minutes). cargo runs test binaries one
-    # after another, so the way to a shorter job is a second runner, not a flag.
+    # keyed on them) and its time limit in minutes, about twice what it takes: one runner can
+    # take twice as long as the next. A system's rows together are the one job it had: the rows
+    # only say which legs share a runner, so that no job takes longer than a pull request should
+    # wait (15 minutes). cargo runs test binaries one after another, so the way to a shorter job
+    # is a second runner, not a flag.
     #   lint           cargo fmt, cargo clippy
     #   units          the unit tests of every library and binary, the doc tests, the examples
     #   tests-l        the test files named `l*`: `lower_bc` and four short ones
@@ -58,12 +59,12 @@ jobs:
           {"os": "ubuntu-latest",    "legs": ["release-suite"],                                      "minutes": 25},
           {"os": "ubuntu-24.04-arm", "legs": ["lint", "units", "tests-l", "release-run"],            "minutes": 25},
           {"os": "ubuntu-24.04-arm", "legs": ["tests-rest"],                                         "minutes": 20},
-          {"os": "macos-latest",     "legs": ["lint", "units", "release-run"],                       "minutes": 20},
+          {"os": "macos-latest",     "legs": ["lint", "units", "release-run"],                       "minutes": 30},
           {"os": "macos-latest",     "legs": ["tests-l", "tests-rest"],                              "minutes": 20},
           {"os": "macos-15-intel",   "legs": ["units", "tests-l"],                                   "minutes": 45},
           {"os": "macos-15-intel",   "legs": ["tests-rest"],                                         "minutes": 40},
           {"os": "macos-15-intel",   "legs": ["lint", "release-run"],                                "minutes": 35},
-          {"os": "windows-latest",   "legs": ["lint", "units", "release-run"],                       "minutes": 25},
+          {"os": "windows-latest",   "legs": ["lint", "units", "release-run"],                       "minutes": 30},
           {"os": "windows-latest",   "legs": ["tests-l", "tests-rest"],                              "minutes": 25},
           {"os": "windows-11-arm",   "legs": ["lint", "units", "release-run"],                       "minutes": 25},
           {"os": "windows-11-arm",   "legs": ["tests-l", "tests-rest"],                              "minutes": 25}
@@ -137,6 +138,12 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.test_jobs) }}
+    env:
+      # Most of a job with `units` was a few unit tests that go through millions of cases in
+      # code that isn't optimized. With a little optimization the step takes less than half,
+      # its compiler included, and the debug assertions and overflow checks stay on. The other
+      # test files run without it: `deep_values` holds the stack to what unoptimized code takes.
+      CARGO_PROFILE_DEV_OPT_LEVEL: ${{ contains(matrix.legs, 'units') && 1 || 0 }}
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust (pinned by rust-toolchain.toml)

@@ -17,9 +17,9 @@ fn sum() -> (Rc<Program>, DecodedInstr) {
     fast_instr(3, abc(Op::ADD, 2, 0, 1), vec![ret(2)])
 }
 
-fn items_of(v: &Value) -> crate::value::List {
+fn items_of(v: &Value) -> List {
     match v {
-        Value::List(l) => Rc::clone(l),
+        Value::List(l) => List::clone(l),
         other => panic!("no list: {}", other.repr()),
     }
 }
@@ -55,7 +55,7 @@ fn the_second_tier_joins_two_lists_as_the_operator_does() {
                 // A list of its own, with room for exactly its items, and
                 // the two it was made of as they were.
                 let made = items_of(&regs[2]);
-                assert!(!Rc::ptr_eq(&made, &items_of(&l)) && !Rc::ptr_eq(&made, &items_of(&r)));
+                assert!(!List::ptr_eq(&made, &items_of(&l)) && !List::ptr_eq(&made, &items_of(&r)));
                 assert_eq!(made.borrow().capacity(), left.len() + right.len(), "{what}");
                 assert_eq!(
                     (regs[0].repr(), regs[1].repr()),
@@ -76,7 +76,7 @@ fn the_second_tier_joins_two_lists_as_the_operator_does() {
     items_of(&inner).borrow_mut().push(Value::Int(8));
     assert_eq!(w[2].repr(), "[[7, 8], [7, 8]]");
     assert_eq!(
-        Rc::strong_count(&items_of(&inner)),
+        List::strong_count(&items_of(&inner)),
         5,
         "xs, twice the sum, and two here"
     );
@@ -137,6 +137,37 @@ fn lists_joined_in_a_script_are_what_the_tree_walker_joins() {
     ] {
         assert_eq!(script_agrees_under_bodies(src, 0), prints, "{src}");
     }
+}
+
+/// `xs.push(x)` of one item is the second tier's own: it is counted there, the list is
+/// the result, and what it leaves is what the builtin leaves.
+#[test]
+fn one_item_is_pushed_without_a_call_of_the_builtin() {
+    let slot = crate::stdlib::method_slot(&Value::list(Vec::new()), "push");
+    assert_eq!(slot, Some(crate::stdlib::LIST_PUSH));
+    let pushed = || PUSHES.with(std::cell::Cell::get);
+    let before = pushed();
+    let src = "roll xs = []\nfor i in 0..50 {\n  xs.push(i)\n}\nroll ys = xs.push([xs.len()])\nys.push(ys)\nexhale xs.len(), ys.len(), xs.push(1, 2).len(), xs[50], xs[51].len()\nfor x in xs.slice(0, 3) {\n  exhale xs.push(x) == ys, len(xs)\n}\n";
+    let prints = "52 52 54 [50] 54\ntrue 55\ntrue 56\ntrue 57\n";
+    assert_eq!(script_agrees_under_bodies(src, 0), prints);
+    assert!(pushed() - before >= 50, "{} pushes", pushed() - before);
+    // One that is being read is left to the builtin, whose error it is.
+    let mut f = main_fn(2, vec![abc(Op::CALLM, 0, 0, 1), ret(0)]);
+    f.constants = vec![Constant::Str("push".to_string())];
+    let prog = program(&module(f));
+    prog.ready(0, Span::default()).expect("ready");
+    let proto = prog.funcs.get(0).expect("loaded");
+    let d = proto.code[0].expect("an instruction");
+    proto.hints[0].set(crate::stdlib::LIST_PUSH);
+    let mut w: Box<Window> = Box::new(std::array::from_fn(|_| Value::Null));
+    (w[0], w[1]) = (Value::list(vec![Value::Int(1)]), Value::Int(2));
+    let held = items_of(&w[0]);
+    let reading = held.borrow();
+    assert_eq!(second_tier(&mut *w, proto, &d), None);
+    drop(reading);
+    assert_eq!(second_tier(&mut *w, proto, &d), Some(1));
+    assert_eq!(shown(&w[..2]), ["[1, 2]", "2"]);
+    assert_eq!(List::strong_count(&held), 2, "the register and this test");
 }
 
 /// `ms = [{a: 1}, {a: 2}, last]`, then `out.push(ms[i].has("a"))` for
@@ -310,7 +341,7 @@ fn a_move_copies_a_value_of_any_kind_and_lets_go_of_what_the_register_held() {
                     // The very value, not a copy of what it holds.
                     assert!(same(&regs[a], v, &mut Vec::new()), "{what}");
                     if let (Value::List(x), Value::List(y)) = (&regs[a], v) {
-                        assert!(Rc::ptr_eq(x, y), "{what}");
+                        assert!(List::ptr_eq(x, y), "{what}");
                     }
                 }
                 // What the registers held is held by `olds` alone again,
