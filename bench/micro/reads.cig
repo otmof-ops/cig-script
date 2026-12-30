@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# A file as one text and as its lines, short ones and many: it reads itself. The release
+# build is trained on this (decision 0014).
+stick at = ["reads.cig", "bench/micro/reads.cig"].find(pack(p) => fs.exists(p))
+roll found = 0
+roll parts = 0
+for i in 0..60 {
+  stick text = fs.read_text(at)
+  for line in "${text}\r\n".repeat(20).lines() {
+    if line.contains("stick") { found += 1 }
+  }
+  for line in fs.read_lines(at) { parts += line.split(" ").len() }
+}
+exhale found, parts > found

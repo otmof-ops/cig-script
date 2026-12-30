@@ -3856,7 +3856,7 @@ mod with_a_stand_in {
     // start; what follows is the whole way once, and the two things a run
     // owes whoever started it, with the stand-in program.
 
-    /// `sum` turns its loop 250,000 times: 30 samples in one run, which is
+    /// `sum` turns its loop 250,000 times: 500,000 steps in one run, which is
     /// hot enough for a compiler to be asked (`tests/warm.rs` has it too).
     const HOT: &str =
         "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(250000)\n";
@@ -3887,6 +3887,8 @@ mod with_a_stand_in {
             ("CIG_AUTO_LOWER", "on"),
             ("CIG_WARM", warm),
             ("CIG_INTERNAL_WARM_LOG", log.to_str().expect("a path")),
+            // These tests count what a compiler is asked, in order (`tests/warm.rs`).
+            ("CIG_INTERNAL_ONE_BY_ONE", "1"),
         ];
         if let Some(stats) = stats {
             vars.push(("CIG_INTERNAL_NATIVE_STATS", stats.to_str().expect("a path")));

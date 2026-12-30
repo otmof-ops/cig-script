@@ -26,6 +26,7 @@
 //! Native code may come while a call runs. So behind each one it is asked whether what the
 //! next is made with is still what the program has.
 
+use super::feedback;
 use super::native::{self, has_body_room, Has};
 use super::{
     broken, captures_of, fast_run, frame_r0, held_for_a_frame, overwrite, release, Bodied,
@@ -398,7 +399,8 @@ impl Again<'_> {
             if self.is_the_loops(interp, walk) {
                 if let Some(regs) = interp.vm_windows.take() {
                     begun = match self.on_the_loop(interp, regs, walk) {
-                        Ok(()) => return Ok(()),
+                        Ok(Went::All) => return Ok(()),
+                        Ok(Went::Elsewhere) => continue,
                         Err(begun) => Some(begun),
                     };
                 }
@@ -413,6 +415,49 @@ impl Again<'_> {
         }
     }
 
+    /// How many calls the bytecode makes until a sample falls in the function: one that counts
+    /// no step, in a run that takes samples of its program. One at the least.
+    #[inline(always)]
+    fn calls_to_a_sample(&self, interp: &Interp) -> u32 {
+        if !self.proto.uncounted {
+            return u32::MAX;
+        }
+        let quantum = interp.samples_of(Rc::as_ptr(self.program) as usize);
+        let quantum = quantum.map_or(u32::MAX, |n| u32::try_from(n).unwrap_or(u32::MAX));
+        let since = self.proto.since_sampled.get();
+        quantum.saturating_sub(since).max(1)
+    }
+
+    /// The bytecode made `many` calls more.
+    fn count(&self, many: u32) {
+        for calls in [&self.proto.called_back, &self.proto.since_sampled] {
+            calls.set(calls.get().saturating_add(many));
+        }
+    }
+
+    /// The bytecode made `many` calls more, and the sample is taken that is due with them.
+    /// Native code may come here.
+    fn have_run(&self, interp: &mut Interp, many: u32) {
+        let quantum = interp.samples_of(Rc::as_ptr(self.program) as usize);
+        let Some(quantum) = quantum.filter(|_| self.proto.uncounted) else {
+            return;
+        };
+        self.count(many);
+        let since = &self.proto.since_sampled;
+        let Some(rest) = u64::from(since.get()).checked_sub(quantum) else {
+            return;
+        };
+        since.set(u32::try_from(rest).unwrap_or(0));
+        feedback::sample_of_calls(interp, self.program, self.index);
+    }
+
+    /// A recording is on, and the calls are to be carried through it: no `steps` in the
+    /// function would find it.
+    #[inline(always)]
+    fn is_recorded(&self, interp: &Interp) -> bool {
+        self.proto.uncounted && feedback::live(interp)
+    }
+
     /// Native code of the function's own can be entered.
     #[inline(always)]
     pub(super) fn has_a_body(&self) -> bool {
@@ -425,7 +470,7 @@ impl Again<'_> {
     /// 240 before the first.
     fn is_soon_over(&self, many: usize) -> bool {
         let more = (2 * self.proto.code.len()).saturating_sub(3);
-        !self.proto.loops && many.saturating_mul(more) < 60
+        many.saturating_mul(more) < 60 && !self.proto.has_a_loop()
     }
 
     /// How many builds of native code the program had, and what the function has of it now.
@@ -442,26 +487,27 @@ impl Again<'_> {
         let proto = self.proto;
         let quick = proto.plain && proto.reg_count <= REG_WINDOW && proto.strays.get() < STRAYS;
         let quick = quick && (!self.has_a_body() || self.is_soon_over(walk.len() + 1));
+        let quick = quick && !self.is_recorded(interp);
         #[cfg(test)]
         let quick = quick && !super::QUICK_OFF.with(std::cell::Cell::get);
         #[cfg(test)]
-        let quick = quick && !super::feedback::wants_a_driver(interp);
-        #[cfg(not(test))]
-        let _ = interp;
+        let quick = quick && !feedback::wants_a_driver(interp);
         quick
     }
 
     /// The calls on the fast loop, one after another in one frame, as far as each runs from
     /// the function's first instruction to a `ret` with nothing in between that isn't the
-    /// loop's. The one that doesn't has begun.
+    /// loop's, and up to the next sample. The one that doesn't has begun.
     #[inline(never)]
     fn on_the_loop(
         self,
         interp: &mut Interp,
         mut regs: Box<Window>,
         walk: &mut Walk<'_>,
-    ) -> Result<(), Begun> {
+    ) -> Result<Went, Begun> {
         let (proto, native) = (self.proto, self.proto.native.get());
+        let most = self.calls_to_a_sample(interp);
+        let is_sampled = most != u32::MAX;
         let captures: &[Capture] = self.closure.map_or(&[], |f| captures_of(f));
         let mut frame = Frame::new(self.index, 0, 0, NO_UPVALUES, 0, 0);
         let (used, mut done) = (proto.reg_count, 0u32);
@@ -486,6 +532,10 @@ impl Again<'_> {
                 let is_the_runs = raised.is_none() && op.is_some_and(|d| d.op == Op::STEPS);
                 let stray = if is_the_runs { 0 } else { A_STRAY };
                 proto.strays.set(marks(done) + stray);
+                // No sample is taken in the middle of a call: one that is due waits.
+                if is_sampled {
+                    self.count(done);
+                }
                 return Err(Begun {
                     regs,
                     nest: frame.nest,
@@ -506,12 +556,21 @@ impl Again<'_> {
                 proto.native.get() == native,
                 "a build came on the fast loop"
             );
-            if walk.gave(v) && walk.next_on(regs.get_mut(..used).unwrap_or_default()) {
+            let goes_on = walk.gave(v);
+            if goes_on && done < most && walk.next_on(regs.get_mut(..used).unwrap_or_default()) {
                 continue;
             }
             proto.strays.set(marks(done));
             interp.vm_windows.put(regs, used);
-            return Ok(());
+            if is_sampled {
+                self.have_run(interp, done);
+            }
+            // With a sample behind this one the next call is made with what there is then.
+            let is_due = done >= most;
+            return Ok(match is_due && goes_on && walk.next() {
+                true => Went::Elsewhere,
+                false => Went::All,
+            });
         }
     }
 
@@ -554,6 +613,7 @@ impl<T: Tier> Machine<'_, T> {
         }
         if let Some(begun) = begun {
             let v = self.goes_on_with(of, begun)?;
+            of.have_run(self.interp, 1);
             if !walk.gave(v) || !walk.next() {
                 return Ok(Went::All);
             }
@@ -563,6 +623,7 @@ impl<T: Tier> Machine<'_, T> {
             }
         }
         loop {
+            let is_recorded = of.is_recorded(self.interp);
             let v = match T::lends(self, of, walk) {
                 Lends::All => return Ok(Went::All),
                 Lends::Begun(from) => {
@@ -571,12 +632,18 @@ impl<T: Tier> Machine<'_, T> {
                     debug_assert!(lent.all(Value::is_null), "the call holds them itself now");
                     self.exec(program, from)?
                 }
-                Lends::Not => self.turn(of, walk)?,
+                Lends::Not => {
+                    let v = self.turn(of, walk)?;
+                    of.have_run(self.interp, 1);
+                    v
+                }
             };
             if !walk.gave(v) || !walk.next() {
                 return Ok(Went::All);
             }
-            if !T::BODIED && program.has_bodies.get() {
+            // The recording is over, and the rest may be the fast loop's.
+            let is_quick = is_recorded && of.is_the_loops(self.interp, walk);
+            if is_quick || (!T::BODIED && program.has_bodies.get()) {
                 return Ok(Went::Elsewhere);
             }
         }
@@ -613,11 +680,16 @@ impl<T: Tier> Machine<'_, T> {
             "the last call's cells"
         );
         self.begins(of);
+        if of.is_recorded(self.interp) {
+            self.recorded(of.program)?;
+            feedback::counts_a_call(self.interp);
+            return self.exec(of.program, Ok(None));
+        }
         // The driver may enter a body somewhere on the way, and looks after cells.
         let quick = proto.plain && !(T::BODIED && of.has_a_body());
         #[cfg(test)]
         let quick = quick
-            && !super::feedback::wants_a_driver(self.interp)
+            && !feedback::wants_a_driver(self.interp)
             && !super::QUICK_OFF.with(std::cell::Cell::get);
         if !quick {
             return self.exec(of.program, Ok(None));
@@ -719,7 +791,7 @@ impl InTurn<BodyHost<'_, '_, '_>> for InItsBody<'_, '_> {
             if host.number != 0 {
                 host.stand(ctx);
             }
-            host.is_in(0);
+            host.is_at(0);
             host.made = Some(self.made);
         }
         self.goes_on = self.walk.gave(v) && self.walk.next();
@@ -759,7 +831,7 @@ impl Machine<'_, Bodied> {
             return Lends::Not;
         }
         #[cfg(test)]
-        if super::feedback::wants_a_driver(self.interp) {
+        if feedback::wants_a_driver(self.interp) {
             return Lends::Not;
         }
         let place = |rows: &[_]| program.calls_in_place(index, rows);
@@ -792,7 +864,8 @@ impl Machine<'_, Bodied> {
             native.opens(&program.functions, index, body);
         }
         self.begins(of);
-        let budget = body.given(native::budget_for(self.interp));
+        // All of the calls have one share of steps, and what they have the VM run takes from it.
+        let (budget, until) = body.share_of(self.interp);
         let left = self.interp.calls_left();
         let depth = i64::try_from(left).unwrap_or(i64::MAX);
         let most = (self.frames.len()).saturating_add(left.min(native::bodies_that_fit()));
@@ -809,8 +882,6 @@ impl Machine<'_, Bodied> {
         ctx.functions = program.functions.first();
         ctx.ways = program.ways.start();
         ctx.letters = program.letters.get();
-        // All of the calls have one share of steps, and what they have the VM run takes from it.
-        let until = { self.interp.steps() }.saturating_add(budget.max(0) as u64);
         let mut host = BodyHost {
             m: self,
             program,

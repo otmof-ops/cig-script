@@ -228,12 +228,13 @@ mod tests {
                     parts.len()
                 );
                 // And where they start: in as many buckets as there are keys, each has
-                // one in the mean, and none has many.
+                // one in the mean, and none has many. Dice put twelve into one of them in
+                // one run of this test in 3,000, and sixteen in one in 400 million.
                 let mut starts = vec![0_u8; 1 << 17];
                 for part in &parts {
                     starts[*part as usize & ((1 << 17) - 1)] += 1;
                 }
-                assert!(starts.iter().all(|n| *n < 12), "{}", keys[1]);
+                assert!(starts.iter().all(|n| *n < 16), "{}", keys[1]);
             }
         }
     }
