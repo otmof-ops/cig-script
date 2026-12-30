@@ -450,14 +450,16 @@ impl Proto {
     }
 
     /// A frame of it holds its registers and nothing beside them: no cell, no
-    /// try, no burn and no nesting, since it has no loop. (One that always ends
-    /// in its first turn has no way back and is a loop all the same.) A body may
-    /// have a call of it in place ([`cig_native::Placed`]).
+    /// record of a try, no burn and no nesting, since it has no loop. (One that
+    /// always ends in its first turn has no way back and is a loop all the
+    /// same.) A body may have a call of it in place ([`cig_native::Placed`]).
+    /// An error in there is offered to its own tries first, once its frame is
+    /// made.
     fn is_bare(&self) -> bool {
         let back = |d: &DecodedInstr| jump_target(d).is_some_and(|to| to <= d.pc as usize);
         self.plain
             && !self.loops
-            && self.handlers.is_empty()
+            && (self.handlers.is_empty() || self.quiet.is_some())
             && self.regions.is_empty()
             && !self.code.iter().flatten().any(back)
     }
