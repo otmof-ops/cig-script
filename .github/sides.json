@@ -1,8 +1,8 @@
 [
     {
-        "name": "pair-handed",
+        "name": "shared-new2",
         "repository": "cig-compile",
-        "commit": "d0caa12224eedecef6480f3ae5900cd0059a0101",
+        "commit": "46f038b50f886fdebe47a1ab6ee96a8a766116da",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
