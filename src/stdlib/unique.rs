@@ -156,7 +156,7 @@ fn number_into(f: f64, into: &mut impl Hasher) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::value::Text;
+    use crate::value::{List, Map, Text};
 
     /// What `unique` did before: each item compared with all that were kept.
     fn one_by_one(items: &[Value]) -> Vec<Value> {
@@ -279,8 +279,8 @@ mod tests {
                 // The very ones, and not others that are equal to them.
                 let same = |(a, b): (&Value, &Value)| match (a, b) {
                     (Value::Str(a), Value::Str(b)) => Text::ptr_eq(a, b),
-                    (Value::List(a), Value::List(b)) => std::rc::Rc::ptr_eq(a, b),
-                    (Value::Map(a), Value::Map(b)) => std::rc::Rc::ptr_eq(a, b),
+                    (Value::List(a), Value::List(b)) => List::ptr_eq(a, b),
+                    (Value::Map(a), Value::Map(b)) => Map::ptr_eq(a, b),
                     _ => a.type_name() == b.type_name(),
                 };
                 assert!(got.iter().zip(&want).all(same), "step {step} from {from}");

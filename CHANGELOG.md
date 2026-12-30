@@ -136,6 +136,16 @@ the release does not publish without one (`tests/release_corpus.rs`,
   through it. `cig-copy` has one that reads eight at once now. `==` and `<` on names of
   47 characters take 0.40 of the cycles they took, sorting 4,000 names 0.51, and
   programs of short texts what they took.
+- **A list and a map are one block** (#388, decision 0036). Each was two: a counted
+  cell of Rust's library, and a vector's memory with the values. Now cig has a
+  counted pointer of its own, and up to 32 values lie behind the head. So what a
+  script makes is taken from the allocator once and given back once. In the interpreter
+  programs that make things take 0.92 of the cycles they took, the twelve of Are We Fast
+  Yet 0.94. Machine code gains more: the word that has a map's shape says by a bit
+  whether the values lie in its block, so whoever knows the shape asks nothing more.
+  Compiled by a CigCompile that goes by that, seven of the twelve take 0.87. One item
+  pushed to a list is no call any more. Native code that was made for an earlier build
+  is made again (`cig-native`'s interface is 16).
 - **Machine code finds a character by itself, and makes a list longer where it lies**
   (#388). Its context says where the texts of one character are (`letters`), and the
   runtime repeats the list of `[null].repeat(n)` in place (`repeated`). Nothing in cig

@@ -40,9 +40,10 @@
 //!   holds a runtime's value type to these constants.
 //! - [`mod@block`]: what native code knows of the block a value points to
 //!   (interface 10): where every kind counts its holders, and where a list's
-//!   and a map's items lie. [`block::agrees`] holds a runtime's lists and
-//!   maps to these constants. And what it writes to a new one that the runtime
-//!   made for it to fill (interface 14).
+//!   and a map's items lie. The runtime's own types are held to these constants
+//!   when it is compiled, and [`block::counts`] and [`block::shares`] hold the
+//!   blocks of Rust's library to them. And what it writes to a new one that the
+//!   runtime made for it to fill (interface 14).
 //! - [`mod@frames`]: the records of the calls a machine is in ([`Frame`]),
 //!   and what machine code leaves there of a call it makes by itself; and a
 //!   row for each function, with the body it may enter so (interface 11). And
