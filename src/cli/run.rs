@@ -674,7 +674,8 @@ impl Drop for Attached {
     fn drop(&mut self) {
         let held = self.module.native_worked();
         let (worked, unit) = (native_worked_line(held), unit_word(held));
-        let mut line = stats_line(self.bodies, worked, self.entries, unit);
+        let line = stats_line(self.bodies, worked, self.entries, unit);
+        let mut line = with_the_carried(line, held);
         if let Some(given_up) = held.map(|worked| worked.given_up).filter(|n| *n > 0) {
             line = format!("{} given_up={given_up}\n", line.trim_end());
         }
@@ -800,8 +801,9 @@ impl LoaderSaid {
 /// the bytecode took it back: right in any run, and what a build from a
 /// profile that lies is held to by cig-compile's differential suite.
 ///
-/// Where the run's trials gave functions up (decision 0017), `given_up` and how
-/// many follow it.
+/// Where machine code left calls to the VM, `carried` and how many follow it
+/// ([`with_the_carried`]), and where the run's trials gave functions up (decision 0017),
+/// `given_up` and how many.
 ///
 /// A compiled program writes the same line ([`Ran`]).
 fn stats_line(
@@ -814,6 +816,16 @@ fn stats_line(
         "attached={bodies} loaded={} entered={entered} steps={steps} refused={refused} entries={entries} unit={unit} closed={closed}\n",
         if loaded { "yes" } else { "no" }
     )
+}
+
+/// `line`, and behind it the calls that the VM made for machine code, if there are any. Such
+/// a call takes some hundred instructions more than one that machine code makes, and
+/// nothing else that a run says shows it: cig-compile holds programs to none.
+fn with_the_carried(line: String, held: Option<crate::vm::Worked>) -> String {
+    match held.map_or(0, |worked| worked.carried) {
+        0 => line,
+        carried => format!("{} carried={carried}\n", line.trim_end()),
+    }
 }
 
 /// A compiled program's run, which says what its native code did when
@@ -846,7 +858,7 @@ impl Drop for Ran {
         let bodies = held.map_or(0, |worked| worked.bodies);
         let entries = held.map_or(0, |worked| worked.entries);
         let line = stats_line(bodies, native_worked_line(held), entries, unit_word(held));
-        append_line(&path, &line);
+        append_line(&path, &with_the_carried(line, held));
     }
 }
 
@@ -5056,6 +5068,19 @@ mod engine_tests {
             stats_line(3, native_worked_line(Some(worked)), 0, "no"),
             "attached=3 loaded=yes entered=2 steps=77 refused=1 entries=0 unit=no closed=0\n"
         );
+        // Calls that the VM made for machine code are said where there are any.
+        let line = |carried| {
+            let held = crate::vm::Worked { carried, ..worked };
+            with_the_carried(
+                stats_line(3, native_worked_line(Some(held)), 0, "no"),
+                Some(held),
+            )
+        };
+        assert_eq!(
+            line(0),
+            stats_line(3, native_worked_line(Some(worked)), 0, "no")
+        );
+        assert!(line(12).ends_with(" closed=0 carried=12\n"), "{}", line(12));
         assert_eq!(
             stats_line(3, native_worked_line(None), 0, "no"),
             "attached=3 loaded=no entered=0 steps=0 refused=0 entries=0 unit=no closed=0\n"

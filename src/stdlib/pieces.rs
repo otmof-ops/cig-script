@@ -14,7 +14,7 @@
 //! - Any other part is a text of its own. It's known to be one byte a character where
 //!   the whole is, so nobody reads it for that again.
 
-use crate::value::{char_str, Text, Value};
+use crate::value::{char_str, part_of, Part, Text, Value};
 use memchr::{memchr, memchr_iter, memmem};
 
 /// In a text of no more bytes, one that's longer than a byte is looked for by its
@@ -109,6 +109,25 @@ pub(super) fn replace(text: &Text, what: &str, with: &str) -> Value {
     })
 }
 
+/// `items` one after another as they are shown, with `sep` between them.
+pub(super) fn joined(items: &[Value], sep: &str) -> Value {
+    // Texts and whole numbers say how long they are, and each is written once, where it stays.
+    let between = |n: usize| Part::Written(if n == 0 { "" } else { sep });
+    let parts = items.iter().enumerate();
+    let parts = parts.flat_map(|(n, v)| [Some(between(n)), part_of(Some(v))]);
+    if let Some(text) = Text::of(parts) {
+        return Value::Str(text);
+    }
+    crate::value::build_str(|out| {
+        for (n, v) in items.iter().enumerate() {
+            if n > 0 {
+                out.push_str(sep);
+            }
+            v.write_display(out);
+        }
+    })
+}
+
 /// `text` in small letters.
 pub(super) fn lower(text: &Text) -> Value {
     if !Text::is_one_byte(text) {
@@ -147,6 +166,52 @@ fn has(text: &str, is: impl Fn(&u8) -> bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_is_joined_as_each_item_is_shown() {
+        let int = Value::Int;
+        let list = |of: &[i64]| Value::list(of.iter().copied().map(int).collect());
+        let known = [
+            Value::str("plain"),
+            Value::str(""),
+            Value::str("\u{e9}t\u{e9} \u{1F6AC}"),
+            Value::str("x".repeat(300)),
+            int(0),
+            int(-7),
+            int(i64::MIN),
+            int(i64::MAX),
+            Value::bool(true),
+            Value::bool(false),
+            Value::Null,
+        ];
+        // How long these are is known when they are written.
+        let others = [
+            Value::float(1.5),
+            Value::float(-0.0),
+            list(&[1, 2]),
+            list(&[]),
+        ];
+        let all: Vec<Value> = known.iter().chain(&others).cloned().collect();
+        let mut seed = 11_u64;
+        let mut random = |limit: usize| {
+            seed = seed * 16_807 % 2_147_483_647;
+            seed as usize % limit
+        };
+        for round in 0..2_000 {
+            let of = if round % 2 == 0 { &known[..] } else { &all[..] };
+            let items: Vec<Value> = (0..random(9))
+                .map(|_| of[random(of.len())].clone())
+                .collect();
+            let sep = ["", ",", ", ", "\u{20ac}", "a longer one between them"][random(5)];
+            let shown: Vec<String> = items.iter().map(Value::display).collect();
+            let want = shown.join(sep);
+            let Value::Str(got) = joined(&items, sep) else {
+                panic!("a text")
+            };
+            assert_eq!(&**got, want);
+            assert_eq!(Text::is_one_byte(&got), want.is_ascii(), "{want}");
+        }
+    }
 
     /// Texts and what to look for in them, all lengths around the edges of a search:
     /// a byte, a block of sixteen or thirty-two, [`NEAR`].
