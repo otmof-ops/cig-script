@@ -1,8 +1,8 @@
 [
     {
-        "name": "s19-base",
+        "name": "s19-all",
         "repository": "cig-compile",
-        "commit": "cdefb1c32b9345ad818e8a8c0d60a4d02c9e103c",
+        "commit": "5f8055c0cd9a6dda3b9c7e4a731f25c7856effba",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
