@@ -49,6 +49,10 @@
 //! map's keys can come from outside (`json.parse`), and a hash with no secret lets
 //! whoever writes the data choose keys that all walk one run of buckets. If keys pile
 //! up all the same, the table goes over to the library's SipHash ([`LONG`]).
+//!
+//! **A method's name is hardly ever a key.** `m.has(k)` calls a function that the map itself
+//! holds under `has`, so somebody has to look for one at each call. The table knows whether
+//! it was ever given a key of such a name ([`METHODS`]). While it wasn't, nobody looks.
 
 use super::hash::{Hashes, Keyed};
 use super::{same, Key};
@@ -164,12 +168,47 @@ pub struct Table<S = Keyed> {
     /// A bucket for each entry that is no gap, and at least as many that
     /// are free. Its length is a power of two.
     index: Box<[u64]>,
-    /// How many entries are no gap.
-    live: usize,
+    /// How many entries are no gap. There are never more than [`MOST`]. (In four bytes, so that
+    /// what follows lies beside it. A block of 88 bytes instead of 80 takes 96 of the allocator's.)
+    live: u32,
+    /// A key came in that is the name of a method of maps ([`METHODS`]).
+    named: bool,
     /// The place of the first entry that is no gap; the block's length
     /// where there is none.
     head: usize,
     hasher: S,
+}
+
+/// The names of a map's methods, as `stdlib` has them.
+const METHODS: [&str; 12] = [
+    "len", "is_empty", "keys", "values", "entries", "has", "get", "set", "remove", "merge", "copy",
+    "inc",
+];
+
+/// For each length that such a name has, the letters that one begins with, a bit for each.
+const FIRST: [u32; 9] = {
+    let mut first = [0; 9];
+    let mut i = 0;
+    while i < METHODS.len() {
+        let name = METHODS[i].as_bytes();
+        first[name.len()] |= 1 << (name[0] % 32);
+        i += 1;
+    }
+    first
+};
+
+/// Whether `key` is one of [`METHODS`]. Asked of each new key, and nearly none gets past
+/// its length and its first letter.
+#[inline(always)]
+fn is_a_methods(key: &str) -> bool {
+    #[cold]
+    #[inline(never)]
+    fn is_one(key: &str) -> bool {
+        METHODS.contains(&key)
+    }
+    let letters = FIRST.get(key.len()).copied().unwrap_or(0);
+    let begins = key.as_bytes().first().map_or(0, |b| 1 << (b % 32));
+    letters & begins != 0 && is_one(key)
 }
 
 impl<S: Hashes + Default> Table<S> {
@@ -181,6 +220,7 @@ impl<S: Hashes + Default> Table<S> {
             live: 0,
             head: 0,
             hasher: S::default(),
+            named: false,
         }
     }
 }
@@ -189,13 +229,13 @@ impl<S: Hashes> Table<S> {
     /// How many entries.
     #[inline(always)]
     pub(super) fn len(&self) -> usize {
-        self.live
+        self.live as usize
     }
 
     /// How many gaps the block holds.
     #[inline(always)]
     fn gaps(&self) -> usize {
-        self.entries.len() - self.live
+        self.entries.len() - self.len()
     }
 
     /// The bucket of `key`, whose hash is `hash`, and its entry's place;
@@ -250,6 +290,12 @@ impl<S: Hashes> Table<S> {
             Ok((_, place)) => Some(place),
             Err(_) => None,
         }
+    }
+
+    /// Whether a key came in that is the name of a method of maps. It may be gone again.
+    #[inline(always)]
+    pub(super) fn has_a_methods_name(&self) -> bool {
+        self.named
     }
 
     /// The place of `key`. A function of its own wherever it is asked
@@ -352,7 +398,7 @@ impl<S: Hashes> Table<S> {
     #[inline(always)]
     fn push(&mut self, key: Key, value: Value, hash: u64, free: usize) -> usize {
         let (mut hash, mut free) = (hash, free);
-        if self.entries.len() >= MOST || (self.live + 1) * 2 > self.index.len() {
+        if self.entries.len() >= MOST || (self.len() + 1) * 2 > self.index.len() {
             self.widen();
             free = self.room(part(hash));
         }
@@ -363,6 +409,7 @@ impl<S: Hashes> Table<S> {
             free = self.room(part(hash));
         }
         let place = self.entries.len();
+        self.named |= is_a_methods(&key);
         self.entries.push((Some(key), value));
         self.live += 1;
         if let Some(slot) = self.index.get_mut(free) {
@@ -397,8 +444,8 @@ impl<S: Hashes> Table<S> {
                 "a map holds no more than {MOST} entries"
             );
         }
-        if (self.live + 1) * 2 > self.index.len() {
-            self.index = anew(&self.index, buckets_for(self.live + 1), |b| b);
+        if (self.len() + 1) * 2 > self.index.len() {
+            self.index = anew(&self.index, buckets_for(self.len() + 1), |b| b);
         }
     }
 
@@ -421,7 +468,7 @@ impl<S: Hashes> Table<S> {
         }
         self.head = self.head.min(self.entries.len());
         let gaps = self.gaps();
-        if gaps > self.live && gaps > HANDFUL {
+        if gaps > self.len() && gaps > HANDFUL {
             self.close_up();
         } else if self.roomy() {
             self.give_back();
@@ -460,7 +507,7 @@ impl<S: Hashes> Table<S> {
     /// Whether the index was made for four times the entries there are.
     #[inline(always)]
     fn sparse(&self) -> bool {
-        buckets_for(self.live) * 4 <= self.index.len()
+        buckets_for(self.len()) * 4 <= self.index.len()
     }
 
     /// Whether the index, or the block's room, is four times what the
@@ -483,7 +530,7 @@ impl<S: Hashes> Table<S> {
                 bucket(part(b), place as usize)
             };
             if self.sparse() {
-                self.index = anew(&self.index, buckets_for(self.live), moved);
+                self.index = anew(&self.index, buckets_for(self.len()), moved);
             } else {
                 for b in self.index.iter_mut().filter(|b| **b != FREE) {
                     *b = moved(*b);
@@ -514,7 +561,7 @@ impl<S: Hashes> Table<S> {
     #[inline(never)]
     fn give_back(&mut self) {
         if self.sparse() {
-            self.index = anew(&self.index, buckets_for(self.live), |b| b);
+            self.index = anew(&self.index, buckets_for(self.len()), |b| b);
         }
         if self.entries.capacity() / 4 > self.entries.len().max(LEAST) {
             self.entries.shrink_to((self.entries.len() * 2).max(LEAST));
@@ -526,7 +573,7 @@ impl<S: Hashes> Table<S> {
     pub(super) fn iter(&self) -> Iter<'_> {
         Iter {
             entries: self.entries.get(self.head..).unwrap_or_default().iter(),
-            left: self.live,
+            left: self.len(),
         }
     }
 
@@ -534,7 +581,7 @@ impl<S: Hashes> Table<S> {
     #[inline]
     pub(super) fn iter_mut(&mut self) -> IterMut<'_> {
         IterMut {
-            left: self.live,
+            left: self.len(),
             entries: self
                 .entries
                 .get_mut(self.head..)
@@ -563,9 +610,9 @@ impl<S: Hashes + Clone> Clone for Table<S> {
                 let place = to.get(place_of(b)).copied().unwrap_or(0);
                 bucket(part(b), place as usize)
             };
-            let mut entries = Vec::with_capacity(self.live);
+            let mut entries = Vec::with_capacity(self.len());
             entries.extend(self.iter().map(|(k, v)| (Some(Key::clone(k)), v.clone())));
-            (entries, anew(&self.index, buckets_for(self.live), moved))
+            (entries, anew(&self.index, buckets_for(self.len()), moved))
         };
         Table {
             entries,
@@ -573,6 +620,7 @@ impl<S: Hashes + Clone> Clone for Table<S> {
             live: self.live,
             head: 0,
             hasher: self.hasher.clone(),
+            named: self.named,
         }
     }
 }
@@ -690,12 +738,12 @@ impl<S: Hashes> Table<S> {
         if !buckets.is_power_of_two() || buckets < LEAST {
             return Err(format!("an index of {buckets} buckets"));
         }
-        if self.live * 2 > buckets {
-            return Err(format!("{} entries in {buckets} buckets", self.live));
+        if self.len() * 2 > buckets {
+            return Err(format!("{} entries in {buckets} buckets", self.len()));
         }
         let live = self.entries.iter().filter(|(k, _)| k.is_some()).count();
-        if live != self.live {
-            return Err(format!("{live} entries counted as {}", self.live));
+        if live != self.len() {
+            return Err(format!("{live} entries counted as {}", self.len()));
         }
         if matches!(self.entries.last(), Some((None, _))) {
             return Err("the block ends with a gap".to_string());
@@ -734,7 +782,7 @@ impl<S: Hashes> Table<S> {
                 walk = (walk + 1) & mask;
             }
         }
-        match named.iter().filter(|named| **named).count() == self.live {
+        match named.iter().filter(|named| **named).count() == self.len() {
             true => Ok(()),
             false => Err("an entry no bucket names".to_string()),
         }
@@ -775,6 +823,38 @@ mod tests {
         let (_, behind_its_name) = stat.rsplit_once(')').unwrap();
         let mut words = behind_its_name.split_whitespace();
         words.nth(7).unwrap().parse().unwrap()
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_table_is_no_larger_than_its_block() {
+        assert_eq!(size_of::<Table>(), 80);
+    }
+
+    #[test]
+    fn it_knows_whether_a_key_is_a_methods_name() {
+        let map = Value::map(Default::default());
+        let mut names: Vec<&str> = crate::stdlib::method_names(&map).collect();
+        names.sort_unstable();
+        let mut known = METHODS;
+        known.sort_unstable();
+        assert_eq!(names, known);
+        for name in names {
+            let mut t: Table = filled(40);
+            assert!(!t.has_a_methods_name());
+            t.insert(Key::from(name), Value::Null);
+            assert!(t.has_a_methods_name(), "{name}");
+            assert!(t.clone().has_a_methods_name(), "{name}, in a copy");
+        }
+        let mut t: Table = filled(40);
+        for other in [
+            "", "le", "Len", "lens", "is_emptx", "has ", "hat", "removed", "sort", "\u{8}as",
+        ] {
+            t.insert(Key::from(other), Value::Null);
+        }
+        assert!(!t.has_a_methods_name());
+        t.push_new(Key::from("inc"), Value::Null);
+        assert!(t.has_a_methods_name());
     }
 
     #[test]

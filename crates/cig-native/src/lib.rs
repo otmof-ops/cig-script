@@ -161,4 +161,6 @@ pub use format::{
     MAX_FRAME, MAX_ROWS, PLACED_LEN, RESUME_LEN, SITE_LEN, VERSION,
 };
 pub use frames::Frame;
-pub use loader::{Code, Compare, Helpers, Host, Item, MapError, Mapped, Record, Stop};
+pub use loader::{
+    ByKey, Came, Code, Compare, Helpers, Host, Item, Lies, MapError, Mapped, Record, Stop,
+};

@@ -1,0 +1,67 @@
+<!-- SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script) -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# 0047: A builtin that looks at nothing needs no frame
+
+**Status:** accepted and built, 2026-12-30 (#388: experiment E28, its first step, the runtime's half).
+
+- Related: [0008](0008-native-code-on-the-vms-frame.md) (what machine code asks the runtime for), [0029](0029-a-frame-is-one-word-until-somebody-looks.md) (a call that machine code makes), [0038](0038-a-try-is-found-when-something-is-raised.md) (an error is found by where it was raised), [0041](0041-a-body-is-called-with-values-not-registers.md) (values in registers of the machine's)
+
+## Context
+
+Machine code that needs `t.slice(0, 3)` or `m.has(k)` had the runtime run that one instruction (`quick`). For it the frame had to stand. In a function that machine code had called by itself, that is 407 instructions before anything is done. What the instruction reads was written into the frame first, each with a holder counted, and the VM's second tier found the builtin by the instruction. Counted a step at a time, `t.contains("wonder")` took 923 instructions there, and the builtin itself 180 of them. On the bytecode the same call takes 463.
+
+Most builtins never look at any of that. Of 178 builtins and methods 109 took the interpreter as an argument and did nothing with it.
+
+## The decision
+
+### 1. What a builtin is given says what it can do
+
+`Builtin::func` is one of two (`BuiltinFn`). `With` is given the interpreter: it runs a function of the script's, changes the world, or notes what it read. `Alone` is given its arguments and the call's position, and nothing else. So the compiler holds the promise, and no list of names has to. A builtin becomes one of the first kind by asking for the interpreter, and then nobody calls it without a frame any more.
+
+An `Alone` one does nothing to the world. A pass that is being recorded has nothing to note of it, so whoever calls one need not ask whether anything is recorded.
+
+Eight of them change the list or the map that they are called on: `push`, `pop`, `insert`, `remove` and `extend` of a list, and `set`, `remove` and `inc` of a map. Their rows say so (`Builtin::changes`), since the type can't: a list is changed through a shared handle.
+
+### 2. One helper for all of them (interface 18)
+
+`builtin(ctx, which, tags, a, b, c)` takes up to three values in registers of the machine's, and gives back a tag and a word. `which` is a number that the generator gets from the library when it makes the code (`stdlib::Alone`).
+
+**A method goes by its name.** What it's called on often shows only when the code runs. The number has the method's row for a text, for a list and for a map, a byte each, and the runtime takes the one of the kind that comes.
+
+**The values are lent.** Whoever calls holds them as long as it takes. A builtin that gives one back, or a part of one, or keeps it in something, counts a holder for that, as it always did.
+
+**A map may have a function of its own under a method's name.** That one is called then, and it needs a frame. So the helper looks for it, does nothing where there is one, and says so (`ANOTHER_WAY`). It says the same for a kind that has no such method.
+
+### 3. An error waits for its place
+
+A builtin puts the call's position into its error, and here nobody knows it: the frame says what function this is, and it isn't there. The builtin is told a position that no call has. The host keeps the error, and the body returns with `Raised` and the pc. When the VM has the frame it gives the error its place. The builtin isn't called a second time.
+
+### 4. A text in quotes goes the same way (2026-12-30)
+
+`"item-${i}"` took 607 machine instructions a turn compiled, and as many as that on the interpreter. 139 of them were the way to the instruction, 69 what the body wrote to its frame first. Now `which` says which list of which function the operands are (`Alone::text`), and the arguments are the registers among them, up to three. The constants the runtime has. So a text is put together from the same parts by the same function (`text_of`) as before, and nobody needs a frame for it.
+
+`t = "${t}..."` goes the way it went: the runtime makes `t` longer where it lies, and for that it has to have the register.
+
+### 5. Where the value under a key lies (2026-12-30)
+
+`m[k]` with a text looked for the key, and so did `m.has(k)` in front of it and `m[k] = v` behind. `at_key(ctx, how, map, key)` says where the value lies. The body reads it there and puts another one there, as with a field, and asks no more until some map may have got a key or lost one. For a write (`SET`) and for `inc` the runtime makes a key that isn't there, with null or 0 under it, so a new key is looked for once as well.
+
+A map may have a function of its own under `has`, `get` or `inc`. `how` says for what the body asks, and the answer is `NOT_BY_KEY` then. That's an address where no value lies.
+
+## How it's held
+
+- A generated test calls each of the 109 with values of every kind in every place, 115,000 calls. Each value has the one holder it needs. Afterwards each has it still, and what comes back has one of its own. One that isn't said to change what it's called on leaves every argument as it was.
+- Another calls each with something wrong: the error is the same with a position and without, and has none but the one it was told.
+- The library's 109 are held to being pure, to calling no function of a script's, and to a recording having nothing to say of them.
+- A test's body calls one in a function that another called. The error is the one that the bytecode raises, place and all, and the steps that the body took are the run's.
+- A text made with no frame is held to the one that the frame gives, for each pair of values of every kind, with texts of 3,000 bytes and of more than a byte a character. No number of a text is a builtin's, and none of theirs a text's.
+- Where a value lies is held to the maps themselves: rows, tables and tables that lost keys, for each key and for one that isn't there. Only the two that write make one.
+
+## What it gives
+
+@TABLE@
+
+## What would undo it
+
+A builtin that has to know who calls it. It asks for the interpreter then, and is called as before.

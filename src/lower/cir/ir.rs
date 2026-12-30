@@ -35,6 +35,8 @@ id!(ValueId);
 id!(VarId);
 id!(FuncId);
 id!(RegionId);
+// A `try`: what leaves one says which.
+id!(TryId);
 
 impl RegionId {
     /// Outside every burn.
@@ -341,9 +343,24 @@ pub enum Kind {
     Exhale(Vec<ValueId>),
     Burn(Box<BurnNode>),
     Try {
+        id: TryId,
         body: Block,
         catch: Option<(Option<VarId>, Block)>,
+        /// Run by whoever comes into it: an error, and each way out that has no copy of
+        /// its own ([`Kind::LeaveTry`]).
         finally: Option<Block>,
+    },
+    /// The run leaves the `try` `of`, and no error does that. It stands in front of the
+    /// `ret`, `break` or `continue` that leaves it, or at the end of its body or its
+    /// `catch`: for each `try` that is left there, the innermost first, where one of them
+    /// has its `finally` written out. Where none has, those ways leave them all by
+    /// themselves.
+    ///
+    /// `run` is the copy of the `finally` for this way. What leads out of that leads on
+    /// from where the `try` ends: its `break` is of the loop around the `try`.
+    LeaveTry {
+        of: TryId,
+        run: Option<Block>,
     },
     If {
         cond: ValueId,
@@ -540,6 +557,7 @@ impl Kind {
             | Kind::If { .. }
             | Kind::Loop { .. }
             | Kind::ForEach { .. } => false,
+            Kind::LeaveTry { run, .. } => run.is_none(),
             Kind::Step(_)
             | Kind::Const(_)
             | Kind::Prelude(_)
@@ -604,6 +622,7 @@ impl Kind {
                 body,
                 catch,
                 finally,
+                ..
             } => [
                 Some(("try.body", body)),
                 catch.as_ref().map(|(_, c)| ("try.catch", c)),
@@ -620,6 +639,7 @@ impl Kind {
                 [Some(("loop.cond", cond)), Some(("loop.body", body)), None]
             }
             Kind::ForEach { body, .. } => [Some(("foreach.body", body)), None, None],
+            Kind::LeaveTry { run, .. } => [run.as_ref().map(|r| ("leave.finally", r)), None, None],
             _ => return Slots::default(),
         };
         Slots { held, left: 3 }
@@ -647,6 +667,7 @@ impl Kind {
                 body,
                 catch,
                 finally,
+                ..
             } => std::iter::once(body)
                 .chain(catch.as_mut().map(|(_, c)| c))
                 .chain(finally)
@@ -656,6 +677,7 @@ impl Kind {
             } => std::iter::once(then).chain(otherwise).collect(),
             Kind::Loop { cond, body } => vec![cond, body],
             Kind::ForEach { body, .. } => vec![body],
+            Kind::LeaveTry { run, .. } => run.iter_mut().collect(),
             _ => Vec::new(),
         }
     }
@@ -680,6 +702,7 @@ impl Kind {
             | Kind::Break
             | Kind::Continue
             | Kind::Loop { .. }
+            | Kind::LeaveTry { .. }
             | Kind::Try { .. } => {}
             Kind::Decl(_, v) | Kind::Store(_, v) | Kind::Unary(_, v) => all(&[*v]),
             Kind::Binary(_, a, b) => all(&[*a, *b]),
