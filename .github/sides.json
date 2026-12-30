@@ -1,8 +1,8 @@
 [
     {
-        "name": "texts-new3",
+        "name": "keys-new3",
         "repository": "cig-compile",
-        "commit": "5e3e0731bdf8dbe944409ba47de4875596b0941b",
+        "commit": "f0539d64df8affe5966082b0c42817d6169198a6",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
