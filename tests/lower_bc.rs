@@ -3973,6 +3973,35 @@ fn list_forms_in_a_burn_leave_the_journal_the_interpreter_leaves() {
     });
 }
 
+/// A part of a text, or of an `exhale`, is turned to text where it's evaluated if the code of
+/// a later part may change what it shows: a list or a map, by a call. Reading, computing and
+/// making something new change nothing, and then the instruction shows it.
+#[test]
+fn a_part_is_shown_early_only_where_a_later_one_may_change_it() {
+    let early = |of: &str, level: u8| {
+        let src = format!(
+            "pull f(a, b) {{\n  roll m = {{x: 1}}\n  stick s = {of}\n  snuff [s, m]\n}}\nexhale f([1], 2)\n"
+        );
+        let c = op_counts(&compile(&src, level));
+        c.get("interp").copied().unwrap_or(0)
+    };
+    for level in [0, 1, 2] {
+        for (of, want) in [
+            ("\"${a}:${b}\"", 0),
+            ("\"${a}${m}${b}\"", 0),
+            ("\"${a}${m.x + 1}${[b]}${m[\"x\"]}${-b}\"", 0),
+            ("\"${a}${len(a)}\"", 1),
+            ("\"${a}${a.pop()}${a}\"", 1),
+            ("\"${a}${b}${a.push(b)}${a}\"", 2),
+            // The call comes first, and nothing behind it.
+            ("\"${a.pop()}${a}${b}\"", 0),
+            ("\"${a}${b and a.pop()}\"", 1),
+        ] {
+            assert_eq!(early(of, level), want, "-O{level}: {of}");
+        }
+    }
+}
+
 /// What the lowering writes for each form: a list form where a list holds
 /// the operands and the VM runs it for less, each operand where it lies
 /// and the answer in the slot it is stored into; the window form for the
@@ -4084,16 +4113,15 @@ fn the_lowering_writes_a_list_form_where_a_list_holds_the_operands() {
             );
             let c = op_counts(&compile(&src, level));
             let has = |op: &str| c.get(op).copied().unwrap_or(0);
-            // (Each piece but the last is a value turned to text where it
-            // is made, a one-part `interp` of its own, in both, and so is
-            // `xs` for the `exhale`.)
             let want = if listed { (1, 1, 0) } else { (0, 0, 1) };
             assert_eq!(
                 (has("listof"), has("interp.l"), has("newlist")),
                 want,
                 "-O{level}, {n}"
             );
-            assert_eq!(has("interp"), n + usize::from(!listed), "-O{level}, {n}");
+            // No piece is a text of its own first, and neither is `xs` for the
+            // `exhale`: reading the ones behind it changes nothing.
+            assert_eq!(has("interp"), usize::from(!listed), "-O{level}, {n}");
             assert_eq!(
                 has("appendlist"),
                 if listed { 0 } else { n },

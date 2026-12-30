@@ -41,15 +41,13 @@ fn len(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> 
     }))
 }
 
-/// `str(v)`: `v` as `exhale` shows it. A string is itself, shared; an
-/// int's digits are written on the stack and copied once; anything else
-/// is written into the thread's buffer and copied once
-/// ([`crate::value::build_str`]). No `String` is made and dropped.
+/// `str(v)`: `v` as `exhale` shows it. A string is itself, shared; anything
+/// else is written as a part of a text would be ([`crate::value::shown`]).
+/// No `String` is made and dropped.
 fn to_str(_: &mut Interp, args: &[Value], _: Span) -> Result<Value, Diagnostic> {
     Ok(match &args[0] {
         Value::Str(_) => args[0].clone(),
-        Value::Int(i) => Value::str(crate::value::int_text(*i, &mut [0u8; 20])),
-        other => crate::value::build_str(|out| other.write_display(out)),
+        other => crate::value::shown(other),
     })
 }
 
@@ -160,24 +158,23 @@ fn range(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic
 
 fn keys(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let m = expect_map(args, 0, "keys", span)?;
-    let v = m.borrow().keys().map(|k| Value::Str(k.clone())).collect();
-    Ok(Value::list(v))
+    let m = m.borrow();
+    Ok(Value::list_of(m.keys().map(|k| Value::Str(k.clone()))))
 }
 
 fn values(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let m = expect_map(args, 0, "values", span)?;
-    let v = m.borrow().values().cloned().collect();
-    Ok(Value::list(v))
+    let m = m.borrow();
+    Ok(Value::list_of(m.values().map(|v| v.copy())))
 }
 
 fn entries(_: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     let m = expect_map(args, 0, "entries", span)?;
-    let v = m
-        .borrow()
-        .iter()
-        .map(|(k, v)| Value::list(vec![Value::Str(k.clone()), v.clone()]))
-        .collect();
-    Ok(Value::list(v))
+    let m = m.borrow();
+    let entry = |(k, v): (&crate::value::Text, &Value)| {
+        Value::list_of([Value::Str(k.clone()), v.copy()].into_iter())
+    };
+    Ok(Value::list_of(m.iter().map(entry)))
 }
 
 fn assert(interp: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagnostic> {
@@ -204,7 +201,9 @@ fn exit(interp: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diagno
     Err(Diagnostic::new(Kind::Runtime, format!("exit({code})")).at(span))
 }
 
-fn stdin(_: &mut Interp, _: &[Value], span: Span) -> Result<Value, Diagnostic> {
+fn stdin(i: &mut Interp, _: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    // Whoever answers has to have read the question.
+    i.has_said_it_all()?;
     // A script that was itself standard input has read all of it as its
     // own text: there is no input, and an empty answer would say there
     // was none to give.

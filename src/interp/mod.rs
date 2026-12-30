@@ -182,8 +182,8 @@ impl Interp {
             prelude,
             globals,
             kernel,
-            out: Box::new(std::io::stdout()),
-            err: Box::new(std::io::stderr()),
+            out: Box::new(crate::said::Said::new()),
+            err: Box::new(crate::said::Behind::new()),
             burn_depth: 0,
             unlit_depth: 0,
             call_depth: 0,
@@ -701,6 +701,7 @@ impl Interp {
         if self.burn_depth == 0 {
             return Err(outside_burn(name, span));
         }
+        self.has_said_it_all()?;
         self.kernel
             .decide(op, self.unlit_depth > 0)
             .map_err(|e| e.or_at(span))
@@ -709,10 +710,11 @@ impl Interp {
     /// For a builtin that changes the world through the kernel without an
     /// op of its own (`proc.apply_layer`): the burn-block rule, and whether
     /// it runs for real (not in a dry run, not under `unlit`).
-    pub(crate) fn burning(&self, name: &str, span: Span) -> Result<bool, Diagnostic> {
+    pub(crate) fn burning(&mut self, name: &str, span: Span) -> Result<bool, Diagnostic> {
         if self.burn_depth == 0 {
             return Err(outside_burn(name, span));
         }
+        self.has_said_it_all()?;
         Ok(self.unlit_depth == 0 && self.kernel.mode != crate::burn::Mode::DryRun)
     }
 

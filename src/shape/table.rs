@@ -152,7 +152,7 @@ fn anew(old: &[u64], buckets: usize, moved: impl Fn(u64) -> u64) -> Box<[u64]> {
 }
 
 /// A map's entries past a row. See the module.
-pub(super) struct Table<S = RandomState> {
+pub struct Table<S = RandomState> {
     /// The entries in the order they came; one with no key is a gap. The
     /// last one is never a gap.
     entries: Vec<(Option<Key>, Value)>,
