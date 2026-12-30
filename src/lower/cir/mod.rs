@@ -9,6 +9,7 @@
 mod constants;
 pub mod edit;
 pub mod effects;
+mod finally;
 pub mod free;
 pub mod infer;
 pub mod ir;
