@@ -5,12 +5,11 @@
 
 mod pattern;
 
-use super::b;
+use super::alone;
 use super::pieces::within;
 use crate::diagnostics::{runtime, Diagnostic};
-use crate::interp::Interp;
 use crate::syntax::span::Span;
-use crate::value::{expect_map, expect_str, expect_text, Builtin, Effect, Text, Value};
+use crate::value::{expect_map, expect_str, expect_text, Builtin, Text, Value};
 use pattern::{Form, Pattern};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -18,13 +17,13 @@ use std::ops::Range;
 use std::rc::Rc;
 
 pub static TABLE: &[Builtin] = &[
-    b("text.matches", Effect::Pure, 2, Some(2), matches),
-    b("text.find", Effect::Pure, 2, Some(2), find),
-    b("text.find_all", Effect::Pure, 2, Some(2), find_all),
-    b("text.captures", Effect::Pure, 2, Some(2), captures),
-    b("text.replace", Effect::Pure, 3, Some(3), replace),
-    b("text.split", Effect::Pure, 2, Some(2), split),
-    b("text.template", Effect::Pure, 2, Some(2), template),
+    alone("text.matches", 2, Some(2), matches),
+    alone("text.find", 2, Some(2), find),
+    alone("text.find_all", 2, Some(2), find_all),
+    alone("text.captures", 2, Some(2), captures),
+    alone("text.replace", 3, Some(3), replace),
+    alone("text.split", 2, Some(2), split),
+    alone("text.template", 2, Some(2), template),
 ];
 
 thread_local! {
@@ -82,6 +81,12 @@ impl Kept {
     }
 }
 
+/// For a test that counts holders: none of them is kept any more.
+#[cfg(test)]
+pub(super) fn forget_patterns() {
+    KEPT.with(|kept| *kept.borrow_mut() = Kept::default());
+}
+
 /// The pattern that is argument `i` of the function `name`.
 fn pattern(a: &[Value], i: usize, name: &str, s: Span) -> Result<Rc<Pattern>, Diagnostic> {
     let says = expect_text(a, i, name, s)?;
@@ -113,20 +118,20 @@ fn part(text: &Text, at: Range<usize>) -> Value {
     within(text, text.get(at).unwrap_or_default())
 }
 
-fn matches(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn matches(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "text.matches", s)?;
     let re = pattern(a, 1, "text.matches", s)?;
     Ok(Value::bool(form(&re, text, s)?.is_in(text)))
 }
 
-fn find(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn find(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "text.find", s)?;
     let re = pattern(a, 1, "text.find", s)?;
     let found = form(&re, text, s)?.first(text);
     Ok(found.map_or(Value::Null, |at| part(text, at)))
 }
 
-fn find_all(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn find_all(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "text.find_all", s)?;
     let re = pattern(a, 1, "text.find_all", s)?;
     let mut found = Vec::new();
@@ -136,7 +141,7 @@ fn find_all(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 
 /// What the first match and each group in it have, `[whole, group1, group2, ...]`, with null
 /// for a group that has no part in it.
-fn captures(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn captures(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "text.captures", s)?;
     let re = pattern(a, 1, "text.captures", s)?;
     let Some(groups) = form(&re, text, s)?.groups(text) else {
@@ -146,7 +151,7 @@ fn captures(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::list(groups.into_iter().map(group).collect()))
 }
 
-fn replace(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn replace(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "text.replace", s)?;
     let re = pattern(a, 1, "text.replace", s)?;
     let repl = expect_str(a, 2, "text.replace", s)?;
@@ -157,7 +162,7 @@ fn replace(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     })
 }
 
-fn split(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn split(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "text.split", s)?;
     let re = pattern(a, 1, "text.split", s)?;
     let (mut parts, mut from) = (Vec::new(), 0);
@@ -171,7 +176,7 @@ fn split(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 
 /// `{{name}}` substitution from a map; unknown names are an error so typos
 /// never ship silently.
-fn template(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn template(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "text.template", s)?;
     let vars = expect_map(a, 1, "text.template", s)?;
     let places = r"\{\{\s*([A-Za-z_][A-Za-z0-9_.]*)\s*\}\}";
@@ -193,7 +198,6 @@ fn template(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::burn::{Kernel, Mode};
 
     fn asks(kept: &mut Kept, says: &str) -> Rc<Pattern> {
         kept.lent(says)
@@ -203,7 +207,7 @@ mod tests {
     /// pattern each.
     #[test]
     fn each_function_gives_what_stands_here() {
-        type Function = fn(&mut Interp, &[Value], Span) -> Result<Value, Diagnostic>;
+        type Function = fn(&[Value], Span) -> Result<Value, Diagnostic>;
         let asked: [(Function, &[&str], &str); 24] = [
             (matches, &["order 17", "[0-9]+"], "true"),
             (matches, &["ordre é", "[0-9]+"], "false"),
@@ -238,10 +242,9 @@ mod tests {
             (split, &["ab", ","], r#"["ab"]"#),
             (split, &["é", ","], r#"["é"]"#),
         ];
-        let mut interp = Interp::new(Kernel::ephemeral(Mode::Run));
         for (function, a, want) in asked {
             let given: Vec<Value> = a.iter().map(|a| Value::str(*a)).collect();
-            let got = function(&mut interp, &given, Span::default()).expect("a value");
+            let got = function(&given, Span::default()).expect("a value");
             assert_eq!(got.repr(), want, "{a:?}");
         }
     }
@@ -254,10 +257,9 @@ mod tests {
                 .into_iter()
                 .collect(),
         );
-        let mut interp = Interp::new(Kernel::ephemeral(Mode::Run));
-        let mut fill = |text: &str| {
+        let fill = |text: &str| {
             let given = [Value::str(text), vars.clone()];
-            template(&mut interp, &given, Span::default())
+            template(&given, Span::default())
         };
         for (text, want) in [
             ("{{who}} has {{ n.of }} of {it}", "Ann has 3 of {it}"),
