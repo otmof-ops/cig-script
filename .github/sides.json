@@ -1,8 +1,8 @@
 [
   {
-    "name": "cig-join16d",
+    "name": "cig-out1",
     "repository": "cig-script",
-    "commit": "899f26e682219af68264766b34e42e150217aaef",
+    "commit": "fce372da2775bae2d26f312ff39377fe57e57b96",
     "bins": "cig",
     "trained": true
   }
