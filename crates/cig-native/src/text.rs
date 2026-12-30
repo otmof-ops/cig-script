@@ -286,17 +286,19 @@ const PIECE: usize = 16 - BYTES % 16;
 #[inline]
 fn copy(s: &[u8], place: &mut [MaybeUninit<u8>]) {
     /// The first `N` bytes and the last `N`, which may be some of the same, if there are
-    /// so many.
+    /// so many: two loads and two stores.
     #[inline(always)]
     fn ends<const N: usize>(s: &[u8], place: &mut [MaybeUninit<u8>]) -> bool {
-        let (Some(first), Some(last)) = (s.first_chunk::<N>(), s.last_chunk::<N>()) else {
+        let Some(behind) = s.len().min(place.len()).checked_sub(N) else {
             return false;
         };
-        if let Some(to) = place.first_chunk_mut::<N>() {
-            *to = first.map(MaybeUninit::new);
-        }
-        if let Some(to) = place.last_chunk_mut::<N>() {
-            *to = last.map(MaybeUninit::new);
+        // SAFETY: both have `N` bytes, and `N` behind the first `behind` ones. What is lent to
+        // be read is never lent to be written.
+        unsafe {
+            let (from, to) = (s.as_ptr(), place.as_mut_ptr().cast::<u8>());
+            let (first, last) = (from.cast::<[u8; N]>(), from.add(behind).cast::<[u8; N]>());
+            to.cast::<[u8; N]>().write(first.read());
+            to.add(behind).cast::<[u8; N]>().write(last.read());
         }
         true
     }
