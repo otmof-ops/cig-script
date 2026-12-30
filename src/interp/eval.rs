@@ -984,7 +984,7 @@ impl Interp {
         if self.recording() {
             self.recording_admits(b, span)?;
         }
-        (b.func)(self, args, span).map_err(|e| e.or_at(span))
+        b.run(self, args, span).map_err(|e| e.or_at(span))
     }
 
     /// `f` ready to be called for one element after another, `many` times
@@ -1129,7 +1129,7 @@ impl Interp {
                     )
                     .at(span)
                 })?;
-                (b.func)(self, argv, span).map_err(|e| e.or_at(span))
+                b.run(self, argv, span).map_err(|e| e.or_at(span))
             }
             None => {
                 let mut d = type_error(format!("{} has no method `{name}`", recv.type_name()))
