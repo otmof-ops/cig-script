@@ -154,32 +154,72 @@ pub const FUNCTION_TAKES: usize = 36;
 /// the call: that comes to the same error, and raises it as the interpreter does.
 pub const FUNCTION_ENTRY: usize = 40;
 
-/// What a body is entered with, in place of a resume index, by machine code
-/// that calls its function by itself. It has two arguments more then: the
-/// address of the function's `R(0)`, where the arguments of the call are, and
-/// what goes into the call's record as [`Frame::marks`](crate::Frame::marks).
+/// How many arguments of a call come in registers of the machine's: the first
+/// ones. The others are in the function's own.
+///
+/// A body is entered with a word that says how. Its lower half is a resume index
+/// where the runtime enters it. Where machine code calls its function that half is
+/// [`CALLED`] with the tags of these arguments, a byte each, the first one's lowest:
+/// so one comparison says that the function is called with values of such kinds. One
+/// that it doesn't take is null. The upper half is what goes into the call's record
+/// as [`Frame::marks`](crate::Frame::marks) then, and the word can be written there
+/// as it is ([`FRAME_HOW`]). A body that is called has more arguments behind the
+/// word: the address of the function's `R(0)`, and the words of the call's own first
+/// four.
 ///
 /// It looks whether there is room for the call
 /// ([`Context::top_end`](crate::Context::top_end),
 /// [`Context::regs_end`](crate::Context::regs_end)), and returns [`REFUSED`]
 /// where there is not. Otherwise it writes the record and goes on at the
-/// function's first instruction. None of the function's registers past the
-/// arguments owns anything then, and none behind those
-/// ([`mod@frames`](crate::frames)).
-pub const CALLED: u32 = u32::MAX;
+/// function's first instruction. Nothing lies in the function's registers then
+/// but a fifth argument and those behind it, and nothing behind them
+/// ([`mod@frames`](crate::frames) says who holds what).
+pub const ARGUMENTS: usize = 4;
 
-/// What a body returns that was entered with [`CALLED`] and did nothing: the
-/// runtime makes the call.
-pub const REFUSED: u64 = u64::MAX - 1;
+/// In the lower half of the word that a body is entered with: its function is
+/// called. No resume index has this bit, and no tag of the fourth argument.
+pub const CALLED: u32 = 1 << 31;
 
-/// What a body returns that was entered with [`CALLED`] and has made its
-/// function's return: the result is in the register below the function's
-/// `R(0)`, [`Context::top`](crate::Context::top) is the caller's record again,
-/// and [`Context::frame`](crate::Context::frame) is where the function's `R(0)`
-/// was. None of the function's own registers owns anything any more. No
-/// [`Stop`](crate::Stop) has these bits, nor those of [`REFUSED`], and the runtime
-/// never sees either.
-pub const RETURNED: u64 = u64::MAX;
+/// How far up in that word the marks of the call's record are.
+pub const MARKS: u32 = 32;
+
+/// Where in a record that word goes: the marks lie where they have to then, and the
+/// rest where a record that the runtime has seen has its function.
+pub const FRAME_HOW: usize = 0;
+
+/// What a body returns that was called and did nothing: the runtime makes the
+/// call. It lies right below [`RETURNED`], so one comparison says of a call whether
+/// the function has returned, with whatever.
+pub const REFUSED: u64 = RETURNED - 1;
+
+/// What a body returns that was called and has made its function's return: this
+/// and the tag of the result ([`returned`]), whose word comes with it.
+///
+/// [`Context::top`](crate::Context::top) is the caller's record again then, and
+/// [`Context::frame`](crate::Context::frame) is where the function's `R(0)` was.
+/// None of the function's own registers owns anything any more, and the one below
+/// them is as the caller left it. No [`Stop`](crate::Stop) has such bits, nor has
+/// [`REFUSED`], and what the runtime's helpers are told is never one of either.
+pub const RETURNED: u64 = u64::MAX - 0xF;
+
+/// The tag of the value that a function gave back whose body returned `what`.
+/// `None` where that isn't the end of a call.
+#[inline(always)]
+pub const fn returned(what: u64) -> Option<u8> {
+    let tag = what.wrapping_sub(RETURNED);
+    if tag < crate::value::TAG_COUNT as u64 {
+        Some(tag as u8)
+    } else {
+        None
+    }
+}
+
+const _: () = {
+    assert!(returned(REFUSED).is_none());
+    assert!(returned(RETURNED).is_some());
+    assert!(crate::value::TAG_COUNT < 0xF);
+    assert!(FRAME_HOW as u32 * 8 + MARKS == FRAME_MARKS as u32 * 8);
+};
 
 /// How many rows the table at `ways` has.
 pub const WAYS: usize = 1024;
