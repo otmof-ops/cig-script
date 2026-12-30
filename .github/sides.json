@@ -1,9 +1,4 @@
 [
-  {
-    "name": "cig-alive2",
-    "repository": "cig-script",
-    "commit": "890ad4ad886fb20c9e6337bffda44ef79e7db4c2",
-    "bins": "cig",
-    "trained": true
-  }
+  {"name": "cig-alive3", "repository": "cig-script", "commit": "ade0a8780e9ed9ff94ed36f961034a08bf1e9209", "bins": "cig", "trained": true},
+  {"name": "cc-final", "repository": "cig-compile", "commit": "689019417a6bd186baea24ab683e70b5f8ba7ca6", "bins": "cigcompile cig-runtime cig-cherry", "trained": false}
 ]
