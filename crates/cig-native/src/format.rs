@@ -93,7 +93,10 @@ pub const VERSION: u32 = 4;
 /// it is entered or a helper comes back ([`mod@frames`](crate::frames)): before that
 /// whoever was called there next let go of what it found. In interface 16 a call's
 /// first arguments and its result come in registers of the machine's, and the
-/// arguments are lent ([`layout::ARGUMENTS`](crate::layout::ARGUMENTS)).
+/// arguments are lent ([`layout::ARGUMENTS`](crate::layout::ARGUMENTS)). And the VM
+/// waits for no `try.enter` and no `try.leave` of a function that is quiet (cig-script's
+/// decision 0038): a body leaves them out, and an error that leaves it finds its
+/// handler by the pc it was raised at. A VM before that would send it past its `try`.
 pub const INTERFACE: u32 = 16;
 
 /// A `native` body starts at a file offset that is a multiple of this:

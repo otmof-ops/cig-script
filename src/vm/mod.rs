@@ -1128,6 +1128,15 @@ impl Program {
         self.held().map(Native::marks).unwrap_or_default()
     }
 
+    /// Whether function `index` is quiet (`cig_bytecode::quiet`), so that this VM keeps
+    /// no record of its tries: what a compiler that leaves `try.enter` and `try.leave`
+    /// out of the function's machine code is held to. The function is loaded for the
+    /// answer. `None` where the program has no such function, or it doesn't load.
+    pub fn is_quiet(&self, index: usize) -> Option<bool> {
+        self.ready(index, Span::default()).ok()?;
+        Some(self.funcs.get(index)?.quiet.is_some())
+    }
+
     /// Whether the program holds native code: offered, asked for and
     /// loaded. One look at a cell, for a run that says what its native
     /// code did ([`Self::native_worked`]) only where it had some.
@@ -1641,6 +1650,8 @@ struct $Host<'a, 'i, 'p> {
     /// context: the steps the body counted up to the instruction are
     /// still in it when the body returns.
     quick_raised: bool,
+    /// The error was raised by `again`, which has counted it.
+    again_raised: bool,
     /// The body's own function and registers, while the host stands in a call
     /// in place ([`Host::step_in`]), and how many frames were made for that.
     own: Option<((&'p Proto, usize), usize)>,
@@ -1902,6 +1913,7 @@ impl $Host<'_, '_, '_> {
                 if let Some(f) = self.m.frames.last_mut() {
                     f.pc = pc as usize;
                 }
+                self.an_error_ended_it(pc, inside);
                 Err(self.raised.take().unwrap_or_else(|| {
                     Box::new(
                         internal(format!(
@@ -1917,6 +1929,29 @@ impl $Host<'_, '_, '_> {
                 ))
                 .at(span_at(self.proto, pc)),
             )),
+        }
+    }
+
+    /// An error ended the body at `pc`: of its own function or, where that's `inside`, of
+    /// one that it has a call of in place. It's counted as a guess that failed
+    /// ([`Native::missed`]) where it can come again in each turn of a loop: a `try` of the
+    /// function takes it, or a function that the body called let it out. The body is left
+    /// for it then and entered again behind the catch, which costs more than such a guess
+    /// does. Any other error ends the call.
+    #[inline(never)]
+    fn an_error_ended_it(&mut self, pc: u32, inside: bool) {
+        // `again` has counted what it ran.
+        if std::mem::take(&mut self.again_raised) || self.patient {
+            return;
+        }
+        let calls = |d: &DecodedInstr| {
+            matches!(d.op, Op::CALL | Op::CALLF | Op::CALLM | Op::CALLM_L)
+        };
+        let at = self.proto.code.get(pc as usize);
+        let is_a_call = inside || at.is_some_and(|d| d.as_ref().is_some_and(calls));
+        if is_a_call || self.m.catches(self.proto, pc as usize) {
+            let func = self.function();
+            self.native.missed(&self.program.functions, func, self.body, self.at);
         }
     }
 
@@ -2751,7 +2786,9 @@ impl Host for $Host<'_, '_, '_> {
                 return NativeStop::At(pc);
             }
         }
-        self.run(ctx, pc, pc.saturating_add(d.width))
+        let stop = self.run(ctx, pc, pc.saturating_add(d.width));
+        self.again_raised = matches!(stop, NativeStop::Raised(_));
+        stop
     }
 
     fn list(&mut self, ctx: &mut NativeCtx, reg: u32) -> bool {
@@ -4640,6 +4677,7 @@ impl Machine<'_, $Tier> {
             last_given: budget,
             raised: None,
             quick_raised: false,
+            again_raised: false,
             own: None,
             made: None,
         };
@@ -4756,6 +4794,7 @@ impl Machine<'_, $Tier> {
             last_given: budget,
             raised: None,
             quick_raised: false,
+            again_raised: false,
             own: None,
             made: None,
         };
@@ -5052,6 +5091,15 @@ impl<T: Tier> Machine<'_, T> {
     fn frame_tries(&self) -> usize {
         let from = self.frames.last().map_or(0, |f| f.tries as usize);
         self.tries.len().saturating_sub(from)
+    }
+
+    /// Whether a `try` of the current frame's function, which is `proto`, takes what is
+    /// raised at `pc`.
+    fn catches(&self, proto: &Proto, pc: usize) -> bool {
+        match &proto.quiet {
+            Some(quiet) => quiet.at(pc).is_some(),
+            None => self.frame_tries() != 0,
+        }
     }
 
     /// The burns open in the current frame.
