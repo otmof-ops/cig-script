@@ -6,31 +6,31 @@
 //! orchestrator, a launcher) uses these to check the cig it was handed
 //! against what it was written for, and to name its own run.
 
-use super::b;
+use super::{alone, b};
 use crate::diagnostics::Diagnostic;
 use crate::interp::Interp;
 use crate::syntax::span::Span;
 use crate::value::{Builtin, Effect, Value};
 
 pub static TABLE: &[Builtin] = &[
-    b("cig.version", Effect::Pure, 0, Some(0), version),
-    b("cig.os", Effect::Pure, 0, Some(0), os),
-    b("cig.arch", Effect::Pure, 0, Some(0), arch),
+    alone("cig.version", 0, Some(0), version),
+    alone("cig.os", 0, Some(0), os),
+    alone("cig.arch", 0, Some(0), arch),
     b("cig.run_id", Effect::Read, 0, Some(0), run_id),
 ];
 
 /// The running cig's version, `1.2.0`, as `cig --version` prints it.
-fn version(_: &mut Interp, _: &[Value], _: Span) -> Result<Value, Diagnostic> {
+fn version(_: &[Value], _: Span) -> Result<Value, Diagnostic> {
     Ok(Value::str(crate::VERSION))
 }
 
 /// `linux`, `macos` or `windows`, as the crash report names it.
-fn os(_: &mut Interp, _: &[Value], _: Span) -> Result<Value, Diagnostic> {
+fn os(_: &[Value], _: Span) -> Result<Value, Diagnostic> {
     Ok(Value::str(std::env::consts::OS))
 }
 
 /// `x86_64` or `aarch64`, as the crash report names it.
-fn arch(_: &mut Interp, _: &[Value], _: Span) -> Result<Value, Diagnostic> {
+fn arch(_: &[Value], _: Span) -> Result<Value, Diagnostic> {
     Ok(Value::str(std::env::consts::ARCH))
 }
 
