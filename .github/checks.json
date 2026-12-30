@@ -1,10 +1,26 @@
 [
   {
-    "name": "z-memory",
+    "name": "g-debug",
     "repository": "cig-compile",
-    "commit": "2e4cf32a92e1435efedc66624ed956da2ae204af",
+    "commit": "c9450e6553dbad43353f3ea57235043dcf816cfd",
     "os": "ubuntu-latest",
-    "minutes": 60,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nDIFF_FILTER=random/ DIFF_STAGE=c DIFF_BODIES=plan DIFF_PROFILE=some DIFF_BACKENDS=flint DIFF_AUDIT=1 DIFF_BUDGETS=0 DIFF_WARMED=0 DIFF_PLACED_RANDOM=73029:3 cargo test --locked --release --test differential 2>&1 | grep -vE \"^(same|left out) \"; exit ${PIPESTATUS[0]}"
+    "minutes": 100,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nCARGO_PROFILE_DEV_OPT_LEVEL=1 cargo test --locked -p cig-codegen --no-fail-fast"
+  },
+  {
+    "name": "g-lints",
+    "repository": "cig-compile",
+    "commit": "c9450e6553dbad43353f3ea57235043dcf816cfd",
+    "os": "ubuntu-latest",
+    "minutes": 100,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo fmt --all --check\ncargo clippy --locked --workspace --all-targets -- -D warnings"
+  },
+  {
+    "name": "g-steps",
+    "repository": "cig-compile",
+    "commit": "c9450e6553dbad43353f3ea57235043dcf816cfd",
+    "os": "ubuntu-latest",
+    "minutes": 100,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nexport CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16\nCIG_STEPS=write cargo test --locked --release --test steps\ngit diff tests/steps.tsv | sed \"s/^/STEPS|/\""
   }
 ]
