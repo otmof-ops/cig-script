@@ -87,7 +87,7 @@ use crate::interp::{
 use crate::shape::{self, Entries};
 use crate::syntax::ast::BinOp;
 use crate::syntax::span::Span;
-use crate::value::{Builtin, FnBody, Function, Text, Value};
+use crate::value::{text_of, Builtin, FnBody, Function, Text, Value};
 use cig_bytecode::opcode::{note, Fmt};
 use cig_bytecode::{
     decode_table, verify_function, verify_upvalues, CalleeHead, Constant, DecodedInstr, FuncKind,
@@ -1823,6 +1823,14 @@ impl $Host<'_, '_, '_> {
         ctx.regs_end = self.m.stack.as_ptr_range().end.cast();
     }
 
+    /// Where the registers of the body end that the host stands at, those of its
+    /// calls in place among them.
+    #[inline(always)]
+    fn end_of_body(&self) -> usize {
+        let regs = self.body.calls().map_or(0, |calls| calls.regs);
+        self.base.saturating_add(regs.max(self.proto.reg_count))
+    }
+
     /// The body the host stands at came back with `stop`. Its steps and its
     /// nesting are counted, and the frame on top has the pc the bytecode goes
     /// on at: the body's own frame, or, where it stopped inside a call it has
@@ -1838,9 +1846,7 @@ impl $Host<'_, '_, '_> {
     #[inline(always)]
     fn stopped(&mut self, ctx: &mut NativeCtx, stop: NativeStop) -> Result<BodyFlow, Fault> {
         // The VM has its registers now, with those of its calls in place.
-        let regs = self.body.calls().map_or(0, |calls| calls.regs);
-        let regs = regs.max(self.proto.reg_count);
-        self.m.reaches(self.base.saturating_add(regs));
+        self.m.reaches(self.end_of_body());
         // It stopped inside a call it has in place ([`NativeCtx::within`]).
         let inside = ctx.within != 0;
         if inside {
@@ -2106,7 +2112,8 @@ impl $Host<'_, '_, '_> {
             // Machine code goes on behind it, or whoever called the body does.
             // Whichever way it ran, and whatever it called, nothing of that is left.
             if let Some((first, _)) = lies {
-                self.m.leave_nothing_from(self.base.saturating_add(first));
+                let from = self.base.saturating_add(first);
+                self.m.leave_nothing_from(from, self.end_of_body());
             }
             match ran {
                 Ok(next) => pc = next,
@@ -2661,7 +2668,7 @@ impl Host for $Host<'_, '_, '_> {
         let own = self.body_at(floor.saturating_sub(1));
         self.m.frames.set_innermost(own);
         self.stand_at(own);
-        self.m.leave_nothing_from(above);
+        self.m.leave_nothing_from(above, self.end_of_body());
         // After an error too: the body returns, and whoever called it looks for
         // its own record where the context says.
         self.refresh_ctx(ctx);
@@ -3274,7 +3281,12 @@ fn constant(c: &Constant) -> Value {
         Constant::Bool(b) => Value::bool(*b),
         Constant::Int(i) => Value::Int(*i),
         Constant::Float(f) => Value::float(*f),
-        Constant::Str(s) => Value::str(s),
+        Constant::Str(s) => {
+            let text = Text::new(s);
+            // Asked here, once: a text that's put together from it knows it then, too.
+            Text::is_one_byte(&text);
+            Value::Str(text)
+        }
     }
 }
 
@@ -4490,7 +4502,7 @@ impl Machine<'_, $Tier> {
             return Ok(BodyFlow::At(pc));
         }
         // Its own registers are the body's to look at, which knows what is read.
-        self.leave_nothing_from(base.saturating_add(proto.reg_count));
+        self.leave_nothing_from(base.saturating_add(proto.reg_count), 0);
         #[cfg(test)]
         native::ENTERED.with(|n| n.set(n.get() + 1));
         #[cfg(test)]
@@ -4618,7 +4630,7 @@ impl Machine<'_, $Tier> {
         // The function's arguments are all it finds, whatever the caller had there.
         let takes = program.funcs.get(func).map_or(0, |f| f.arity);
         self.reaches(base.saturating_add(proto.reg_count));
-        self.leave_nothing_from(reg.saturating_add(1).saturating_add(takes));
+        self.leave_nothing_from(reg.saturating_add(1).saturating_add(takes), 0);
         let budget = body.given(native::budget_for(self.interp));
         let left = self.interp.calls_left();
         let depth = i64::try_from(left).unwrap_or(i64::MAX);
@@ -4818,13 +4830,17 @@ impl<T: Tier> Machine<'_, T> {
     /// Machine code goes on, and whatever ran before it left what it had in its
     /// registers: from `from` on none owns anything after this. Each is let go of
     /// once, which is what the next frame there would have done.
+    ///
+    /// But for what a body that runs has there itself. A call in place has its
+    /// registers above the body's own, and may have left something in one that the body
+    /// lets go of later. Up to `known` the registers are that body's.
     #[inline(always)]
-    fn leave_nothing_from(&mut self, from: usize) {
+    fn leave_nothing_from(&mut self, from: usize, known: usize) {
         if self.high > from {
             self.let_go_from(from);
         }
         debug_assert!(
-            (self.stack.iter().skip(from)).all(|v| !owns_memory(v)),
+            (self.stack.iter().skip(from.max(known))).all(|v| !owns_memory(v)),
             "something is left in a register above a body's"
         );
     }
@@ -6147,11 +6163,15 @@ impl<T: Tier> Machine<'_, T> {
             Op::INTERP => {
                 let first = base.saturating_add(d.b_u as usize);
                 let n = (d.c as usize).saturating_add(1);
-                let s = match in_place(&self.stack, &self.cells, first, n) {
-                    Some(parts) => interpolate(parts),
-                    None => interpolate(&self.window(base, d.b_u, d.c.saturating_add(1), span)?),
+                let made = match in_place(&self.stack, &self.cells, first, n) {
+                    Some(parts) => text_of(parts.iter().map(Some)),
+                    None => {
+                        let parts = self.window(base, d.b_u, d.c.saturating_add(1), span)?;
+                        text_of(parts.iter().map(Some))
+                    }
                 };
-                self.set(base, d.a, s, span)?;
+                let made = made.ok_or_else(|| broken("a part that is not there", span))?;
+                self.set(base, d.a, made, span)?;
             }
 
             _ => return Err(broken("an instruction sent to the wrong group", span).into()),
@@ -7683,19 +7703,6 @@ fn in_place<'s>(
         return None;
     }
     stack.get(start..end)
-}
-
-/// `interp`'s string: every part written into one buffer in place, a
-/// literal piece and a string's text copied once, an int without
-/// `core::fmt`, and the value made from the buffer with one copy.
-#[inline]
-fn interpolate(parts: &[Value]) -> Value {
-    crate::value::build_str(|out| {
-        out.reserve(parts.iter().map(Value::display_len_hint).sum());
-        for v in parts {
-            v.write_display(out);
-        }
-    })
 }
 
 /// The positions of the `n` parts of the instruction ending at `next`
@@ -9492,8 +9499,8 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
             }
         }
         Op::INTERP => {
-            let made = interpolate(regs.regs(d.b_u, (d.c as usize).saturating_add(1))?);
-            put_result(regs, d.a, made);
+            let parts = regs.regs(d.b_u, (d.c as usize).saturating_add(1))?;
+            put_result(regs, d.a, text_of(parts.iter().map(Some))?);
             Some(Ok(next))
         }
         // String `+`, of two registers or of one and a constant: the
@@ -9946,27 +9953,15 @@ fn fast_mapof<R: FrameRegs + ?Sized>(
     Some(Ok(pc + d.width as usize))
 }
 
-/// `interp.l`'s string: every part read in place and written into one
-/// buffer, as [`interpolate`] writes a window's.
+/// `interp.l`'s string: every part read in place, and none written before
+/// all are there.
 #[inline(always)]
 fn interpolate_list<R: FrameRegs + ?Sized>(
     regs: &R,
     consts: &[Value],
     list: &[Operand],
 ) -> Option<Value> {
-    // Every part is there before anything is written.
-    let mut room = 0usize;
-    for o in list {
-        room += operand(regs, consts, *o)?.display_len_hint();
-    }
-    Some(crate::value::build_str(|out| {
-        out.reserve(room);
-        for o in list {
-            if let Some(v) = operand(regs, consts, *o) {
-                v.write_display(out);
-            }
-        }
-    }))
+    text_of(list.iter().map(|o| operand(regs, consts, *o)))
 }
 
 /// `listof`'s list: each operand copied into the list it makes.

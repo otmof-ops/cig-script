@@ -33,6 +33,13 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A run outlives its compiler** (#388, decision 0015). A run asks a compiler for machine
+  code while it goes on, and that one takes as much memory as a small script, or more. In a
+  container with little memory the kernel ended one of the two, which could be the script:
+  one that ran in 16 MB with no compiler there was ended in 32 with one. The compiler is the
+  first to go now, and the script goes on by its bytecode. With less than 256 MB left it
+  makes one function at a time, and with less than 16 it isn't asked. Where a container ends
+  all of its processes together, as Kubernetes has it, 128 MB have to be left.
 - **A `try` costs nothing until something is raised** (#388, decision 0038). Each
   `try` made a record of where it is and took it away again, though hardly one ever
   sees an error. Now the VM finds the one that takes an error by where that was

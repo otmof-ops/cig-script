@@ -676,6 +676,31 @@ fn a_body_finds_nothing_of_what_the_vm_ran_before() {
     }
 }
 
+/// What was left above a body is let go of up to where anything may lie, and above that
+/// nothing does. A call in place is the exception: its registers lie above the body's own,
+/// and the body that runs knows what it left in them.
+#[test]
+fn what_a_call_in_place_left_is_the_bodys_to_let_go_of() {
+    let mut interp = interp();
+    let mut m: Machine<'_, Bodied> = Machine::start(&mut interp, false);
+    let list = |m: &Machine<'_, Bodied>, r: usize| matches!(m.stack[r], Value::List(_));
+    m.stack.resize(8, Value::Null);
+    for r in [2, 4, 6] {
+        m.stack[r] = Value::list(vec![Value::Int(r as i64)]);
+    }
+    // The VM ran something up to register 5, and the body has a call in place up to 7.
+    m.reaches(5);
+    m.leave_nothing_from(3, 7);
+    assert_eq!([2, 4, 6].map(|r| list(&m, r)), [true, false, true]);
+    // Not known to anybody, it is one that was forgotten.
+    if cfg!(debug_assertions) {
+        let forgotten = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            m.leave_nothing_from(3, 6);
+        }));
+        assert!(forgotten.is_err());
+    }
+}
+
 /// A builtin that is called through a value copies what it is given and leaves it in its
 /// registers. The runtime lets go of that before a body goes on, as of whatever a function
 /// of the script left there: the bodies of these tests look at each register behind a call.
