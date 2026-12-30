@@ -1,8 +1,8 @@
 [
   {
-    "name": "cig-grow1",
+    "name": "cig-grow2",
     "repository": "cig-script",
-    "commit": "894ae0d1f5cc6e5aabed860cb9e705814df578c5",
+    "commit": "68f1d9196ccd292b154e540b102dbfa86bddc1fc",
     "bins": "cig",
     "trained": true
   }
