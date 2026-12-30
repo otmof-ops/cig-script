@@ -141,6 +141,7 @@ fn rewrite_kind_uses(k: &mut Kind, rename: &[ValueId]) {
         | Kind::Break
         | Kind::Continue
         | Kind::Loop { .. }
+        | Kind::LeaveTry { .. }
         | Kind::Try { .. } => {}
         Kind::Decl(_, v) | Kind::Store(_, v) | Kind::Unary(_, v) | Kind::Key(v) => {
             *v = rn(*v);
