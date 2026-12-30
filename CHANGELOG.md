@@ -33,6 +33,15 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A pattern is found in a fiftieth of the time, and text functions copy only what they
+  change** (#388, decision 0045). `text.matches` and the others compiled a pattern once and
+  then copied it for each call, which took two microseconds. It's lent now, and a search in
+  a short text takes 43 nanoseconds. `replace`, `lower`, `upper` and the `trim`s give back
+  the text itself where nothing in it changes, and `split`, `replace`, `find` and `count`
+  look for one character thirty-two bytes at a time. A `replace` that finds nothing takes a
+  quarter of the time and one that does half, a script that makes a page from a template
+  0.70, and one that counts words 0.59. A script that makes its patterns while it runs no
+  longer keeps all of them: there are 256 at the most.
 - **Machine code begins a loop over a map or a text without a frame** (#388). For each
   loop that it begins over anything but a list which nobody writes to in it, a call's
   frame was stood up and taken down again. The runtime does it where the body stands now,
