@@ -3,9 +3,9 @@
 
 //! Methods on strings, lists and maps. Argument 0 is always the receiver.
 
-use super::b;
 use super::order::compare;
 use super::pieces;
+use super::{alone, b};
 use crate::diagnostics::{runtime, type_error, Diagnostic};
 use crate::interp::Interp;
 use crate::shape::Entries;
@@ -17,50 +17,44 @@ use crate::value::{
 use crate::vm::{Items, Makes, Walk};
 
 pub static STR: &[Builtin] = &[
-    b("string.len", Effect::Pure, 1, Some(1), s_len),
-    b("string.upper", Effect::Pure, 1, Some(1), s_upper),
-    b("string.lower", Effect::Pure, 1, Some(1), s_lower),
-    b("string.trim", Effect::Pure, 1, Some(1), s_trim),
-    b("string.trim_start", Effect::Pure, 1, Some(1), s_trim_start),
-    b("string.trim_end", Effect::Pure, 1, Some(1), s_trim_end),
-    b("string.split", Effect::Pure, 1, Some(2), s_split),
-    b("string.lines", Effect::Pure, 1, Some(1), s_lines),
-    b("string.chars", Effect::Pure, 1, Some(1), s_chars),
-    b("string.contains", Effect::Pure, 2, Some(2), s_contains),
-    b(
-        "string.starts_with",
-        Effect::Pure,
-        2,
-        Some(2),
-        s_starts_with,
-    ),
-    b("string.ends_with", Effect::Pure, 2, Some(2), s_ends_with),
-    b("string.replace", Effect::Pure, 3, Some(3), s_replace),
-    b("string.find", Effect::Pure, 2, Some(2), s_find),
-    b("string.slice", Effect::Pure, 2, Some(3), s_slice),
-    b("string.repeat", Effect::Pure, 2, Some(2), s_repeat),
-    b("string.pad_left", Effect::Pure, 2, Some(3), s_pad_left),
-    b("string.pad_right", Effect::Pure, 2, Some(3), s_pad_right),
-    b("string.reverse", Effect::Pure, 1, Some(1), s_reverse),
-    b("string.is_empty", Effect::Pure, 1, Some(1), s_is_empty),
-    b("string.to_int", Effect::Pure, 1, Some(1), s_to_int),
-    b("string.to_float", Effect::Pure, 1, Some(1), s_to_float),
-    b("string.count", Effect::Pure, 2, Some(2), s_count),
+    alone("string.len", 1, Some(1), s_len),
+    alone("string.upper", 1, Some(1), s_upper),
+    alone("string.lower", 1, Some(1), s_lower),
+    alone("string.trim", 1, Some(1), s_trim),
+    alone("string.trim_start", 1, Some(1), s_trim_start),
+    alone("string.trim_end", 1, Some(1), s_trim_end),
+    alone("string.split", 1, Some(2), s_split),
+    alone("string.lines", 1, Some(1), s_lines),
+    alone("string.chars", 1, Some(1), s_chars),
+    alone("string.contains", 2, Some(2), s_contains),
+    alone("string.starts_with", 2, Some(2), s_starts_with),
+    alone("string.ends_with", 2, Some(2), s_ends_with),
+    alone("string.replace", 3, Some(3), s_replace),
+    alone("string.find", 2, Some(2), s_find),
+    alone("string.slice", 2, Some(3), s_slice),
+    alone("string.repeat", 2, Some(2), s_repeat),
+    alone("string.pad_left", 2, Some(3), s_pad_left),
+    alone("string.pad_right", 2, Some(3), s_pad_right),
+    alone("string.reverse", 1, Some(1), s_reverse),
+    alone("string.is_empty", 1, Some(1), s_is_empty),
+    alone("string.to_int", 1, Some(1), s_to_int),
+    alone("string.to_float", 1, Some(1), s_to_float),
+    alone("string.count", 2, Some(2), s_count),
 ];
 
 pub static LIST: &[Builtin] = &[
-    b("list.len", Effect::Pure, 1, Some(1), l_len),
-    b("list.is_empty", Effect::Pure, 1, Some(1), l_is_empty),
-    b("list.push", Effect::Pure, 2, None, l_push),
-    b("list.pop", Effect::Pure, 1, Some(1), l_pop),
-    b("list.insert", Effect::Pure, 3, Some(3), l_insert),
-    b("list.remove", Effect::Pure, 2, Some(2), l_remove),
-    b("list.first", Effect::Pure, 1, Some(1), l_first),
-    b("list.last", Effect::Pure, 1, Some(1), l_last),
-    b("list.get", Effect::Pure, 2, Some(3), l_get),
-    b("list.slice", Effect::Pure, 2, Some(3), l_slice),
-    b("list.contains", Effect::Pure, 2, Some(2), l_contains),
-    b("list.index_of", Effect::Pure, 2, Some(2), l_index_of),
+    alone("list.len", 1, Some(1), l_len),
+    alone("list.is_empty", 1, Some(1), l_is_empty),
+    alone("list.push", 2, None, l_push).changing(),
+    alone("list.pop", 1, Some(1), l_pop).changing(),
+    alone("list.insert", 3, Some(3), l_insert).changing(),
+    alone("list.remove", 2, Some(2), l_remove).changing(),
+    alone("list.first", 1, Some(1), l_first),
+    alone("list.last", 1, Some(1), l_last),
+    alone("list.get", 2, Some(3), l_get),
+    alone("list.slice", 2, Some(3), l_slice),
+    alone("list.contains", 2, Some(2), l_contains),
+    alone("list.index_of", 2, Some(2), l_index_of),
     b("list.map", Effect::Pure, 2, Some(2), l_map).calling_back(),
     b("list.filter", Effect::Pure, 2, Some(2), l_filter).calling_back(),
     b("list.reduce", Effect::Pure, 3, Some(3), l_reduce).calling_back(),
@@ -68,38 +62,38 @@ pub static LIST: &[Builtin] = &[
     b("list.any", Effect::Pure, 2, Some(2), l_any).calling_back(),
     b("list.all", Effect::Pure, 2, Some(2), l_all).calling_back(),
     b("list.find", Effect::Pure, 2, Some(2), l_find).calling_back(),
-    b("list.sort", Effect::Pure, 1, Some(1), l_sort),
+    alone("list.sort", 1, Some(1), l_sort),
     b("list.sort_by", Effect::Pure, 2, Some(2), l_sort_by).calling_back(),
-    b("list.reverse", Effect::Pure, 1, Some(1), l_reverse),
-    b("list.join", Effect::Pure, 1, Some(2), l_join),
-    b("list.unique", Effect::Pure, 1, Some(1), l_unique),
-    b("list.flatten", Effect::Pure, 1, Some(1), l_flatten),
-    b("list.sum", Effect::Pure, 1, Some(1), l_sum),
-    b("list.min", Effect::Pure, 1, Some(1), l_min),
-    b("list.max", Effect::Pure, 1, Some(1), l_max),
-    b("list.zip", Effect::Pure, 2, Some(2), l_zip),
-    b("list.enumerate", Effect::Pure, 1, Some(1), l_enumerate),
-    b("list.chunks", Effect::Pure, 2, Some(2), l_chunks),
-    b("list.copy", Effect::Pure, 1, Some(1), l_copy),
-    b("list.repeat", Effect::Pure, 2, Some(2), l_repeat),
-    b("list.counts", Effect::Pure, 1, Some(1), l_counts),
-    b("list.count", Effect::Pure, 2, Some(2), l_count),
-    b("list.extend", Effect::Pure, 2, Some(2), l_extend),
+    alone("list.reverse", 1, Some(1), l_reverse),
+    alone("list.join", 1, Some(2), l_join),
+    alone("list.unique", 1, Some(1), l_unique),
+    alone("list.flatten", 1, Some(1), l_flatten),
+    alone("list.sum", 1, Some(1), l_sum),
+    alone("list.min", 1, Some(1), l_min),
+    alone("list.max", 1, Some(1), l_max),
+    alone("list.zip", 2, Some(2), l_zip),
+    alone("list.enumerate", 1, Some(1), l_enumerate),
+    alone("list.chunks", 2, Some(2), l_chunks),
+    alone("list.copy", 1, Some(1), l_copy),
+    alone("list.repeat", 2, Some(2), l_repeat),
+    alone("list.counts", 1, Some(1), l_counts),
+    alone("list.count", 2, Some(2), l_count),
+    alone("list.extend", 2, Some(2), l_extend).changing(),
 ];
 
 pub static MAP: &[Builtin] = &[
-    b("map.len", Effect::Pure, 1, Some(1), m_len),
-    b("map.is_empty", Effect::Pure, 1, Some(1), m_is_empty),
-    b("map.keys", Effect::Pure, 1, Some(1), m_keys),
-    b("map.values", Effect::Pure, 1, Some(1), m_values),
-    b("map.entries", Effect::Pure, 1, Some(1), m_entries),
-    b("map.has", Effect::Pure, 2, Some(2), m_has),
-    b("map.get", Effect::Pure, 2, Some(3), m_get),
-    b("map.set", Effect::Pure, 3, Some(3), m_set),
-    b("map.remove", Effect::Pure, 2, Some(2), m_remove),
-    b("map.merge", Effect::Pure, 2, Some(2), m_merge),
-    b("map.copy", Effect::Pure, 1, Some(1), m_copy),
-    b("map.inc", Effect::Pure, 2, Some(3), m_inc),
+    alone("map.len", 1, Some(1), m_len),
+    alone("map.is_empty", 1, Some(1), m_is_empty),
+    alone("map.keys", 1, Some(1), m_keys),
+    alone("map.values", 1, Some(1), m_values),
+    alone("map.entries", 1, Some(1), m_entries),
+    alone("map.has", 2, Some(2), m_has),
+    alone("map.get", 2, Some(3), m_get),
+    alone("map.set", 3, Some(3), m_set).changing(),
+    alone("map.remove", 2, Some(2), m_remove).changing(),
+    alone("map.merge", 2, Some(2), m_merge),
+    alone("map.copy", 1, Some(1), m_copy),
+    alone("map.inc", 2, Some(3), m_inc).changing(),
 ];
 
 /// The row of [`STR`] that holds the string method `name`.
@@ -199,29 +193,29 @@ pub(super) fn map_row(name: &str) -> Option<usize> {
 
 // ----- strings -----------------------------------------------------------------
 
-fn s_len(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn s_len(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "len", s)?;
     Ok(Value::Int(Text::characters(text) as i64))
 }
-fn s_upper(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn s_upper(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(pieces::upper(expect_text(a, 0, "upper", s)?))
 }
-fn s_lower(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn s_lower(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(pieces::lower(expect_text(a, 0, "lower", s)?))
 }
-fn s_trim(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn s_trim(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "trim", s)?;
     Ok(pieces::within(text, text.trim()))
 }
-fn s_trim_start(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn s_trim_start(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "trim_start", s)?;
     Ok(pieces::within(text, text.trim_start()))
 }
-fn s_trim_end(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn s_trim_end(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "trim_end", s)?;
     Ok(pieces::within(text, text.trim_end()))
 }
-fn s_split(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn s_split(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "split", s)?;
     if a.len() < 2 {
         let words = text.split_whitespace();
@@ -235,41 +229,42 @@ fn s_split(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         false => pieces::split(text, sep),
     })
 }
-fn s_lines(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn s_lines(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "lines", s)?;
-    let lines = text.lines().map(|line| pieces::within(text, line));
-    Ok(Value::list(lines.collect()))
+    Ok(pieces::lines(text))
 }
-fn s_chars(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn s_chars(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::list(crate::value::char_strs(expect_str(
         a, 0, "chars", s,
     )?)))
 }
-fn s_contains(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn s_contains(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+    let text = expect_str(a, 0, "contains", s)?.as_bytes();
+    let needle = expect_str(a, 1, "contains", s)?.as_bytes();
     Ok(Value::bool(
-        expect_str(a, 0, "contains", s)?.contains(expect_str(a, 1, "contains", s)?),
+        needle.is_empty() || pieces::first(text, needle).is_some(),
     ))
 }
-fn s_starts_with(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn s_starts_with(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::bool(
         expect_str(a, 0, "starts_with", s)?.starts_with(expect_str(a, 1, "starts_with", s)?),
     ))
 }
-fn s_ends_with(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn s_ends_with(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::bool(
         expect_str(a, 0, "ends_with", s)?.ends_with(expect_str(a, 1, "ends_with", s)?),
     ))
 }
-fn s_replace(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn s_replace(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "replace", s)?;
     let what = expect_str(a, 1, "replace", s)?;
-    let with = expect_str(a, 2, "replace", s)?;
+    let with = expect_text(a, 2, "replace", s)?;
     Ok(match what.is_empty() {
         true => Value::str(text.replace(what, with)),
         false => pieces::replace(text, what, with),
     })
 }
-fn s_find(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn s_find(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "find", s)?;
     let needle = expect_str(a, 1, "find", s)?;
     if needle.is_empty() {
@@ -286,7 +281,7 @@ fn s_find(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 /// of one-byte characters is cut where its bytes lie, and is read for that
 /// at its first slice alone ([`Text::is_one_byte`]); any other says where a
 /// character begins ([`Text::byte_of`]). No list of the characters is made.
-fn s_slice(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn s_slice(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "slice", s)?;
     let count = Text::characters(text);
     let (start, end) = slice_bounds(a, count, "slice", s)?;
@@ -303,7 +298,7 @@ fn s_slice(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         _ => Value::Str(Text::part(text, from, to)),
     })
 }
-fn s_repeat(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn s_repeat(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let n = expect_int(a, 1, "repeat", s)?;
     if n < 0 {
         return Err(runtime("repeat: count cannot be negative").at(s));
@@ -334,31 +329,31 @@ fn pad(a: &[Value], name: &str, s: Span, left: bool) -> Result<Value, Diagnostic
         }
     }))
 }
-fn s_pad_left(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn s_pad_left(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     pad(a, "pad_left", s, true)
 }
-fn s_pad_right(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn s_pad_right(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     pad(a, "pad_right", s, false)
 }
-fn s_reverse(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn s_reverse(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_str(a, 0, "reverse", s)?;
     Ok(crate::value::build_str(|out| {
         out.extend(text.chars().rev())
     }))
 }
-fn s_is_empty(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn s_is_empty(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::bool(expect_str(a, 0, "is_empty", s)?.is_empty()))
 }
-fn s_to_int(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    super::core::to_int(i, &a[..1], s)
+fn s_to_int(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+    super::core::to_int(&a[..1], s)
 }
-fn s_to_float(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    super::core::to_float(i, &a[..1], s)
+fn s_to_float(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+    super::core::to_float(&a[..1], s)
 }
 /// Non-overlapping count of `sub` in the receiver. An empty `sub` is 0:
 /// the alternative, as Python has it, is `len(s) + 1`, which is rarely
 /// what a count asks for and invites a loop that never finishes.
-fn s_count(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn s_count(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_str(a, 0, "count", s)?;
     let sub = expect_str(a, 1, "count", s)?;
     Ok(Value::Int(if sub.is_empty() {
@@ -398,17 +393,17 @@ fn slice_bounds(
 
 // ----- lists -------------------------------------------------------------------
 
-fn l_len(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_len(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::Int(
         expect_list(a, 0, "len", s)?.borrow().len() as i64
     ))
 }
-fn l_is_empty(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_is_empty(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::bool(
         expect_list(a, 0, "is_empty", s)?.borrow().is_empty(),
     ))
 }
-fn l_push(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_push(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "push", s)?;
     let mut items = list.borrow_mut();
     for item in &a[1..] {
@@ -417,12 +412,12 @@ fn l_push(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     drop(items);
     Ok(a[0].clone())
 }
-fn l_pop(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_pop(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "pop", s)?;
     let v = list.borrow_mut().pop();
     Ok(v.unwrap_or(Value::Null))
 }
-fn l_insert(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_insert(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "insert", s)?;
     let i = expect_int(a, 1, "insert", s)?;
     let len = list.borrow().len();
@@ -439,7 +434,7 @@ fn l_insert(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     list.borrow_mut().insert(pos, a[2].clone());
     Ok(a[0].clone())
 }
-fn l_remove(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_remove(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "remove", s)?;
     let i = expect_int(a, 1, "remove", s)?;
     let len = list.borrow().len();
@@ -452,21 +447,21 @@ fn l_remove(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let v = list.borrow_mut().remove(pos);
     Ok(v)
 }
-fn l_first(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_first(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(expect_list(a, 0, "first", s)?
         .borrow()
         .first()
         .cloned()
         .unwrap_or(Value::Null))
 }
-fn l_last(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_last(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(expect_list(a, 0, "last", s)?
         .borrow()
         .last()
         .cloned()
         .unwrap_or(Value::Null))
 }
-fn l_get(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_get(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "get", s)?;
     let i = expect_int(a, 1, "get", s)?;
     let list = list.borrow();
@@ -474,13 +469,13 @@ fn l_get(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         .map(|p| list[p].clone())
         .unwrap_or_else(|| a.get(2).cloned().unwrap_or(Value::Null)))
 }
-fn l_slice(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_slice(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "slice", s)?;
     let list = list.borrow();
     let (start, end) = slice_bounds(a, list.len(), "slice", s)?;
     Ok(Value::list_of(list[start..end].iter().map(|v| v.copy())))
 }
-fn l_contains(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_contains(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let wanted = &a[1];
     Ok(Value::bool(
         expect_list(a, 0, "contains", s)?
@@ -494,7 +489,7 @@ fn l_contains(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic>
             }),
     ))
 }
-fn l_index_of(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_index_of(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::Int(
         expect_list(a, 0, "index_of", s)?
             .borrow()
@@ -563,7 +558,7 @@ fn l_find(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(found.unwrap_or(Value::Null))
 }
 
-fn l_sort(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_sort(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "sort", s)?.borrow();
     Ok(Value::list(super::sorting::sorted(&items)))
 }
@@ -576,12 +571,12 @@ fn l_sort_by(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> 
         _ => Ok(Value::list(items)),
     }
 }
-fn l_reverse(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_reverse(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let mut items = expect_list(a, 0, "reverse", s)?.borrow().to_vec();
     items.reverse();
     Ok(Value::list(items))
 }
-fn l_join(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_join(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "join", s)?;
     let nothing;
     let sep = match a.get(1) {
@@ -594,11 +589,11 @@ fn l_join(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = list.borrow();
     Ok(pieces::joined(&items, sep))
 }
-fn l_unique(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_unique(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "unique", s)?.borrow().to_vec();
     Ok(Value::list(super::unique::unique(items)))
 }
-fn l_flatten(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_flatten(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "flatten", s)?.borrow().to_vec();
     let mut out = Vec::new();
     for item in items {
@@ -609,7 +604,7 @@ fn l_flatten(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> 
     }
     Ok(Value::list(out))
 }
-fn l_sum(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_sum(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "sum", s)?;
     let mut int_sum: i64 = 0;
     let mut float_sum = 0.0;
@@ -634,7 +629,7 @@ fn l_sum(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         Value::Int(int_sum)
     })
 }
-fn l_min(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_min(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "min", s)?;
     let items = items.borrow();
     Ok(items
@@ -643,7 +638,7 @@ fn l_min(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         .cloned()
         .unwrap_or(Value::Null))
 }
-fn l_max(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_max(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "max", s)?;
     let items = items.borrow();
     Ok(items
@@ -652,7 +647,7 @@ fn l_max(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         .cloned()
         .unwrap_or(Value::Null))
 }
-fn l_zip(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_zip(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let x = expect_list(a, 0, "zip", s)?;
     let y = expect_list(a, 1, "zip", s)?;
     let out = x
@@ -663,7 +658,7 @@ fn l_zip(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         .collect();
     Ok(Value::list(out))
 }
-fn l_enumerate(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_enumerate(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let x = expect_list(a, 0, "enumerate", s)?;
     let out = x
         .borrow()
@@ -673,7 +668,7 @@ fn l_enumerate(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic
         .collect();
     Ok(Value::list(out))
 }
-fn l_chunks(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_chunks(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let x = expect_list(a, 0, "chunks", s)?;
     let n = expect_int(a, 1, "chunks", s)?;
     if n <= 0 {
@@ -686,7 +681,7 @@ fn l_chunks(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         .collect();
     Ok(Value::list(out))
 }
-fn l_copy(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_copy(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "copy", s)?;
     let items = list.borrow();
     Ok(Value::list_of(items.iter().map(|v| v.copy())))
@@ -695,7 +690,7 @@ fn l_copy(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 /// `repeat` does to its characters. A negative `n` is the error a
 /// string's `repeat` gives; the value ceiling (E514) stops a request
 /// that would need too much memory before anything is built.
-fn l_repeat(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_repeat(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let n = expect_int(a, 1, "repeat", s)?;
     if n < 0 {
         return Err(runtime("repeat: count cannot be negative").at(s));
@@ -723,7 +718,7 @@ fn l_repeat(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 /// in first-seen order (cig's maps keep insertion order). A list
 /// element that cannot be a map key is the same type error map keys
 /// give elsewhere (`map keys must be strings, got X`).
-fn l_counts(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_counts(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "counts", s)?;
     let items = list.borrow();
     // A map made of data: it has no shape, and a key that is a string
@@ -747,7 +742,7 @@ fn l_counts(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 }
 /// How many elements equal `x`, by cig's own equality (ints and floats
 /// compare numerically, as `list.contains` does).
-fn l_count(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_count(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::Int(
         expect_list(a, 0, "count", s)?
             .borrow()
@@ -760,7 +755,7 @@ fn l_count(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 /// `xs.extend(xs)` works: the elements to append are snapshotted first,
 /// so the loop that places them does not see what it is appending. The
 /// receiver is returned.
-fn l_extend(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn l_extend(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let xs = expect_list(a, 0, "extend", s)?;
     let ys = expect_list(a, 1, "extend", s)?;
     // The to-append side has to be read first to work with
@@ -782,15 +777,15 @@ fn l_extend(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 
 // ----- maps ----------------------------------------------------------------------
 
-fn m_len(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn m_len(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::Int(expect_map(a, 0, "len", s)?.borrow().len() as i64))
 }
-fn m_is_empty(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn m_is_empty(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::bool(
         expect_map(a, 0, "is_empty", s)?.borrow().is_empty(),
     ))
 }
-fn m_keys(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn m_keys(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::list_of(
         expect_map(a, 0, "keys", s)?
             .borrow()
@@ -798,7 +793,7 @@ fn m_keys(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
             .map(|k| Value::Str(k.clone())),
     ))
 }
-fn m_values(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn m_values(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::list_of(
         expect_map(a, 0, "values", s)?
             .borrow()
@@ -806,7 +801,7 @@ fn m_values(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
             .map(|v| v.copy()),
     ))
 }
-fn m_entries(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn m_entries(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::list(
         expect_map(a, 0, "entries", s)?
             .borrow()
@@ -815,31 +810,31 @@ fn m_entries(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> 
             .collect(),
     ))
 }
-fn m_has(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn m_has(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let m = expect_map(a, 0, "has", s)?;
     let k = expect_str(a, 1, "has", s)?;
     let has = m.borrow().contains_key(k);
     Ok(Value::bool(has))
 }
-fn m_get(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn m_get(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let m = expect_map(a, 0, "get", s)?;
     let k = expect_str(a, 1, "get", s)?;
     let found = m.borrow().get(k).cloned();
     Ok(found.unwrap_or_else(|| a.get(2).cloned().unwrap_or(Value::Null)))
 }
-fn m_set(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn m_set(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let m = expect_map(a, 0, "set", s)?;
     let k = expect_key(a, 1, "set", s)?;
     m.borrow_mut().set(k, a[2].clone());
     Ok(a[0].clone())
 }
-fn m_remove(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn m_remove(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let m = expect_map(a, 0, "remove", s)?;
     let k = expect_str(a, 1, "remove", s)?;
     let v = m.borrow_mut().shift_remove(k);
     Ok(v.unwrap_or(Value::Null))
 }
-fn m_merge(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn m_merge(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let x = expect_map(a, 0, "merge", s)?;
     let y = expect_map(a, 1, "merge", s)?;
     let mut out = x.borrow().copied();
@@ -848,7 +843,7 @@ fn m_merge(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     }
     Ok(Value::record(out))
 }
-fn m_copy(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn m_copy(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::record(
         expect_map(a, 0, "copy", s)?.borrow().copied(),
     ))
@@ -858,7 +853,7 @@ fn m_copy(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 /// `has`, the read and the write. The new value is returned. An
 /// existing entry that is not a number is the type error map arithmetic
 /// gives elsewhere.
-fn m_inc(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn m_inc(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let map = expect_map(a, 0, "inc", s)?;
     let key = expect_key(a, 1, "inc", s)?;
     // By default, 1. `by` may be an int or a float.

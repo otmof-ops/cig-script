@@ -126,6 +126,9 @@ pub enum CherryCommand {
         /// The functions the run that asks has a frame of, by their index in the script's module, with a comma between two: it is not over, and they need a way into their loops.
         #[arg(long, value_name = "I,J,...", value_delimiter = ',')]
         running: Vec<u32>,
+        /// The run that starts this has ended and asked before: wait for the process of that question to end, and then look at what the run left (decision 0015).
+        #[arg(long)]
+        again: bool,
         /// The function to try, by its index in the script's module: the compiler's rule gave it no native code, and it is hot on its bytecode all the same. Its body is kept beside what pays, for a run to time it (decision 0023).
         #[arg(long = "try", value_name = "I")]
         tries: Option<u32>,
@@ -154,8 +157,9 @@ pub fn cherry_cmd(ctx: &Ctx, command: CherryCommand) -> i32 {
             file,
             background,
             running,
+            again,
             tries,
-        } => run::internal_warm(&file, background, &running, tries),
+        } => run::internal_warm(&file, background, &running, again, tries),
     }
 }
 

@@ -194,7 +194,7 @@ pub const LOADS_ON: &str = "Linux and macOS (x86-64, aarch64) and Windows (x86-6
 ///
 /// | bits 32.. | name          | meaning                                                                                                  |
 /// |---:|---|---|
-/// | 0 | [`Stop::At`]     | the bytecode goes on at this pc. The frame is whole and `steps_left` and `nest` in the context are current |
+/// | 0 | [`Stop::At`]     | the bytecode goes on at this pc. The frame is whole and `steps_left` in the context is current |
 /// | 1 | [`Stop::Raised`] | a helper raised while the frame's pc was this one. The host holds the error                              |
 /// | 2 | [`Stop::Defect`] | a register was not of its proven type when native code read it from the frame at this pc: a compiler bug |
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -465,6 +465,52 @@ pub struct Helpers {
     /// script's code, so all that the body knows stands. A panic is no order.
     pub compares:
         native!(fn(ctx: *mut Context, how: u32, tag_x: u32, x: u64, tag_y: u32, y: u64) -> u32),
+    /// Offset 176. `builtin(ctx, which, tags, a, b, c)`: what a builtin or a method of the
+    /// runtime's gives that is handed its arguments and nothing else. `which` names it: a number
+    /// that the runtime told whoever made the code. `a`, `b` and `c` are the words of up to
+    /// [`layout::BUILTIN_TAKES`] values. The bytes of `tags` are their tags, the first one's
+    /// lowest, and the highest is how many there are ([`layout::BUILTIN_COUNT`]).
+    ///
+    /// It gives the tag and the word of the result, which has a holder for whoever asked. Or
+    /// [`layout::RAISED`]: the builtin has an error, and the host keeps it. The body returns
+    /// [`Stop::Raised`] with the pc of the instruction then, and by that the error gets its
+    /// place. So nothing is called twice. Or [`layout::ANOTHER_WAY`], with nothing done: the
+    /// runtime runs that instruction where a frame stands, as for a map with a function of
+    /// its own under a method's name.
+    ///
+    /// **The values are lent.** Somebody holds each for as long as this runs, and a builtin
+    /// counts a holder of what it keeps or gives back.
+    ///
+    /// **A text that grows is handed over** ([`layout::BUILTIN_GROWS`]). It's made longer where
+    /// it lies if nobody else holds it, and what comes back is that one, in its block or in
+    /// another. Of a text that somebody else holds too this holder goes, and a new text comes
+    /// back. Whoever asked puts it where the old one was, and lets go of nothing.
+    ///
+    /// This one asks nothing of the frame either, and none of a script's code runs in it. It
+    /// may change a list or a map that it is lent, if the builtin is one that does. All else
+    /// that the body knows stands.
+    pub builtin:
+        native!(fn(ctx: *mut Context, which: u32, tags: u32, a: u64, b: u64, c: u64) -> Gave),
+    /// Offset 184. `at_key(ctx, how, map, key)`: the address of the value that the map at `map`
+    /// has under the text at `key`. Both are addresses of blocks that somebody holds.
+    /// [`layout::NO_KEY`] where the map has no such key.
+    ///
+    /// The value lies there until the map gets another key or one is taken away, or until any
+    /// of a script's code runs. Until then the body may read it and put another one there, as
+    /// with a field that it found by the map's shape.
+    ///
+    /// `how` is what the script does with it: [`layout::BY_KEY`] and [`layout::SET`] for `m[k]`,
+    /// and a number for each of three methods. A map may have a function of its own under a
+    /// method's name, and then that is called. So the answer is [`layout::NOT_BY_KEY`] there,
+    /// and wherever the runtime can't say it.
+    ///
+    /// **Two of them make a key that isn't there:** `SET` with null under it, and
+    /// [`layout::INC`] with 0. The body puts the value there, and knows of no other key and
+    /// field of any map where they lie: they may have moved.
+    ///
+    /// This one asks nothing of the frame either, lets go of nothing and runs none of a
+    /// script's code.
+    pub at_key: native!(fn(ctx: *mut Context, how: u32, map: u64, key: u64) -> u64),
 }
 
 /// What [`Helpers::look`] found, as it answers.
@@ -488,7 +534,7 @@ impl Item {
     pub const LIST: u32 = Item::List as u32;
 }
 
-// The layout the body is compiled against: twenty pointers of eight bytes,
+// The layout the body is compiled against: pointers of eight bytes,
 // which `layout` states as constants. Each constant is held to its field
 // on every target with 64-bit pointers, as the context's are and for the
 // same reason (`context.rs`); with narrower pointers each slot is four
@@ -521,6 +567,8 @@ const _: () = {
     assert!(core::mem::offset_of!(Helpers, let_go) == layout::HELPERS_LET_GO);
     assert!(core::mem::offset_of!(Helpers, repeated) == layout::HELPERS_REPEATED);
     assert!(core::mem::offset_of!(Helpers, compares) == layout::HELPERS_COMPARES);
+    assert!(core::mem::offset_of!(Helpers, builtin) == layout::HELPERS_BUILTIN);
+    assert!(core::mem::offset_of!(Helpers, at_key) == layout::HELPERS_AT_KEY);
 
     // Every helper by name, with no `..`, as the context's fields are.
     const _: fn(&Helpers) = |it| {
@@ -547,6 +595,8 @@ const _: () = {
             let_go: _,
             repeated: _,
             compares: _,
+            builtin: _,
+            at_key: _,
         } = it;
     };
 };
@@ -573,6 +623,66 @@ impl Compare {
             _ => None,
         }
     }
+}
+
+/// What a body looks for a key for ([`Helpers::at_key`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ByKey {
+    /// `m[k]`, to read it.
+    Item,
+    /// `m.has(k)`.
+    Has,
+    /// `m.get(k)`.
+    Get,
+    /// `m.inc(k)`, which makes the key where there is none, with 0 under it.
+    Inc,
+    /// `m[k] = v`, which makes it with null.
+    Set,
+}
+
+impl ByKey {
+    fn of(how: u32) -> Option<ByKey> {
+        match how {
+            layout::BY_KEY => Some(ByKey::Item),
+            layout::HAS => Some(ByKey::Has),
+            layout::GET => Some(ByKey::Get),
+            layout::INC => Some(ByKey::Inc),
+            layout::SET => Some(ByKey::Set),
+            _ => None,
+        }
+    }
+
+    /// The method's name, where it is one: a map may have a function of its own under it.
+    pub fn method(self) -> Option<&'static str> {
+        match self {
+            ByKey::Item | ByKey::Set => None,
+            ByKey::Has => Some("has"),
+            ByKey::Get => Some("get"),
+            ByKey::Inc => Some("inc"),
+        }
+    }
+}
+
+/// Where the value under a key lies ([`Host::at_key`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lies<V> {
+    /// There.
+    At(*const V),
+    /// The map has no such key.
+    Nowhere,
+    /// The runtime runs the instruction where a frame stands.
+    AnotherWay,
+}
+
+/// What came of a builtin that a body asked for ([`Host::builtin`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Came<V> {
+    /// This, with a holder for the body.
+    Back(V),
+    /// An error, which the host has.
+    Raised,
+    /// Nothing was done: the instruction is run where a frame stands.
+    AnotherWay,
 }
 
 /// What the helpers are on the runtime's side: safe code the crate's
@@ -712,6 +822,24 @@ pub trait Host {
     /// script has an error there.
     fn compares(_how: Compare, _x: &Self::Value, _y: &Self::Value) -> Option<bool> {
         None
+    }
+    /// Where the value lies that `map` has under `key`, both of which it is lent
+    /// ([`Helpers::at_key`]).
+    fn at_key(_how: ByKey, _map: &Self::Value, _key: &Self::Value) -> Lies<Self::Value> {
+        Lies::AnotherWay
+    }
+    /// What the builtin that `which` names gives for these arguments, which it is lent
+    /// ([`Helpers::builtin`]). An error stays with the host until the body has returned: the
+    /// pc it returns with is the call's. The host stands where it stood, which may be
+    /// anywhere: nothing of a frame is looked at.
+    fn builtin(&mut self, _which: u32, _args: &[Self::Value]) -> Came<Self::Value> {
+        Came::AnotherWay
+    }
+    /// `text`, whose holder is the host's to use, gets longer by what `which` says of these
+    /// arguments ([`layout::BUILTIN_GROWS`]). `false`, with nothing done, where that isn't
+    /// said.
+    fn grows(&mut self, _which: u32, _text: &mut Self::Value, _args: &[Self::Value]) -> bool {
+        false
     }
 }
 
@@ -1184,6 +1312,8 @@ macro_rules! helpers_of {
             let_go: glue::let_go_c::<$host>,
             repeated: glue::repeated_c::<$host>,
             compares: glue::compares_c::<$host>,
+            builtin: glue::builtin_c::<$host>,
+            at_key: glue::at_key_c::<$host>,
         }
     };
 }
@@ -1601,7 +1731,7 @@ mod glue {
     //! its host by the context, asks it, and catches a panic: none
     //! crosses a frame of native code.
 
-    use super::{Compare, Host, Item, Stop};
+    use super::{ByKey, Came, Compare, Gave, Host, Item, Lies, Stop};
     use crate::frames::HERE;
     use crate::{layout, value, Context};
     use core::mem::{align_of, size_of};
@@ -1918,6 +2048,63 @@ mod glue {
         }
     }
 
+    /// What becomes of the first value, by what `which` and the others say (`Host::grows`).
+    /// These are what [`builtin_c`] is given. It's a function of its own, so that every other
+    /// request keeps the registers that this one would take.
+    ///
+    /// # Safety
+    ///
+    /// As for `builtin`. The first value's holder is this function's.
+    #[inline(never)]
+    unsafe fn grown<H: Host>(
+        ctx: *mut Context,
+        which: u32,
+        tags: u32,
+        (a, b, c): (u64, u64, u64),
+    ) -> Gave {
+        let mut given = [
+            Given::of(tags, a),
+            Given::of(tags >> 8, b),
+            Given::of(tags >> 16, c),
+        ];
+        let n = (tags >> layout::BUILTIN_COUNT) as usize;
+        if n == 0 {
+            return Gave {
+                what: layout::ANOTHER_WAY,
+                word: 0,
+            };
+        }
+        // SAFETY: as in `builtin_c`. The host is told of no frame.
+        let host = unsafe { &mut *((*ctx).host as *mut H) };
+        let came = catch_unwind(AssertUnwindSafe(|| {
+            let first = given.as_mut_ptr().cast::<H::Value>();
+            // SAFETY: what the caller says. They lie side by side, and the first one is apart
+            // from those behind it. None is dropped here: what the first one holds goes to the
+            // body.
+            unsafe {
+                let args = core::slice::from_raw_parts(first.add(1), n.min(given.len()) - 1);
+                host.grows(which, &mut *first, args)
+            }
+        }));
+        match came {
+            Ok(true) => Gave {
+                what: u64::from(given[0].tag),
+                word: given[0].word,
+            },
+            Ok(false) => Gave {
+                what: layout::ANOTHER_WAY,
+                word: 0,
+            },
+            Err(payload) => {
+                store_panic(payload);
+                Gave {
+                    what: layout::RAISED,
+                    word: 0,
+                }
+            }
+        }
+    }
+
     /// A value as a body has it in two registers, laid out as one of the runtime's.
     #[repr(C)]
     struct Given {
@@ -1970,6 +2157,87 @@ mod glue {
                 said = H::compares(how, x, y).map_or(layout::NO_ORDER, u32::from);
             });
             said
+        }
+    }
+
+    native! {
+        /// The glue for `Host::at_key`.
+        pub(super) unsafe fn at_key_c<H: Host>(
+            _ctx: *mut Context,
+            how: u32,
+            map: u64,
+            key: u64,
+        ) -> u64 {
+            let mut lies = layout::NOT_BY_KEY;
+            // As in `let_go_c`: no body knows the values of such a host.
+            let (Some(how), true) = (ByKey::of(how), value::is_laid_out::<H::Value>()) else {
+                return lies;
+            };
+            let map = Given::of(u32::from(value::MAP), map);
+            let key = Given::of(u32::from(value::STR), key);
+            by_itself(|| {
+                // SAFETY: as in `compares_c`: a map and a text that somebody holds for as long
+                // as this runs. The host is lent both, and neither is dropped here.
+                let (map, key) = unsafe {
+                    let lent = |it: &Given| &*core::ptr::from_ref(it).cast::<H::Value>();
+                    (lent(&map), lent(&key))
+                };
+                lies = match H::at_key(how, map, key) {
+                    Lies::At(at) => at as usize as u64,
+                    Lies::Nowhere => layout::NO_KEY,
+                    Lies::AnotherWay => layout::NOT_BY_KEY,
+                };
+            });
+            lies
+        }
+    }
+
+    native! {
+        /// The glue for `Host::builtin`. A panic is an error, and is resumed where the body has
+        /// returned.
+        pub(super) unsafe fn builtin_c<H: Host>(
+            ctx: *mut Context,
+            which: u32,
+            tags: u32,
+            a: u64,
+            b: u64,
+            c: u64,
+        ) -> Gave {
+            // As in `let_go_c`: no body knows the values of such a host.
+            if !value::is_laid_out::<H::Value>() {
+                return Gave { what: layout::ANOTHER_WAY, word: 0 };
+            }
+            if which & layout::BUILTIN_GROWS == layout::BUILTIN_GROWS {
+                // SAFETY: what the caller says. The first value is handed over.
+                return unsafe { grown::<H>(ctx, which, tags, (a, b, c)) };
+            }
+            let given = [Given::of(tags, a), Given::of(tags >> 8, b), Given::of(tags >> 16, c)];
+            let n = (tags >> layout::BUILTIN_COUNT) as usize;
+            // SAFETY: as in `asked`. The host is told of no frame.
+            let host = unsafe { &mut *((*ctx).host as *mut H) };
+            let came = catch_unwind(AssertUnwindSafe(|| {
+                // SAFETY: as in `compares_c`, side by side in an array: each of the first `n` is
+                // a value of the host's that somebody holds for as long as this runs, and they
+                // are no more than there are places. The host is lent them, and none is dropped
+                // here.
+                let args = unsafe {
+                    core::slice::from_raw_parts(given.as_ptr().cast::<H::Value>(), n.min(given.len()))
+                };
+                match host.builtin(which, args) {
+                    Came::Back(value) => {
+                        // What it holds goes to the body.
+                        let value = core::mem::ManuallyDrop::new(value);
+                        let (tag, word) = value::taken_apart::<H::Value>(&value);
+                        Gave { what: u64::from(tag), word }
+                    }
+                    Came::Raised => Gave { what: layout::RAISED, word: 0 },
+                    Came::AnotherWay => Gave { what: layout::ANOTHER_WAY, word: 0 },
+                }
+            }));
+            came.unwrap_or_else(|payload| {
+                store_panic(payload);
+                Gave { what: layout::RAISED, word: 0 }
+            })
         }
     }
 
