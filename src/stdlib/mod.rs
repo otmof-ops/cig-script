@@ -22,6 +22,7 @@ mod methods;
 mod order;
 mod pass;
 mod path;
+mod pieces;
 pub(crate) mod proc;
 mod text;
 mod time;
