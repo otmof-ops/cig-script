@@ -1,8 +1,8 @@
 [
     {
-        "name": "s16-base",
+        "name": "s16-sought",
         "repository": "cig-compile",
-        "commit": "14fbd56c459e7fe480d8b84f50e3f8fcdfdca2c1",
+        "commit": "47dacbca44873e1967971ae18c22d8b3194bba8d",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
