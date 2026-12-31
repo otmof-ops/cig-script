@@ -1,9 +1,26 @@
 [
-    {
-        "name": "small20",
-        "repository": "cig-compile",
-        "commit": "53eb075fdd112cf99973b3d1b6ac6eedafd334ca",
-        "bins": "cigcompile cig-runtime cig-cherry",
-        "trained": false
+  {
+    "name": "level21-cig",
+    "repository": "cig-script",
+    "commit": "ec522bb82db53955b43e0ed6950359b9ca039147",
+    "bins": "cig",
+    "trained": true,
+    "layouts": {
+      "plain": [],
+      "n32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5"
+      ],
+      "l64": [
+        "-Cllvm-args=-align-loops=64"
+      ],
+      "n16-l32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=4",
+        "-Cllvm-args=-align-loops=32"
+      ],
+      "n32-l64": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5",
+        "-Cllvm-args=-align-loops=64"
+      ]
     }
+  }
 ]
