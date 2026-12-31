@@ -8,28 +8,30 @@
 //! second one on, keys go out as they are kept in [`Pieces`], in quotes already, each with
 //! the comma in front of it and the colon behind.
 //!
+//! **A key and a short value are written with one look for room.** Short is what [`brief`] has
+//! room for, 40 bytes: a text of up to 32 has two quotes more, a whole number has at most twenty,
+//! and a float with up to three digits behind its point has seventeen. Whatever is longer looks
+//! for room by itself.
+//!
+//! **Short values one after another are written by a loop of their own** ([`plain_fields`],
+//! [`plain_items`]), which holds nothing but the place in the text and the values. Whoever has the
+//! list or the map takes over at the first that isn't short.
+//!
 //! The walk goes into a list or a map by a call, up to [`NEAR`] of them. What lies further
 //! in goes by a list of what is open ([`Far`]) and not by the thread's stack, so a value may
 //! be nested as deep as memory goes.
 
-use super::quoted::quoted;
+use super::out::Out;
+use super::quoted::{self, quoted};
 use super::{contains_itself, no_json, not_finite, Of};
 use crate::diagnostics::{runtime, Diagnostic};
-use crate::shape::{Entries, Key};
-use crate::value::{int_bytes, List, Map, Value};
+use crate::shape::Key;
+use crate::value::{int_bytes, short_float, taken_apart, List, Map, Value};
 use std::collections::HashSet;
 
 /// `v` as JSON behind `out`, in one line or `pretty`.
 pub(super) fn write(out: &mut Vec<u8>, v: &Value, pretty: bool) -> Result<(), Diagnostic> {
-    let mut to = Writer {
-        out,
-        pretty,
-        places: [0; NEAR],
-        deep: 0,
-        pieces: Pieces::default(),
-        far: None,
-    };
-    to.one(v)
+    Writer::behind(out, pretty).one(v)
 }
 
 /// So many lists and maps are gone into by calls, and looked through one after another for
@@ -41,7 +43,7 @@ pub(super) const NEAR: usize = 32;
 const INDENTED: usize = 64;
 
 struct Writer<'a> {
-    out: &'a mut Vec<u8>,
+    out: Out<'a>,
     pretty: bool,
     /// Where the lists and maps lie that the walk is inside of, up to [`NEAR`] of them.
     places: [usize; NEAR],
@@ -70,32 +72,104 @@ struct Open {
     of: Of,
 }
 
+/// `v` at the beginning of `to`, if it is short: so many bytes it takes.
+#[inline(always)]
+fn brief(v: &Value, to: &mut [u8; quoted::ROOM]) -> Option<usize> {
+    let (word, many) = match v {
+        Value::Str(text) => return quoted::short(to, text.as_bytes()),
+        Value::Int(i) => return Some(digits(*i, to)),
+        Value::Null => (*b"null    ", 4),
+        Value::Bool(b) if b.get() => (*b"true    ", 4),
+        Value::Bool(_) => (*b"false   ", 5),
+        Value::Float(f) => return short_float(f.get(), to.first_chunk_mut()?),
+        _ => return None,
+    };
+    *to.first_chunk_mut()? = word;
+    Some(many)
+}
+
+/// `i` at the beginning of `to`: so many bytes it takes.
+///
+/// Most have fewer than nine digits. Those are taken apart all at once, and written by one store.
+#[inline(always)]
+fn digits(i: i64, to: &mut [u8; quoted::ROOM]) -> usize {
+    let n = i.unsigned_abs();
+    let sign = usize::from(i < 0);
+    if n < 100_000_000 {
+        let digits = taken_apart(n / 10_000, n % 10_000);
+        // Of nothing but zeros the last one stays.
+        let zeros = (digits.trailing_zeros() / 8).min(7) as usize;
+        let word = (digits | 0x3030_3030_3030_3030) >> (8 * zeros);
+        to[0] = b'-';
+        if let Some(to) = to[sign..].first_chunk_mut() {
+            *to = word.to_le_bytes();
+        }
+        return sign + 8 - zeros;
+    }
+    let mut last = [0; 20];
+    let text = int_bytes(i, &mut last);
+    to[..text.len()].copy_from_slice(text);
+    text.len()
+}
+
+impl<'a> Writer<'a> {
+    fn behind(out: &'a mut Vec<u8>, pretty: bool) -> Writer<'a> {
+        Writer {
+            out: Out::behind(out),
+            pretty,
+            places: [0; NEAR],
+            deep: 0,
+            pieces: Pieces::default(),
+            far: None,
+        }
+    }
+}
+
 impl Writer<'_> {
     /// Writes `v`.
     #[inline(always)]
     fn one(&mut self, v: &Value) -> Result<(), Diagnostic> {
-        match v {
-            Value::Str(text) => quoted(self.out, text),
-            Value::Int(i) => self.out.extend_from_slice(int_bytes(*i, &mut [0; 20])),
-            Value::Null => self.out.extend_from_slice(b"null"),
-            Value::Bool(b) if b.get() => self.out.extend_from_slice(b"true"),
-            Value::Bool(_) => self.out.extend_from_slice(b"false"),
-            _ => return self.other(v),
+        match brief(v, self.out.room()) {
+            Some(many) => {
+                self.out.wrote(many);
+                Ok(())
+            }
+            None => self.other(v),
         }
-        Ok(())
     }
 
-    /// [`Writer::one`] for a float, a list, a map, and what has no JSON.
+    /// [`Writer::one`] where a list or a map is as likely as anything else: those aren't asked
+    /// whether they are short.
+    #[inline]
+    fn any(&mut self, v: &Value) -> Result<(), Diagnostic> {
+        match v {
+            Value::Map(_) | Value::List(_) => self.other(v),
+            _ => self.one(v),
+        }
+    }
+
+    /// [`Writer::one`] for what isn't short: a long text or one with escapes, a float with many
+    /// digits, a list, a map, and what has no JSON.
     #[inline(never)]
     fn other(&mut self, v: &Value) -> Result<(), Diagnostic> {
         match v {
+            Value::Str(text) => {
+                quoted::long(&mut self.out, text.as_bytes());
+                Ok(())
+            }
             Value::List(list) if self.deep < NEAR => self.list(list),
             Value::Map(map) if self.deep < NEAR => self.map(map),
             Value::List(list) => self.further_in(Of::List(List::clone(list))),
             Value::Map(map) => self.further_in(Of::Map(Map::clone(map))),
             Value::Float(f) if f.get().is_finite() => {
-                let written = serde_json::to_writer(&mut *self.out, &f.get());
-                written.map_err(|e| runtime(format!("json: {e}")))
+                // The longest one has 24 bytes: a sign, seventeen digits, a point and a power.
+                let room: &mut [u8; FLOAT] = self.out.room();
+                let mut to = room.as_mut_slice();
+                serde_json::to_writer(&mut to, &f.get())
+                    .map_err(|e| runtime(format!("json: {e}")))?;
+                let left = to.len();
+                self.out.wrote(FLOAT - left);
+                Ok(())
             }
             Value::Float(_) => Err(not_finite()),
             other => Err(no_json(other)),
@@ -103,32 +177,58 @@ impl Writer<'_> {
     }
 
     fn list(&mut self, list: &List) -> Result<(), Diagnostic> {
-        self.goes_into(List::address(list))?;
+        self.goes_into(List::address(list), list.is_open())?;
+        let list = list.borrow();
+        let items: &[Value] = &list;
         self.out.push(b'[');
-        let mut any = false;
-        for v in list.borrow().iter() {
-            self.part(&mut any);
-            self.one(v)?;
+        if self.pretty {
+            let mut any = false;
+            for v in items.iter() {
+                self.part(&mut any);
+                self.one(v)?;
+            }
+            self.comes_out(any, b']');
+            return Ok(());
         }
-        self.comes_out(any, b']');
+        // Each has its comma behind it, and in place of the last one comes the end.
+        let mut n = 0;
+        while let Some(v) = items.get(n) {
+            // (A list of records doesn't look for plain ones between each two of them.)
+            if matches!(v, Value::Map(_) | Value::List(_)) {
+                self.other(v)?;
+                self.out.push(b',');
+                n += 1;
+                continue;
+            }
+            let (many, stop) = plain_items(&mut self.out, items.get(n..).unwrap_or_default());
+            n += many;
+            if let Some(v) = items.get(n) {
+                match stop {
+                    Stop::Value => self.other(v)?,
+                    Stop::Else => self.any(v)?,
+                }
+                self.out.push(b',');
+                n += 1;
+            }
+        }
+        self.out.back(usize::from(!items.is_empty()));
+        self.comes_out(false, b']');
         Ok(())
     }
 
     fn map(&mut self, map: &Map) -> Result<(), Diagnostic> {
-        self.goes_into(Map::address(map))?;
+        self.goes_into(Map::address(map), map.is_open())?;
         let entries = map.borrow();
-        let first = match self.pretty {
+        let row = match self.pretty {
             true => None,
-            false => self.pieces.of(&entries),
+            false => entries.as_row(),
         };
-        if let Some(first) = first {
-            for (n, (key, v)) in (first..).zip(entries.iter()) {
-                self.pieces.write(self.out, n, key);
-                self.one(v)?;
+        if let Some((keys, values)) = row {
+            if let Some(first) = self.pieces.of(keys) {
+                self.record(first, keys, values)?;
+                self.comes_out(false, b'}');
+                return Ok(());
             }
-            self.deep -= 1;
-            self.out.push(b'}');
-            return Ok(());
         }
         self.out.push(b'{');
         let mut any = false;
@@ -140,11 +240,49 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// The walk goes into what lies at `place`, unless it's in there already.
+    /// The fields of a record whose pieces begin at `first`, and the bracket in front of them.
     #[inline]
-    fn goes_into(&mut self, place: usize) -> Result<(), Diagnostic> {
-        let mut open = self.places.iter().take(self.deep);
-        if open.any(|open| *open == place) {
+    fn record(&mut self, first: usize, keys: &[Key], values: &[Value]) -> Result<(), Diagnostic> {
+        let mut n = 0;
+        while let Some(rest) = values.get(n..).filter(|rest| !rest.is_empty()) {
+            // (Where a list or a map comes next, there is nothing plain to look for.)
+            let stop = match rest.first() {
+                Some(Value::Map(_) | Value::List(_)) => Stop::Else,
+                _ => {
+                    let pieces = self.pieces.of_fields(first + n, rest.len());
+                    let (many, stop) = plain_fields(&mut self.out, pieces, rest);
+                    n += many;
+                    stop
+                }
+            };
+            let (Some(key), Some(v)) = (keys.get(n), values.get(n)) else {
+                break;
+            };
+            match stop {
+                Stop::Value => self.other(v)?,
+                Stop::Else => {
+                    self.pieces.write(&mut self.out, first + n, n == 0, key);
+                    self.any(v)?;
+                }
+            }
+            n += 1;
+        }
+        Ok(())
+    }
+
+    /// The walk goes into what lies at `place`, unless it's in there already.
+    ///
+    /// Whatever it is inside of it reads just now, so that's looked for only if somebody has this
+    /// one open (`is_open`): mostly nobody has.
+    #[inline]
+    fn goes_into(&mut self, place: usize, is_open: bool) -> Result<(), Diagnostic> {
+        if is_open
+            && self
+                .places
+                .iter()
+                .take(self.deep)
+                .any(|in_it| *in_it == place)
+        {
             return Err(contains_itself());
         }
         if let Some(next) = self.places.get_mut(self.deep) {
@@ -180,18 +318,17 @@ impl Writer<'_> {
     #[inline]
     fn key(&mut self, any: &mut bool, key: &Key) {
         self.part(any);
-        quoted(self.out, key);
-        self.out.extend_from_slice(match self.pretty {
-            true => b": ",
-            false => b":",
-        });
+        quoted(&mut self.out, key);
+        self.out.push(b':');
+        if self.pretty {
+            self.out.push(b' ');
+        }
     }
 
     /// A new line, `deep` steps in.
     fn line(&mut self, deep: usize) {
         self.out.push(b'\n');
-        let deep = deep.min(INDENTED);
-        self.out.resize(self.out.len() + 2 * deep, b' ');
+        self.out.blanks(2 * deep.min(INDENTED));
     }
 
     /// Writes a list or a map that lies further in than [`NEAR`], and everything in it.
@@ -278,6 +415,73 @@ impl Writer<'_> {
     }
 }
 
+/// Why a loop over short values ends.
+enum Stop {
+    /// The next value isn't short. If it has a key, that is written.
+    Value,
+    /// There is no next one, its key is a long one, or there is no room for it.
+    Else,
+}
+
+/// Writes the fields of a record for as long as each is a short key and a short value: how many
+/// those are, and what ends them.
+///
+/// A function by itself, as the reader's loops are: the place in the text lies in a register, and
+/// nothing has to be remembered beside it.
+#[inline(never)]
+fn plain_fields(out: &mut Out, pieces: &[Piece], values: &[Value]) -> (usize, Stop) {
+    let to = out.rest();
+    let (mut end, mut many, mut stop) = (0, 0, Stop::Else);
+    while let (Some(piece), Some(v)) = (pieces.get(many), values.get(many)) {
+        let room = to.get_mut(end..).and_then(|to| to.first_chunk_mut());
+        let Some(room): Option<&mut [u8; MOST + quoted::ROOM]> = room else {
+            break;
+        };
+        if let Some(to) = room.first_chunk_mut() {
+            *to = piece.bytes;
+        }
+        // A long key leaves no room behind it.
+        let behind = room.get_mut(piece.len..);
+        let Some(behind) = behind.and_then(|to| to.first_chunk_mut()) else {
+            break;
+        };
+        end += piece.len;
+        let Some(len) = brief(v, behind) else {
+            stop = Stop::Value;
+            break;
+        };
+        end += len;
+        many += 1;
+    }
+    out.wrote(end);
+    (many, stop)
+}
+
+/// Writes the items of a list for as long as each is short, with a comma behind each: how many
+/// those are, and what ends them.
+#[inline(never)]
+fn plain_items(out: &mut Out, items: &[Value]) -> (usize, Stop) {
+    let to = out.rest();
+    let (mut end, mut many, mut stop) = (0, 0, Stop::Else);
+    while let Some(v) = items.get(many) {
+        let room = to.get_mut(end..).and_then(|to| to.first_chunk_mut());
+        let Some(room): Option<&mut [u8; quoted::ROOM + 1]> = room else {
+            break;
+        };
+        let Some(len) = room.first_chunk_mut().and_then(|to| brief(v, to)) else {
+            stop = Stop::Value;
+            break;
+        };
+        if let Some(to) = room.get_mut(len) {
+            *to = b',';
+        }
+        end += len + 1;
+        many += 1;
+    }
+    out.wrote(end);
+    (many, stop)
+}
+
 /// The keys of records as they are written. All maps of a shape have one list of keys, and
 /// so have those that came with the same data. Nothing is made or let go of while a value is
 /// written, so a list is known by where it lies.
@@ -304,6 +508,9 @@ const KINDS: usize = 16;
 /// They are copied all at once, however many it has.
 const MOST: usize = 24;
 
+/// Any float has room in so many bytes.
+const FLOAT: usize = 32;
+
 /// What stands before a value of a record: `{"name":` before the first one, and
 /// `,"name":` before each of the others.
 #[derive(Clone, Copy)]
@@ -314,11 +521,9 @@ struct Piece {
 }
 
 impl Pieces {
-    /// Where the pieces for these entries begin, if they are a record whose keys were met
-    /// before.
+    /// Where the pieces for a record with these keys begin, if they were met before.
     #[inline]
-    fn of(&mut self, entries: &Entries) -> Option<usize> {
-        let keys = entries.row_keys()?;
+    fn of(&mut self, keys: &[Key]) -> Option<usize> {
         // One that lies in another comes behind it each time, so the next one is asked first.
         let is_it =
             |known: &Known| std::ptr::eq(known.keys, keys.as_ptr()) && known.len == keys.len();
@@ -357,7 +562,7 @@ impl Pieces {
         for (n, key) in keys.iter().enumerate() {
             let mut bytes = [0; MOST];
             let mut text = Vec::with_capacity(MOST);
-            Pieces::plain(&mut text, n == 0, key);
+            Pieces::plain(&mut Out::behind(&mut text), n == 0, key);
             if let Some(to) = bytes.get_mut(..text.len()) {
                 to.copy_from_slice(&text);
             }
@@ -368,27 +573,33 @@ impl Pieces {
         Some(first)
     }
 
-    /// Piece `n`, which is `key`'s, behind `out`.
+    /// So many pieces from the one at `at` on.
     #[inline(always)]
-    fn write(&self, out: &mut Vec<u8>, n: usize, key: &Key) {
-        match self.pieces.get(n) {
+    fn of_fields(&self, at: usize, many: usize) -> &[Piece] {
+        let pieces = self.pieces.get(at..);
+        pieces.and_then(|all| all.get(..many)).unwrap_or_default()
+    }
+
+    /// The piece at `at` behind `out`, which is `key`'s.
+    #[inline(always)]
+    fn write(&self, out: &mut Out, at: usize, is_first: bool, key: &Key) {
+        match self.pieces.get(at) {
             Some(piece) if piece.len <= MOST => {
-                let len = out.len() + piece.len;
-                out.extend_from_slice(&piece.bytes);
-                out.truncate(len);
+                *out.room() = piece.bytes;
+                out.wrote(piece.len);
             }
-            _ => Pieces::long(out, n, key, self),
+            _ => Pieces::long(out, is_first, key),
         }
     }
 
+    /// [`Pieces::write`] of one that is longer than [`MOST`].
     #[cold]
     #[inline(never)]
-    fn long(out: &mut Vec<u8>, n: usize, key: &Key, of: &Pieces) {
-        let is_first = of.known.iter().any(|known| known.first == Some(n));
+    fn long(out: &mut Out, is_first: bool, key: &Key) {
         Pieces::plain(out, is_first, key);
     }
 
-    fn plain(out: &mut Vec<u8>, is_first: bool, key: &Key) {
+    fn plain(out: &mut Out, is_first: bool, key: &Key) {
         out.push(match is_first {
             true => b'{',
             false => b',',
@@ -401,6 +612,7 @@ impl Pieces {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shape::Entries;
     use crate::stdlib::json::tests::from_value;
     use crate::syntax::span::Span;
 
@@ -455,18 +667,12 @@ mod tests {
         let pretty = String::from_utf8(pretty).expect("a text");
         assert_eq!(pretty, serde_json::to_string_pretty(&tree).expect("a text"));
         let mut out = Vec::new();
-        let mut to = Writer {
-            out: &mut out,
-            pretty: false,
-            places: [0; NEAR],
-            deep: 0,
-            pieces: Pieces::default(),
-            far: None,
-        };
+        let mut to = Writer::behind(&mut out, false);
         to.one(v).expect("a text");
         assert_eq!(to.deep, 0);
         let made = to.pieces.known.iter().filter(|known| known.first.is_some());
         let made = made.count();
+        drop(to);
         let written = String::from_utf8(out).expect("a text");
         assert_eq!(written, serde_json::to_string(&tree).expect("a text"));
         made
@@ -510,6 +716,76 @@ mod tests {
             }
             held_to_its_tree(&data);
         }
+    }
+
+    #[test]
+    fn a_number_is_written_as_the_standard_library_writes_it() {
+        let mut random = Random(11);
+        let mut numbers: Vec<i64> = (0..120_000).collect();
+        for power in 0..19 {
+            let ten = 10_i64.pow(power);
+            numbers.extend([ten - 1, ten, ten + 1, 9 * ten, 3 * ten + ten / 7]);
+            // And any with so many digits, or fewer.
+            for _ in 0..2_000 {
+                let any = ((random.below(1 << 30) << 30) | random.below(1 << 30)) as i64;
+                numbers.push(any % ten);
+            }
+        }
+        numbers.extend([99_999_999, 100_000_000, i64::MAX, i64::MAX - 1]);
+        for n in numbers {
+            for i in [n, -n, i64::MIN + n.unsigned_abs() as i64 % 1_000] {
+                let mut to = [b'?'; quoted::ROOM];
+                let many = digits(i, &mut to);
+                assert_eq!(&to[..many], i.to_string().as_bytes());
+            }
+        }
+    }
+
+    /// A key's piece and what it stands before are written at once, whatever lengths they have.
+    #[test]
+    fn a_short_value_goes_behind_a_key_of_any_length() {
+        let mut values = vec![Value::Null, Value::bool(true), Value::bool(false)];
+        values.extend([0, -7, 1234, i64::MIN, i64::MAX].map(Value::Int));
+        values.extend((0..=36).map(|n| Value::str("v".repeat(n))));
+        values.extend((0..=36).map(|n| Value::str(format!("{}\"", "v".repeat(n)))));
+        let few_digits = [0.0, -0.0, 0.5, 0.001, -31.75, 9_999.999, -9_999.999];
+        values.extend(few_digits.map(Value::float));
+        let many = [10_000.5, 0.1234, -1e300, 5e-324, 1.7976931348623157e308];
+        values.extend(many.map(Value::float));
+        for len in 0..=24 {
+            // Twice, since the first record of a kind has no pieces yet.
+            let row = |v: &Value| {
+                let mut made = Entries::new();
+                for key in ["k".repeat(len), format!("{}é", "m".repeat(len))] {
+                    made.add_field(key.as_str(), v.clone());
+                }
+                Value::record(made)
+            };
+            let rows = values.iter().flat_map(|v| [row(v), row(v)]).collect();
+            assert_eq!(held_to_its_tree(&Value::list(rows)), 1, "{len}");
+        }
+    }
+
+    /// A script may write a list in a loop over that same list, or over a map in it: somebody
+    /// reads them then, and it isn't this walk.
+    #[test]
+    fn what_somebody_reads_just_now_is_written_all_the_same() {
+        let mut made = Entries::new();
+        for key in ["a", "b"] {
+            made.add_field(key, Value::Int(1));
+        }
+        let row = Value::record(made);
+        let some = Value::list(vec![Value::Int(1), Value::Null]);
+        let all = Value::list(vec![row.clone(), row.clone(), some.clone(), some.clone()]);
+        let (Value::List(all_of_it), Value::Map(row), Value::List(some)) = (&all, &row, &some)
+        else {
+            panic!("two lists and a map")
+        };
+        let reading = (all_of_it.borrow(), row.borrow(), some.borrow());
+        assert!(all_of_it.is_open() && row.is_open() && some.is_open());
+        assert_eq!(held_to_its_tree(&all), 1);
+        drop(reading);
+        assert!(!all_of_it.is_open() && !row.is_open() && !some.is_open());
     }
 
     /// Lists and maps by turns, each with parts in front of the next one and behind it.

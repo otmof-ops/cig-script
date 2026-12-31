@@ -148,11 +148,17 @@ the release does not publish without one (`tests/release_corpus.rs`,
   and compiled 0.41. Of ten everyday programs `sort` takes 0.66 of the cycles, and all of
   them 0.93 in the mean. What the function sees of the list, errors, `E506` and the step
   budget are what they were.
-- **`json.stringify` writes records in two thirds of the time** (#388, decision 0035, amended).
+- **`json.stringify` writes records in half of the time** (#388, decision 0035, amended).
   Most JSON is records with the same keys, one after another. cig put each key in quotes
   anew. Now it keeps the keys of a kind of record as they're written, from its second record
-  on, and it holds nothing while it walks the first 32 levels of a value. A document of 300
-  people takes 43 microseconds where it took 66. Not a byte of any output is another.
+  on, and it holds nothing while it walks the first 32 levels of a value. The plain values of
+  a record are written by one small loop, each together with its key. A document of 300
+  people takes 34 microseconds where it took 66. Not a byte of any output is another.
+- **Most floats become a text much sooner** (#388, decision 0035, section 10). A float with
+  up to three digits behind the point, like `12.99` or `250000.0`, is a whole number of
+  thousandths, and its digits are written straight from that. `str(x)`, `"${x} EUR"` and JSON
+  all go that way. A price in a text takes 0.80 of the cycles. The text is the one it always
+  was: checked for more than 160 million floats.
 - **A loop that hands a function to `map` gets better while it runs** (#388, decision 0017,
   amended). A run that lasts tries whether its native code is faster than its bytecode, and
   takes a better build when there is one. In a loop that has `map`, `filter`, `sort` or

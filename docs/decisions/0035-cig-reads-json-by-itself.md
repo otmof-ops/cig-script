@@ -78,6 +78,37 @@ Now the loop is a function (`scalars` in `reader.rs`). The functions for the rar
 
 In builds as they ship, a document of 300 people is read in 0.94 of the cycles, with 1.02 of the instructions. What falls is the time in which the processor has instructions and none that can begin: by a fifth. A program that reads, changes and writes that document takes 0.94 to 0.97, on two cores. Small objects take between 0.93 and 1.00, for the call that each of them needs now. A quick build shows nothing of all this, since it packs the large function another way.
 
+### 10. Short values are written by loops of their own
+
+(Since 31 December 2026.) To write a document of 300 people took 510 cycles a person: 210 for the two objects that a person is, 119 for the one float, 65 for a list of words, 60 for a text with three escapes, and 60 for all other values together. So most of the time went for something else than writing.
+
+- **There are bytes behind the text that are nobody's yet** (`out.rs`). A short piece is written as so many bytes at once, however many it has, and only the place where the text ends says how many they were. Behind a `Vec` each piece asked for room, was copied by as many bytes as it had, and said the new length. A long text has no more than 64 KB behind it that nobody asked for.
+- **Short values one after another go by a loop of their own,** one for the fields of a record and one for the items of a list (`plain_fields`, `plain_items`). It has the place in the text in a register. A field takes one look for room: 24 bytes for its key, as they are kept, and 40 for its value. Short is a text of up to 32 bytes, which are asked for special ones in two halves that overlap, any whole number, and most floats. The first value that isn't short ends the loop. Whoever has the map writes that one and goes on behind it. Where a list or another map comes next, the loop isn't asked at all.
+- **A map is looked at once.** Its keys and its values come from one look at its shape. And that the walk isn't inside of it already needs no search: the walk reads all that it is inside of, and a map says whether anybody reads it just now. Only then the walk looks through them.
+- **A float with up to three digits behind the point goes a short way** (`short_float`), if it has no more than twelve in front of it, and so it does for any text that a script makes of one. It's a whole number of thousandths, if that divided by a thousand gives the float again. Two numbers of so few digits never read back as the same float, so this is the shortest one, which is what everybody writes. Below ten thousand its digits and the point are one word, and that takes 24 cycles. Above it takes 41 to 54. The library's way takes 55 to 69, and a float with more digits pays 5 to 7 for having been asked.
+- **Sixteen bytes with an escape among them go byte by byte,** each as a table has it. The place of the next one is added up, and no jump hangs on where in a text the escapes lie.
+
+What the bytes behind the text hold is never part of it. They go when the writer does, whether it wrote the whole value or came to one that has no JSON.
+
+As they ship, by turns, medians of 14 runs on a performance core of an Intel Core Ultra 7:
+
+| what is written | cycles before | now | ratio | instructions |
+|---|---:|---:|---:|---:|
+| a document of 300 people | 152,252 | 118,920 | 0.78 | 0.85 |
+| the same, read and changed before | 444,014 | 408,538 | 0.92 | 0.96 |
+| a record of a number and a bool | 68 | 65 | 0.95 | 0.91 |
+| of two numbers | 79 | 73 | 0.92 | 0.89 |
+| of a number and a text of ten characters | 79 | 69 | 0.88 | 0.81 |
+| a text of twenty | 88 | 70 | 0.80 | 0.68 |
+| a text of twenty with three escapes | 118 | 118 | 1.00 | 0.98 |
+| a float | 141 | 90 | 0.64 | 0.74 |
+| another record of two | 130 | 119 | 0.92 | 0.92 |
+| a list of one number | 100 | 103 | 1.03 | 1.02 |
+
+Only a list with next to nothing in it takes longer, for the call of its loop. In a whole document half of the guesses that failed are gone, and nearly all loads that had to wait for a store.
+
+**A form before this one was a quarter faster in a quick build and 5% slower in what ships.** It put the last bytes of a text into memory in parts, and read them back as one word. Such a load waits until the parts are written, 1,400 times a pass. It ran as many instructions as before. What told was the processor's own count of those waits.
+
 ## What it gives
 
 The interpreter in builds as they ship, beside the one before, on a slow core of a hybrid x86-64 processor. Each number is a ratio of medians over five runs of each side by turns. It is of the parses alone: reading the texts and dropping the values.

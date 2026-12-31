@@ -18,14 +18,22 @@
 //! bytes.
 
 /// So many bytes are looked at at once.
-pub(super) const SIZE: usize = 16;
+pub(in crate::stdlib::json) const SIZE: usize = 16;
 
-pub(super) type Chunk = [u8; SIZE];
+pub(in crate::stdlib::json) type Chunk = [u8; SIZE];
 
 /// The first byte that a string can't have as it is: a quote, a backslash or a control character.
 #[inline(always)]
-pub(super) fn odd(chunk: &Chunk) -> Option<usize> {
+pub(in crate::stdlib::json) fn odd(chunk: &Chunk) -> Option<usize> {
     by::odd(chunk)
+}
+
+/// Whether none of these bytes is one that [`odd`] asks for: of two words that are in registers.
+///
+/// (Put side by side in memory and read back as a chunk, they would have to be waited for.)
+#[inline(always)]
+pub(in crate::stdlib::json) fn are_plain(words: [u64; 2]) -> bool {
+    by::are_plain(words)
 }
 
 /// Four chunks at once, for long strings.
@@ -57,7 +65,7 @@ mod by {
     use super::{four, Block, Chunk};
     use core::arch::x86_64::{
         __m128i, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_min_epu8, _mm_movemask_epi8, _mm_or_si128,
-        _mm_set1_epi8, _mm_xor_si128,
+        _mm_set1_epi8, _mm_set_epi64x, _mm_xor_si128,
     };
 
     /// `yes` has each bit set in the bytes that answer with yes, and none in the others.
@@ -70,11 +78,9 @@ mod by {
 
     /// Each bit set in the bytes of `chunk` that a string can't have as they are.
     #[inline(always)]
-    fn all_odd(chunk: &Chunk) -> __m128i {
-        // SAFETY: the load is of the array's sixteen bytes and asks for no alignment. SSE2 is all
-        // the rest needs, and every x86-64 processor has it.
+    fn all_odd(chunk: __m128i) -> __m128i {
+        // SAFETY: SSE2 is all this needs, and every x86-64 processor has it.
         unsafe {
-            let chunk = _mm_loadu_si128(chunk.as_ptr().cast());
             // With its second bit turned over a quote is 0x20, and a control character is below
             // that still. Every other byte is above.
             let turned = _mm_xor_si128(chunk, _mm_set1_epi8(2));
@@ -85,12 +91,19 @@ mod by {
 
     #[inline(always)]
     pub(super) fn odd(chunk: &Chunk) -> Option<usize> {
-        first(all_odd(chunk))
+        // SAFETY: the load is of the array's sixteen bytes and asks for no alignment.
+        first(all_odd(unsafe { _mm_loadu_si128(chunk.as_ptr().cast()) }))
+    }
+
+    #[inline(always)]
+    pub(super) fn are_plain([a, b]: [u64; 2]) -> bool {
+        // SAFETY: SSE2 is all this needs, and every x86-64 processor has it.
+        first(all_odd(unsafe { _mm_set_epi64x(b as i64, a as i64) })).is_none()
     }
 
     #[inline(always)]
     pub(super) fn is_plain(block: &Block) -> bool {
-        // SAFETY: as in `all_odd`, four times.
+        // SAFETY: as in `odd`, four times.
         first(unsafe {
             let chunks = four(block).map(|chunk| _mm_loadu_si128(chunk.as_ptr().cast()));
             // The least of four bytes, one of each chunk, says whether any of them is as low.
@@ -125,8 +138,9 @@ mod by {
 mod by {
     use super::{four, Block, Chunk};
     use core::arch::aarch64::{
-        uint8x16_t, vceqq_u8, vcleq_u8, vdupq_n_u8, veorq_u8, vget_lane_u64, vld1q_u8, vminq_u8,
-        vmvnq_u8, vorrq_u8, vreinterpret_u64_u8, vreinterpretq_u16_u8, vshrn_n_u16,
+        uint8x16_t, vceqq_u8, vcleq_u8, vcombine_u8, vcreate_u8, vdupq_n_u8, veorq_u8,
+        vget_lane_u64, vld1q_u8, vminq_u8, vmvnq_u8, vorrq_u8, vreinterpret_u64_u8,
+        vreinterpretq_u16_u8, vshrn_n_u16,
     };
 
     /// `yes` has each bit set in the bytes that answer with yes, and none in the others.
@@ -144,11 +158,10 @@ mod by {
 
     /// Each bit set in the bytes of `chunk` that a string can't have as they are.
     #[inline(always)]
-    fn all_odd(chunk: &Chunk) -> uint8x16_t {
-        // SAFETY: the load is of the array's sixteen bytes and asks for no alignment. NEON is all
-        // the rest needs, and every aarch64 processor that cig is built for has it.
+    fn all_odd(chunk: uint8x16_t) -> uint8x16_t {
+        // SAFETY: NEON is all this needs, and every aarch64 processor that cig is built for has
+        // it.
         unsafe {
-            let chunk = vld1q_u8(chunk.as_ptr());
             // With its second bit turned over a quote is 0x20, and a control character is below
             // that still. Every other byte is above.
             let low = vcleq_u8(veorq_u8(chunk, vdupq_n_u8(2)), vdupq_n_u8(0x20));
@@ -158,12 +171,23 @@ mod by {
 
     #[inline(always)]
     pub(super) fn odd(chunk: &Chunk) -> Option<usize> {
-        first(all_odd(chunk))
+        // SAFETY: the load is of the array's sixteen bytes and asks for no alignment.
+        first(all_odd(unsafe { vld1q_u8(chunk.as_ptr()) }))
+    }
+
+    #[inline(always)]
+    pub(super) fn are_plain([a, b]: [u64; 2]) -> bool {
+        // SAFETY: NEON is all this needs, and every aarch64 processor that cig is built for has
+        // it.
+        first(all_odd(unsafe {
+            vcombine_u8(vcreate_u8(a), vcreate_u8(b))
+        }))
+        .is_none()
     }
 
     #[inline(always)]
     pub(super) fn is_plain(block: &Block) -> bool {
-        // SAFETY: as in `all_odd`, four times.
+        // SAFETY: as in `odd`, four times.
         first(unsafe {
             let chunks = four(block).map(|chunk| vld1q_u8(chunk.as_ptr()));
             // The least of four bytes, one of each chunk, says whether any of them is as low.
@@ -233,6 +257,10 @@ mod words {
         })
     }
 
+    pub(super) fn are_plain([a, b]: [u64; 2]) -> bool {
+        odd(&(u128::from(a) | (u128::from(b) << 64)).to_le_bytes()).is_none()
+    }
+
     pub(super) fn is_plain(block: &Block) -> bool {
         four(block).iter().all(|chunk| odd(chunk).is_none())
     }
@@ -269,6 +297,10 @@ mod tests {
                         let (odd_at, dark_at) = (place(&chunk, &is_odd), place(&chunk, &is_dark));
                         assert_eq!(odd(&chunk), odd_at, "{chunk:?}");
                         assert_eq!(words::odd(&chunk), odd_at, "{chunk:?} by words");
+                        let both = u128::from_le_bytes(chunk);
+                        let both = [both as u64, (both >> 64) as u64];
+                        assert_eq!(are_plain(both), odd_at.is_none(), "{chunk:?}");
+                        assert_eq!(words::are_plain(both), odd_at.is_none(), "{chunk:?}");
                         let mut block = [b'a'; 4 * SIZE];
                         let from = b as usize % (3 * SIZE + 1);
                         block[from..from + SIZE].copy_from_slice(&chunk);

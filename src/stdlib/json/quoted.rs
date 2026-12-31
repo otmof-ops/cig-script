@@ -3,156 +3,171 @@
 
 //! A text in quotes, as JSON has it.
 //!
-//! Most texts in JSON are keys and short words, and in nearly all of them there is nothing
-//! to write another way. So a short one is asked for that in two words of eight bytes,
-//! which overlap, and written in the same two. A longer one is asked eight bytes at a
-//! time, and copied in one piece up to the next byte that has to be written another way.
+//! Most texts in JSON are keys, short words, dates and addresses, and in nearly all of them there
+//! is nothing to write another way. So a text of up to 32 bytes is taken as its first half and its
+//! last one, which overlap: they are written, and asked for such bytes all at once ([`short`]). A
+//! longer one goes sixteen bytes at a time ([`long`]).
+//!
+//! **Sixteen bytes with one that is written another way go byte by byte,** and for each its way is
+//! looked up ([`WAYS`]). So nothing hangs on where in the text such bytes lie, which no processor
+//! can guess.
 
-/// So many bytes two words have.
-const SHORT: usize = 16;
+use super::out::Out;
+use super::reader::chunk;
+
+/// So many bytes two chunks have: a text of so many is a short one.
+const SHORT: usize = 2 * chunk::SIZE;
+
+/// So many bytes a short text is written with: two more for its quotes, up to a whole word.
+pub(super) const ROOM: usize = 40;
 
 /// Write `text` behind `out`, in quotes: byte for byte what `serde_json` writes. A quote, a
 /// backslash and what comes before the blank are written another way, and nothing else.
 #[inline]
-pub(super) fn quoted(out: &mut Vec<u8>, text: &str) {
-    let bytes = text.as_bytes();
-    if bytes.len() > SHORT || !short(out, bytes) {
-        long(out, bytes);
+pub(super) fn quoted(out: &mut Out, text: &str) {
+    match short(out.room(), text.as_bytes()) {
+        Some(many) => out.wrote(many),
+        None => long(out, text.as_bytes()),
     }
 }
 
-/// [`quoted`] for up to sixteen bytes. `false`, with nothing written, where one of them
-/// has to be written another way.
-#[inline]
-fn short(out: &mut Vec<u8>, bytes: &[u8]) -> bool {
+/// `bytes` in quotes, at the beginning of `to`: so many bytes they take. `None`, with nothing that
+/// counts in `to`, for more than [`SHORT`] and where one of them has to be written another way.
+#[inline(always)]
+pub(super) fn short(to: &mut [u8; ROOM], bytes: &[u8]) -> Option<usize> {
     let len = bytes.len();
-    let at = out.len();
-    let fits = match (bytes.first_chunk::<8>(), bytes.last_chunk::<8>()) {
-        (Some(first), Some(last)) => {
-            let (first, last) = (u64::from_le_bytes(*first), u64::from_le_bytes(*last));
-            if specials(first) | specials(last) != 0 {
-                return false;
-            }
-            let to = room(out);
-            put(to, 1, first.to_le_bytes()) && put(to, len - 7, last.to_le_bytes())
-        }
-        _ => match (bytes.first_chunk::<4>(), bytes.last_chunk::<4>()) {
-            (Some(first), Some(last)) => {
-                let (a, b) = (u32::from_le_bytes(*first), u32::from_le_bytes(*last));
-                if specials(u64::from(a) | u64::from(b) << 32) != 0 {
-                    return false;
-                }
-                let to = room(out);
-                put(to, 1, *first) && put(to, len - 3, *last)
-            }
-            _ => {
-                if bytes.iter().any(|b| is_special(*b)) {
-                    return false;
-                }
-                let to = room(out);
-                let each = bytes.iter().zip(1..);
-                each.fold(true, |_, (b, at)| put(to, at, [*b]))
-            }
-        },
+    if len > SHORT {
+        return None;
+    }
+    // The first bytes and the last ones, which overlap: all are asked, and all are written.
+    let is_plain = if let Some((first, last)) = ends::<{ chunk::SIZE }>(bytes) {
+        put(to, 1, first);
+        put(to, len - (chunk::SIZE - 1), last);
+        chunk::odd(&first).is_none() && chunk::odd(&last).is_none()
+    } else if let Some((first, last)) = ends::<8>(bytes) {
+        put(to, 1, first);
+        put(to, len - 7, last);
+        chunk::are_plain([u64::from_le_bytes(first), u64::from_le_bytes(last)])
+    } else if let Some((first, last)) = ends::<4>(bytes) {
+        put(to, 1, first);
+        put(to, len - 3, last);
+        let (first, last) = (u32::from_le_bytes(first), u32::from_le_bytes(last));
+        chunk::are_plain([u64::from(first) | (u64::from(last) << 32); 2])
+    } else {
+        let mut each = bytes.iter().zip(1..);
+        each.all(|(b, at)| {
+            put(to, at, [*b]);
+            !matches!(b, 0..b' ' | b'"' | b'\\')
+        })
     };
-    debug_assert!(fits, "{len} bytes have room");
-    out.truncate(at + len + 2);
-    true
+    put(to, 0, *b"\"");
+    put(to, len + 1, *b"\"");
+    is_plain.then_some(len + 2)
 }
 
-/// So much room a short text is given: more than sixteen bytes and two quotes.
-const ROOM: usize = 24;
-
-/// Room behind `out`, full of quotes. So the two around the text are there already.
-#[inline]
-fn room(out: &mut Vec<u8>) -> &mut [u8] {
-    let at = out.len();
-    out.extend_from_slice(&[b'"'; ROOM]);
-    out.get_mut(at..).unwrap_or_default()
+/// The first `N` bytes and the last ones, if there are so many.
+#[inline(always)]
+fn ends<const N: usize>(bytes: &[u8]) -> Option<([u8; N], [u8; N])> {
+    Some((*bytes.first_chunk()?, *bytes.last_chunk()?))
 }
 
 /// `bytes` at the place `at`, if there is room.
-#[inline]
-fn put<const N: usize>(to: &mut [u8], at: usize, bytes: [u8; N]) -> bool {
-    let to = to.get_mut(at..).and_then(|to| to.first_chunk_mut());
-    to.map(|to| *to = bytes).is_some()
+#[inline(always)]
+fn put<const N: usize>(to: &mut [u8], at: usize, bytes: [u8; N]) {
+    if let Some(to) = to.get_mut(at..).and_then(|to| to.first_chunk_mut()) {
+        *to = bytes;
+    }
 }
 
-/// Whether this byte has to be written another way.
-#[inline]
-fn is_special(b: u8) -> bool {
-    b < b' ' || b == b'"' || b == b'\\'
-}
-
-/// Not zero if one of these eight bytes is special ([`is_special`]).
-///
-/// A byte less than `n` has its highest bit set once `n` is taken from it and it had none
-/// before. For the quote and the backslash that's asked of what differs from them, which is
-/// less than one where nothing does. A byte that is found so can make the one above it look
-/// special as well, never the other way round.
-#[inline]
-fn specials(word: u64) -> u64 {
-    const EACH: u64 = u64::MAX / 0xff;
-    let less = |word: u64, n: u8| word.wrapping_sub(EACH * u64::from(n)) & !word;
-    let is = |b: u8| less(word ^ (EACH * u64::from(b)), 1);
-    (less(word, b' ') | is(b'"') | is(b'\\')) & (EACH * 0x80)
-}
-
-/// [`quoted`] for a text of any length.
+/// [`quoted`] for a text of any length, for whoever knows that it isn't a [`short`] one.
 #[inline(never)]
-fn long(out: &mut Vec<u8>, bytes: &[u8]) {
-    out.reserve(bytes.len() + 2);
+pub(super) fn long(out: &mut Out, bytes: &[u8]) {
     out.push(b'"');
     let mut rest = bytes;
-    loop {
-        let (plain, behind) = rest.split_at(plain(rest));
-        out.extend_from_slice(plain);
-        let Some((special, behind)) = behind.split_first() else {
-            break;
-        };
-        another_way(out, *special);
+    while let Some((chunk, behind)) = rest.split_first_chunk::<{ chunk::SIZE }>() {
+        if chunk::odd(chunk).is_none() {
+            *out.room() = *chunk;
+            out.wrote(chunk::SIZE);
+        } else {
+            one_by_one(out, chunk);
+        }
         rest = behind;
+    }
+    match bytes.last_chunk() {
+        // The last sixteen are written as they are. So were those of them that are written already.
+        Some(last) if chunk::odd(last).is_none() => {
+            out.back(chunk::SIZE - rest.len());
+            *out.room() = *last;
+            out.wrote(chunk::SIZE);
+        }
+        _ => one_by_one(out, rest),
     }
     out.push(b'"');
 }
 
-/// How many bytes stand before the first one that is special, or before the end.
-fn plain(bytes: &[u8]) -> usize {
-    let mut at = 0;
-    for word in bytes.chunks_exact(8) {
-        let word = word
-            .first_chunk()
-            .map_or(0, |word| u64::from_le_bytes(*word));
-        let found = specials(word);
-        if found != 0 {
-            // The lowest of them is the first byte's, and that one is special.
-            return at + found.trailing_zeros() as usize / 8;
-        }
-        at += 8;
-    }
-    let mut rest = bytes.iter().skip(at);
-    at + rest
-        .position(|b| is_special(*b))
-        .unwrap_or(bytes.len() - at)
-}
-
+/// How each byte is written, in a word: so many of its bytes as the last one says, the first one
+/// lowest.
+///
 /// A byte that JSON has no other way of its own for is written by its number.
-fn another_way(out: &mut Vec<u8>, special: u8) {
-    let short = match special {
-        b'"' | b'\\' => special,
-        0x08 => b'b',
-        0x0c => b'f',
-        b'\n' => b'n',
-        b'\r' => b'r',
-        b'\t' => b't',
-        _ => {
-            let digit = |n: u8| char::from_digit(u32::from(n), 16).map_or(b'0', |d| d as u8);
-            out.extend_from_slice(b"\\u00");
-            out.extend_from_slice(&[digit(special >> 4), digit(special & 15)]);
-            return;
-        }
+static WAYS: [u64; 256] = {
+    let mut ways = [0; 256];
+    let mut b = 0;
+    while b < ways.len() {
+        let byte = b as u8;
+        let digits = b"0123456789abcdef";
+        ways[b] = u64::from_le_bytes(match byte {
+            b'"' | b'\\' => [b'\\', byte, 0, 0, 0, 0, 0, 2],
+            0x08 => *b"\\b\0\0\0\0\0\x02",
+            0x0c => *b"\\f\0\0\0\0\0\x02",
+            b'\n' => *b"\\n\0\0\0\0\0\x02",
+            b'\r' => *b"\\r\0\0\0\0\0\x02",
+            b'\t' => *b"\\t\0\0\0\0\0\x02",
+            0..b' ' => [
+                b'\\',
+                b'u',
+                b'0',
+                b'0',
+                digits[b >> 4],
+                digits[b & 15],
+                0,
+                6,
+            ],
+            _ => [byte, 0, 0, 0, 0, 0, 0, 1],
+        });
+        b += 1;
+    }
+    ways
+};
+
+/// So many bytes are written for each byte, however many of them count.
+const WAY: usize = 8;
+
+/// A chunk of bytes has no more than so many in JSON.
+const LONGEST: usize = chunk::SIZE * WAY;
+
+/// Fewer than a chunk of bytes, or one, each as JSON has it.
+///
+/// The place where the next one goes comes from the table, and no jump hangs on it.
+#[inline(always)]
+fn one_by_one(out: &mut Out, bytes: &[u8]) {
+    let to: &mut [u8; LONGEST + WAY] = out.room();
+    let mut at = 0;
+    let mut write = |b: u8| {
+        let way = WAYS[usize::from(b)];
+        put(to, at % LONGEST, way.to_le_bytes());
+        at += (way >> 56) as usize;
     };
-    out.extend_from_slice(&[b'\\', short]);
+    match bytes.first_chunk::<{ chunk::SIZE }>() {
+        // From a register, where each one is a shift away.
+        Some(chunk) => {
+            let word = u128::from_le_bytes(*chunk);
+            for half in [word as u64, (word >> 64) as u64] {
+                (0..8).for_each(|n| write((half >> (8 * n)) as u8));
+            }
+        }
+        None => bytes.iter().for_each(|b| write(*b)),
+    }
+    out.wrote(at);
 }
 
 #[cfg(test)]
@@ -162,7 +177,7 @@ mod tests {
     fn holds(text: &str) {
         for before in ["", "[1,", "{\"a\":\"b\","] {
             let mut out = before.as_bytes().to_vec();
-            quoted(&mut out, text);
+            quoted(&mut Out::behind(&mut out), text);
             let want = before.to_string() + &serde_json::to_string(text).expect("a text");
             assert_eq!(String::from_utf8(out).expect("whole characters"), want);
         }
@@ -170,7 +185,7 @@ mod tests {
 
     #[test]
     fn every_byte_at_every_place_is_written_as_serde_json_writes_it() {
-        for len in 0..=50 {
+        for len in 0..=70 {
             holds(&"x".repeat(len));
             for at in 0..len {
                 for b in 0..128_u8 {
@@ -198,15 +213,19 @@ mod tests {
         }
     }
 
+    /// Every byte beside each other one, wherever a chunk ends between them.
     #[test]
-    fn a_word_is_special_exactly_where_a_byte_of_it_is() {
-        for other in [0x20, 0x21, 0x23, 0x5b, 0x5d, 0x7f, 0x80, 0xff] {
-            for at in 0..8 {
-                for b in 0..=255 {
-                    let mut bytes = [other; 8];
-                    bytes[at] = b;
-                    let found = specials(u64::from_le_bytes(bytes)) != 0;
-                    assert_eq!(found, is_special(b), "{b} at {at} among {other}");
+    fn two_special_bytes_are_written_wherever_they_lie() {
+        let some: Vec<u8> = (0..b' ').chain(*b"\"\\ a\x7f").collect();
+        for a in &some {
+            for b in &some {
+                for len in [2, 15, 16, 17, 31, 32, 33, 47, 48, 49, 64] {
+                    for at in 0..len {
+                        let mut text = vec![b'z'; len];
+                        text[at] = *a;
+                        text[len - 1 - at / 2] = *b;
+                        holds(std::str::from_utf8(&text).expect("one byte each"));
+                    }
                 }
             }
         }
