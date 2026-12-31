@@ -1,8 +1,8 @@
 [
     {
-        "name": "s23-room",
+        "name": "s31-pair",
         "repository": "cig-compile",
-        "commit": "69e35a42338405e7ab5485b6cb8ba3007698e336",
+        "commit": "8380df96aa8b27f41add40f64d5f22c5a7797d4c",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
