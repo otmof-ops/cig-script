@@ -1,8 +1,8 @@
 [
     {
-        "name": "s28-look",
+        "name": "s23-room",
         "repository": "cig-compile",
-        "commit": "0299c4c89598da75397aecadc7eccac2fdc961da",
+        "commit": "69e35a42338405e7ab5485b6cb8ba3007698e336",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
