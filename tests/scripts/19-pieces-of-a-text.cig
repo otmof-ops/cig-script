@@ -1,0 +1,25 @@
+# A piece of a text is the same however it's found: in a text that nobody has asked anything yet, in
+# one that's known to be one byte a character, and in one that isn't.
+roll asked = 0
+for whole in ["", "a", "é", "abcdef", "aéb€c𝄞"] {
+  for i in range(-8, 9) {
+    for j in range(-8, 9) {
+      # Made anew, so nobody knows anything of it.
+      stick fresh = whole + ""
+      stick piece = fresh.slice(i, j)
+      stick by_its_characters = whole.chars().slice(i, j).join("")
+      if piece != by_its_characters or fresh.slice(i, j) != piece or piece.len() != by_its_characters.len() {
+        exhale "not the same", whole, i, j, piece, by_its_characters
+      }
+      if j == 8 and fresh.slice(i) != fresh.slice(i, null) { exhale "to its end", whole, i }
+      asked += 1
+    }
+  }
+}
+exhale asked, "asked"
+stick t = "one two three"
+exhale t.len(), t.slice(4, 7), t.slice(4, 5), t.slice(0, 13) == t, t.slice(5, 4) == "", t.slice(-5, -1)
+exhale t.slice(-9223372036854775807, 3), t.slice(8, 9223372036854775807), t.slice(9223372036854775807, 0) == ""
+for wrong in ["1", 1.5, [1]] {
+  try { exhale t.slice(0, wrong) } ashtray e { exhale e.message }
+}
