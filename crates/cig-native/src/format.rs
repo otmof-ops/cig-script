@@ -128,7 +128,12 @@ pub const VERSION: u32 = 4;
 /// one for values ([`block::LIST_INTS`](crate::block::LIST_INTS)), and how much room it has in the
 /// four bytes behind those ([`block::LIST_ROOM`](crate::block::LIST_ROOM)). No list has anything but
 /// values in it yet.
-pub const INTERFACE: u32 = 20;
+/// Interface 21 has another way to call a body ([`layout::ARGUMENTS`](crate::layout::ARGUMENTS)): who
+/// makes the call writes its record, and hands over where that is, the steps that are left and the
+/// function's registers. The registers and the records of a machine stay where they are from then on
+/// ([`mod@room`](crate::room)), and a function's row always says something that can be called and
+/// read ([`Functions`](crate::frames::Functions)).
+pub const INTERFACE: u32 = 21;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64

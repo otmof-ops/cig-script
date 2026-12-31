@@ -33,6 +33,12 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Functions call each other for less in machine code** (#388, decision 0053). A call hands over
+  what the caller has in registers, and the registers and records of a run lie where they stay
+  until it's over, so nobody asks where they are. cig reserves up to 171 MiB of addresses for
+  that, and no memory for them. Under `ulimit -v` it's 16 MiB, or a 64th of the limit if that is
+  more, and a program that needs all of its limit but for that much may be refused memory now that
+  it got before.
 - **The first run on a machine has its machine code sooner** (#388, decision 0015, section 3). Where
   no compiler is known yet, a run waited until the compiler had hashed its own file to say which one
   it is, while `cig` hashed the same file beside it. Now the compiler is told which file was
