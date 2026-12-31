@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# Orders are put together by customer, summed, and the best customers sorted to the top.
+stick rounds = int(args.get(0, "40"))
+roll seed = 3
+
+pull random(limit) {
+  seed = seed * 16807 % 2147483647
+  snuff seed % limit
+}
+
+stick orders = []
+for i in 0..1500 {
+  orders.push({customer: "c${random(120)}", item: random(30), n: random(5) + 1, cents: random(5000) + 100, open: random(3) == 0})
+}
+
+pull summary(list) {
+  stick by = {}
+  for o in list {
+    if o.open { continue }
+    roll c = by.get(o.customer)
+    if c == null {
+      c = {name: o.customer, orders: 0, cents: 0, most: 0}
+      by[o.customer] = c
+    }
+    stick sum = o.n * o.cents
+    c.orders += 1
+    c.cents += sum
+    if sum > c.most { c.most = sum }
+  }
+  stick all = by.values()
+  stick best = all.sort_by(pack(c) => 0 - c.cents)
+  snuff best.slice(0, 5).map(pack(c) => "${c.name} ${c.orders} ${c.cents} ${c.most}").join(", ")
+}
+
+roll last = ""
+for round in 0..rounds {
+  last = summary(orders)
+}
+exhale last
