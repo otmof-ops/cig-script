@@ -39,6 +39,14 @@ the release does not publish without one (`tests/release_corpus.rs`,
   that, and no memory for them. Under `ulimit -v` it's 16 MiB, or a 64th of the limit if that is
   more, and a program that needs all of its limit but for that much may be refused memory now that
   it got before.
+- **A variable that nobody shares needs no cell** (#388, decision 0019, section 6). A row of a body
+  names the instruction that would give it one. The runtime takes the value out of the cell before
+  such a body is entered, and puts it into one where that stops. (Internal.)
+- **Native code needn't make a function for one call** (#388, decision 0019, section 6; interface
+  22). Where a body has a call in place that is handed a function, and nobody in there reads a value
+  of it, the body makes none. Rows behind those of the calls say which registers would have it, and
+  the runtime makes it where it makes the frames. `cigscript::walks` says of a loop whether it may
+  walk its list itself when the functions in some registers are known (decision 0039, section 6).
 - **The board can be objected to, and says what it can't read** (#388). `bench/field/objections.toml`
   has everything that was ever said against it, a cell has a `?` until that's settled, and
   `field.py again PROGRAM SIDE` measures a cell once more and says whether it agrees. Of energy,
