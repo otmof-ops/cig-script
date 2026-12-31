@@ -10,7 +10,7 @@
 //! verifies; `pass.memo` is find, else issue. A pass travels as a token
 //! (`cigpass1.`...) or as the map these functions return.
 
-use super::b;
+use super::{b, each_said};
 use crate::burn::Mode;
 use crate::diagnostics::{burn, type_error, usage, Diagnostic};
 use crate::interp::env::next_serial;
@@ -118,16 +118,15 @@ fn action_arg(a: &[Value], i: usize, name: &str, s: Span) -> Result<Action, Diag
             ("boxed", v) => act.boxed = v.truthy(),
             ("network", Value::Str(n)) if n.as_ref() == "none" => act.network = Some(Network::None),
             ("network", Value::List(hosts)) => {
-                let hs: Vec<String> = hosts.borrow().iter().map(Value::display).collect();
-                act.network = Some(Network::Hosts(hs));
+                act.network = Some(Network::Hosts(each_said(hosts, s)?));
             }
             ("args", Value::List(items)) => {
-                act.argv = Some(items.borrow().iter().map(Value::display).collect());
+                act.argv = Some(each_said(items, s)?);
             }
             ("agent", Value::Str(n)) => act.agent = Some(n.to_string()),
             ("roots", Value::List(items)) => {
                 for r in items.borrow().iter() {
-                    let p = std::path::PathBuf::from(r.display());
+                    let p = std::path::PathBuf::from(r.said(s)?);
                     let abs = if p.is_absolute() {
                         p
                     } else {
@@ -206,9 +205,9 @@ fn opts_arg(a: &[Value], i: usize, name: &str, s: Span) -> Result<Opts, Diagnost
                     let (version, build) = match ver {
                         Value::List(l) if l.borrow().len() == 2 => {
                             let l = l.borrow();
-                            (l[0].display(), l[1].display())
+                            (l[0].said(s)?, l[1].said(s)?)
                         }
-                        other => (other.display(), String::new()),
+                        other => (other.said(s)?, String::new()),
                     };
                     o.tools.push((n.to_string(), version, build));
                 }
@@ -218,7 +217,7 @@ fn opts_arg(a: &[Value], i: usize, name: &str, s: Span) -> Result<Opts, Diagnost
                     return Err(bad("`rules` takes a map of name to a digest".to_string()));
                 };
                 for (n, d) in rm.borrow().iter() {
-                    let text = d.display();
+                    let text = d.said(s)?;
                     let digest = cig_pass::from_hex32(&text)
                         .unwrap_or_else(|| cig_pass::hash_bytes(text.as_bytes()));
                     o.rules.push((n.to_string(), digest));
@@ -253,7 +252,9 @@ fn kind_arg(a: &[Value], name: &str, s: Span) -> Result<String, Diagnostic> {
 }
 
 fn subject_arg(a: &[Value], name: &str, s: Span) -> Result<Vec<u8>, Diagnostic> {
-    pass::canonical_json(&a[1]).map_err(|w| type_error(format!("{name}: {w}")).at(s))
+    pass::canonical_json(&a[1])
+        .map_err(|w| type_error(format!("{name}: {w}")).at(s))?
+        .ok_or_else(|| crate::value::too_long(s))
 }
 
 fn state_err(name: &str, w: String, s: Span) -> Diagnostic {
@@ -363,7 +364,8 @@ fn run(i: &mut Interp, a: &[Value], s: Span, name: &str, memo: bool) -> Result<V
     let mut frame = i.recs.pop().expect("the frame pushed above");
     let value = out?;
     let result = pass::canonical_json(&value)
-        .map_err(|w| type_error(format!("{name}: the work's result: {w}")).at(s))?;
+        .map_err(|w| type_error(format!("{name}: the work's result: {w}")).at(s))?
+        .ok_or_else(|| crate::value::too_long(s))?;
     let dry = i.kernel.mode == Mode::DryRun;
     let iopts = IssueOpts {
         until: o.until,

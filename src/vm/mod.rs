@@ -88,7 +88,8 @@ use crate::interp::{
 use crate::shape::{self, Entries};
 use crate::syntax::ast::BinOp;
 use crate::syntax::span::Span;
-use crate::value::{takes_items, text_of, Builtin, FnBody, Function, List, Map, Text, Value};
+use crate::value::{puts_behind, takes_items, text_of};
+use crate::value::{Builtin, FnBody, Function, List, Map, Text, Value};
 use cig_bytecode::opcode::{note, Fmt};
 use cig_bytecode::quiet::Takes;
 use cig_bytecode::{
@@ -5618,10 +5619,7 @@ impl<T: Tier> Machine<'_, T> {
             (Value::List(list), More::One(Value::List(more))) => {
                 let is_there = matches!(place, Value::List(is) if List::ptr_eq(is, list));
                 match (list.try_borrow_mut(), more.try_borrow()) {
-                    (Ok(mut items), Ok(more)) if is_there => {
-                        items.extend(more.iter().map(Value::copy));
-                        true
-                    }
+                    (Ok(mut items), Ok(more)) if is_there => puts_behind(&mut items, &more),
                     _ => false,
                 }
             }
@@ -6864,7 +6862,9 @@ impl<T: Tier> Machine<'_, T> {
                 let values = self.window(base, d.a, d.b_u, span)?;
                 let mut line = String::new();
                 for (i, v) in values.iter().enumerate() {
-                    exhale_part(&mut line, i, v);
+                    if !exhale_part(&mut line, i, v) {
+                        return Err(crate::value::too_long(span).into());
+                    }
                 }
                 self.interp.write_exhaled(line)?;
             }
@@ -6878,7 +6878,8 @@ impl<T: Tier> Machine<'_, T> {
                         text_of(parts.iter().map(Some))
                     }
                 };
-                let made = made.ok_or_else(|| broken("a part that is not there", span))?;
+                // Every part is there, so what isn't is memory for the text.
+                let made = made.ok_or_else(|| crate::value::too_long(span))?;
                 self.set(base, d.a, made, span)?;
             }
 
@@ -10623,6 +10624,10 @@ fn fast_add<R: FrameRegs + ?Sized>(
     let (Value::Str(l), Value::Str(r)) = (regs.reg(d.b_u)?, right) else {
         return fast_join(regs, proto, d);
     };
+    // The general way says why not.
+    if !crate::value::has_room(l.len() as u128 + r.len() as u128) {
+        return None;
+    }
     let made = Value::Str(Text::joined(l, r));
     put_result(regs, d.a, made);
     Some(Ok(next))
@@ -10668,7 +10673,11 @@ fn fast_join<R: FrameRegs + ?Sized>(
     };
     let made = {
         let (l, r) = (l.try_borrow().ok()?, r.try_borrow().ok()?);
+        // The general way says why not.
         let room = l.len().checked_add(r.len())?;
+        if !crate::value::has_room_for(room) {
+            return None;
+        }
         Value::list_with(room, |items| {
             items.extend(l.iter().map(|v| v.copy()));
             items.extend(r.iter().map(|v| v.copy()));
@@ -11103,7 +11112,13 @@ fn list_form<R: FrameRegs + ?Sized>(
             })
             .ok_or_else(lost)?
         }
-        Op::INTERP_L => interpolate_list(regs, consts, list).ok_or_else(lost),
+        Op::INTERP_L => {
+            let is_there = |o: &Operand| operand(regs, consts, *o).is_some();
+            interpolate_list(regs, consts, list).ok_or_else(|| match list.iter().all(is_there) {
+                true => crate::value::too_long(span).into(),
+                false => lost(),
+            })
+        }
         Op::LISTOF => list_of(regs, consts, list).ok_or_else(lost),
         Op::MAPOF => {
             let site = proto
@@ -11162,6 +11177,8 @@ fn fast_iterprep<R: FrameRegs + ?Sized>(
         Value::List(_) if known == walks::UNASKED => return None,
         Value::List(list) => drop(list.try_borrow().ok()?),
         Value::Map(map) => drop(map.try_borrow().ok()?),
+        // The general way says why not.
+        Value::Str(text) if !crate::value::has_room_for_characters(text) => return None,
         Value::Str(_) => {}
         _ => return None,
     }

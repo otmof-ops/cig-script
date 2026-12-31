@@ -15,8 +15,10 @@ use crate::syntax::span::Span;
 use cig_native::text::Part;
 pub use cig_native::text::Text;
 use indexmap::IndexMap;
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub type List = Held<AList>;
 pub type Map = Held<crate::shape::AMap>;
@@ -26,12 +28,22 @@ pub type Map = Held<crate::shape::AMap>;
 /// isn't a new one. So a list that grows by a little each time is copied a few times
 /// in all, and not each time.
 ///
-/// `false`, and nothing is changed, where somebody else holds the list too. `more`
-/// is another list then: two registers would hold it if it were the same.
+/// `false`, and nothing is changed, where somebody else holds the list too, and where there
+/// is no memory for so many ([`has_room`]). `more` is another list than `list` if nobody else
+/// holds that: two registers would hold it if it were the same.
 pub(crate) fn takes_items(list: &mut List, more: &List) -> bool {
-    let (Some(items), Ok(more)) = (List::get_mut(list), more.try_borrow()) else {
+    match (List::get_mut(list), more.try_borrow()) {
+        (Some(items), Ok(more)) => puts_behind(items, &more),
+        _ => false,
+    }
+}
+
+/// `more` behind `items`, unless there is no memory for so many. Nothing is changed then.
+pub(crate) fn puts_behind(items: &mut Items, more: &[Value]) -> bool {
+    let many = items.len() + more.len();
+    if !may_be(bytes_of(many), many <= items.capacity()) {
         return false;
-    };
+    }
     items.extend(more.iter().map(Value::copy));
     true
 }
@@ -869,30 +881,85 @@ impl Value {
     }
 
     /// How `exhale` and string interpolation show a value: strings raw,
-    /// everything else as its literal form.
+    /// everything else as its literal form. For whoever has no error to raise: a text that
+    /// there is no memory for ends with `…` ([`Value::write_display`] says so).
     pub fn display(&self) -> String {
         let mut out = String::new();
-        self.write_display(&mut out);
+        if !self.write_display(&mut out) {
+            out.push('…');
+        }
         out
+    }
+
+    /// [`Value::display`] for whoever can raise an error: [`too_long`] where there is no memory
+    /// for the whole.
+    pub fn said(&self, span: Span) -> Result<String, Diagnostic> {
+        let mut out = String::new();
+        match self.write_display(&mut out) {
+            true => Ok(out),
+            false => Err(too_long(span)),
+        }
     }
 
     /// [`Value::display`], appended to `out`: a string's text is copied
     /// once, straight into `out`, and an int is written without
     /// `core::fmt`.
+    ///
+    /// `false` where there is no memory for the whole ([`has_room`]), and then a piece of it was
+    /// appended. A list of a few items can have a text that no machine holds: `l = [l, l]`, some
+    /// forty times.
     #[inline]
-    pub fn write_display(&self, out: &mut String) {
+    #[must_use]
+    pub fn write_display(&self, out: &mut String) -> bool {
         match self {
-            Value::Str(s) => out.push_str(s),
+            Value::Str(s) => {
+                let long = out.len() + s.len();
+                if !may_be(long as u128, long <= out.capacity()) {
+                    return false;
+                }
+                out.push_str(s);
+            }
             Value::Int(i) => push_int(out, *i),
-            other => other.write_repr(out, 0),
+            other => return other.write_whole(out),
         }
+        true
     }
 
-    /// The literal form of a value, round-trippable for data types.
+    /// The literal form behind `out`, or `false` and a piece of it ([`Value::write_display`]).
+    #[must_use]
+    pub(crate) fn write_whole(&self, out: &mut String) -> bool {
+        let mut most = Most {
+            bytes: until_a_look(),
+            of: Some((self, out.len())),
+        };
+        self.write_repr(out, 0, &mut most)
+    }
+
+    /// The literal form of a value, round-trippable for data types. It ends with `…` where
+    /// [`Value::display`] does.
     pub fn repr(&self) -> String {
         let mut out = String::new();
-        self.write_repr(&mut out, 0);
+        if !self.write_whole(&mut out) {
+            out.push('…');
+        }
         out
+    }
+
+    /// [`Value::repr`] for a message, `most` characters of it at the most ([`truncate`]). A large
+    /// value is not written out for that.
+    pub fn brief(&self, most: usize) -> String {
+        // A character has four bytes at the most.
+        let bytes = most.saturating_mul(4);
+        let mut out = String::new();
+        let _ = match self {
+            Value::Str(s) if s.len() > bytes => {
+                let some: String = s.chars().take(most).collect();
+                write_quoted(&mut out, &some);
+                true
+            }
+            other => other.write_repr(&mut out, 0, &mut Most { bytes, of: None }),
+        };
+        truncate(&out, most)
     }
 
     /// Nesting past which a printed value is elided: a list that contains
@@ -900,24 +967,38 @@ impl Value {
     /// instead of overflowing the stack.
     pub const MAX_REPR_DEPTH: usize = 512;
 
-    fn write_repr(&self, out: &mut String, depth: usize) {
+    /// `false` where the text got longer than it may ([`Most`]).
+    fn write_repr(&self, out: &mut String, depth: usize, most: &mut Most<'_>) -> bool {
         if depth >= Self::MAX_REPR_DEPTH && matches!(self, Value::List(_) | Value::Map(_)) {
             out.push('…');
-            return;
+            return true;
         }
         match self {
             Value::Null => out.push_str("null"),
             Value::Bool(b) => out.push_str(if b.get() { "true" } else { "false" }),
             Value::Int(i) => push_int(out, *i),
             Value::Float(f) => push_float(out, f.get()),
-            Value::Str(s) => write_quoted(out, s),
+            Value::Str(s) => return most.puts(out, s, true),
             Value::List(l) => {
+                if !most.may_have(out) {
+                    return false;
+                }
                 out.push('[');
-                for (i, v) in l.borrow().iter().enumerate() {
-                    if i > 0 {
+                for (n, v) in l.borrow().iter().enumerate() {
+                    if n > 0 {
                         out.push_str(", ");
+                        if n % AT_ONCE == 0 && !most.may_have(out) {
+                            return false;
+                        }
                     }
-                    v.write_repr(out, depth + 1);
+                    match v {
+                        Value::Int(i) => push_int(out, *i),
+                        other => {
+                            if !other.write_repr(out, depth + 1, most) {
+                                return false;
+                            }
+                        }
+                    }
                 }
                 out.push(']');
             }
@@ -927,13 +1008,13 @@ impl Value {
                     if i > 0 {
                         out.push_str(", ");
                     }
-                    if is_plain_ident(k) {
-                        out.push_str(k);
-                    } else {
-                        write_quoted(out, k);
+                    if !most.puts(out, k, !is_plain_ident(k)) {
+                        return false;
                     }
                     out.push_str(": ");
-                    v.write_repr(out, depth + 1);
+                    if !v.write_repr(out, depth + 1, most) {
+                        return false;
+                    }
                 }
                 out.push('}');
             }
@@ -954,6 +1035,186 @@ impl Value {
                 let _ = write!(out, "<chain {}: {}>", c.name, labels.join(" > "));
             }
         }
+        true
+    }
+
+    /// How long the literal form is, more or less. Nothing is written, and each list or map in it
+    /// is looked through once, however often it's in there. So this is known of a value that takes
+    /// little room and whose text no machine holds. `None` for one with more parts than
+    /// [`LOOKED_AT`]: that takes about as much room itself.
+    pub(crate) fn text_length(&self) -> Option<u128> {
+        let mut look = Look::default();
+        // What each list and map has by itself, and which others lie in it.
+        let mut parts: Vec<(u128, Vec<usize>)> = Vec::new();
+        let (mut left, mut top) = (LOOKED_AT, Vec::new());
+        let alone = look.at(self, &mut top);
+        while let Some(v) = look.all.get(parts.len()).map(Value::copy) {
+            let mut inside = Vec::new();
+            let mut length = 2;
+            let mut one_more = |length: u128| {
+                left = left.saturating_sub(1);
+                // The text of the part, and what stands between it and the next one.
+                (left > 0).then_some(length + 2)
+            };
+            match &v {
+                Value::List(l) => {
+                    for v in l.borrow().iter() {
+                        length += one_more(look.at(v, &mut inside))?;
+                    }
+                }
+                Value::Map(m) => {
+                    for (k, v) in m.borrow().iter() {
+                        let key = k.len() + if is_plain_ident(k) { 2 } else { 4 };
+                        length += one_more(key as u128 + look.at(v, &mut inside))?;
+                    }
+                }
+                _ => {}
+            }
+            // Behind the last one there's nothing.
+            parts.push((length.max(4) - 2, inside));
+        }
+        // From the innermost level outwards. One that contains itself has as many as are written.
+        let inside = |parts: &[usize], texts: &[u128]| {
+            let each = parts.iter().filter_map(|n| texts.get(*n));
+            each.fold(0, |all: u128, one| all.saturating_add(*one))
+        };
+        let mut texts = vec!['…'.len_utf8() as u128; parts.len()];
+        for _ in 0..Value::MAX_REPR_DEPTH {
+            let each = parts.iter();
+            let next: Vec<u128> = each
+                .map(|(length, others)| length.saturating_add(inside(others, &texts)))
+                .collect();
+            if next == texts {
+                break;
+            }
+            texts = next;
+        }
+        Some(alone.saturating_add(inside(&top, &texts)))
+    }
+}
+
+/// So many parts of a value are looked at to know how long its text will be. That takes less than
+/// a tenth of what it takes to write [`LONG`] bytes.
+const LOOKED_AT: usize = 20_000;
+
+/// The lists and maps of a value, each once ([`Value::text_length`]).
+#[derive(Default)]
+struct Look {
+    all: Vec<Value>,
+    /// Which of them lies where.
+    numbers: HashMap<usize, usize>,
+}
+
+impl Look {
+    /// How long the text of `v` is. For a list or a map it's 0, and its number goes to `inside`.
+    fn at(&mut self, v: &Value, inside: &mut Vec<usize>) -> u128 {
+        let place = match v {
+            Value::List(l) => List::address(l),
+            Value::Map(m) => Map::address(m),
+            // With its quotes. (Each of its characters may take more than it has.)
+            Value::Str(s) => return s.len() as u128 + 2,
+            Value::Int(i) => return int_text(*i, &mut [0; 20]).len() as u128,
+            Value::Null => return 4,
+            Value::Bool(b) => return if b.get() { 4 } else { 5 },
+            // Few floats have more digits.
+            _ => return 8,
+        };
+        let next = self.all.len();
+        let number = *self.numbers.entry(place).or_insert(next);
+        if number == next {
+            self.all.push(v.copy());
+        }
+        inside.push(number);
+        0
+    }
+}
+
+/// So long a text is written before somebody looks how long all of it will be, and so many bytes
+/// more before anybody asks again whether there is memory for them.
+pub(crate) const LONG: usize = 4 << 20;
+
+/// Whether a text with `now` bytes may go on, and how long it may get before that's asked again.
+/// `whole` is how long all of it will be, if that's known ([`Value::text_length`]): is there memory
+/// for that? A ceiling that somebody has set is held against what there is by now.
+pub(crate) fn may_go_on(now: usize, whole: Option<u128>) -> Option<usize> {
+    if let Some(limit) = asked_for() {
+        return (now <= limit).then_some(limit);
+    }
+    let next = whole.unwrap_or(0).max(now as u128) + LONG as u128;
+    has_room(next).then(|| usize::try_from(next).unwrap_or(usize::MAX))
+}
+
+/// So many items of a list are written before somebody asks how long the text is by now.
+const AT_ONCE: usize = 256;
+
+/// How long the text of a value may get while it's written.
+struct Most<'v> {
+    /// So many bytes without a question.
+    bytes: usize,
+    /// The value whose text it is, and how much stood in front of it. `None` where nobody wants
+    /// more than `bytes`.
+    of: Option<(&'v Value, usize)>,
+}
+
+impl Most<'_> {
+    /// Whether `out` may get longer.
+    #[inline]
+    fn may_have(&mut self, out: &str) -> bool {
+        out.len() <= self.bytes || self.may_go_on(out.len() as u128)
+    }
+
+    /// `s` behind `out`, as it is or in quotes. `false` where `out` may not get so long.
+    #[inline]
+    fn puts(&mut self, out: &mut String, s: &str, in_quotes: bool) -> bool {
+        let widest = if in_quotes { WIDEST } else { 1 };
+        if out.len().saturating_add(s.len().saturating_mul(widest)) > self.bytes {
+            return self.puts_long(out, s, in_quotes);
+        }
+        match in_quotes {
+            true => write_quoted(out, s),
+            false => out.push_str(s),
+        }
+        true
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn puts_long(&mut self, out: &mut String, s: &str, in_quotes: bool) -> bool {
+        let write = match in_quotes {
+            true => write_quoted,
+            false => String::push_str,
+        };
+        if self.of.is_none() {
+            // Nobody wants more than the beginning.
+            let some: String = s.chars().take(self.bytes).collect();
+            write(out, &some);
+            return out.len() <= self.bytes;
+        }
+        let length = match in_quotes {
+            true => quoted_length(s),
+            false => s.len() as u128,
+        };
+        let may_be = self.may_go_on(out.len() as u128 + length);
+        if may_be {
+            write(out, s);
+        }
+        may_be
+    }
+
+    /// The text has got long, or is about to: `now` bytes.
+    #[cold]
+    #[inline(never)]
+    fn may_go_on(&mut self, now: u128) -> bool {
+        let Some((of, before)) = self.of else {
+            return false;
+        };
+        let whole = of
+            .text_length()
+            .map(|all| all.saturating_add(before as u128));
+        let now = usize::try_from(now).unwrap_or(usize::MAX);
+        let next = may_go_on(now, whole);
+        self.bytes = next.unwrap_or(self.bytes);
+        next.is_some()
     }
 }
 
@@ -1007,7 +1268,7 @@ pub(crate) fn int_bytes(i: i64, digits: &mut [u8; 20]) -> &[u8] {
 }
 
 /// The text of these values one after another, each as [`Value::write_display`] writes it.
-/// `None` where one of them isn't there.
+/// `None` where one of them isn't there, and where there is no memory for so long a text.
 ///
 /// Texts and ints say how long they are, and are written once, into the block they stay in.
 #[inline(always)]
@@ -1086,7 +1347,7 @@ fn grows_by_what_is_written<'a>(
 }
 
 /// What `parts` say, one behind the other, in the thread's buffer ([`no_longer_needed`] gets
-/// it back). `None` where a part is none.
+/// it back). `None` where a part is none, or one's text takes more memory than there is.
 pub fn written<'a>(parts: impl Iterator<Item = Option<&'a Value>>) -> Option<String> {
     // In use further up the stack: a buffer of its own.
     let mut said = SCRATCH.with(|buffer| {
@@ -1099,7 +1360,11 @@ pub fn written<'a>(parts: impl Iterator<Item = Option<&'a Value>>) -> Option<Str
             no_longer_needed(said);
             return None;
         };
-        part.write_display(&mut said);
+        if !part.write_display(&mut said) {
+            // [`too_long`] is what the interpreter says of it.
+            no_longer_needed(said);
+            return None;
+        }
     }
     Some(said)
 }
@@ -1115,21 +1380,21 @@ pub fn no_longer_needed(said: String) {
     }
 }
 
-/// The text of this one value.
+/// The text of this one value. `None` where there is no memory for it.
 #[inline]
-pub fn shown(v: &Value) -> Value {
-    match v {
+pub fn shown(v: &Value) -> Option<Value> {
+    Some(match v {
         Value::Int(i @ 0..=255) => Value::Str(small_int(*i as u8)),
         Value::Int(i) => int_alone(*i),
         Value::Float(f) => float_alone(f.get()),
-        v => alone(v),
-    }
+        v => return alone(v),
+    })
 }
 
 /// The text of a value that isn't a number.
 #[inline(never)]
-fn alone(v: &Value) -> Value {
-    text_of(std::iter::once(Some(v))).unwrap_or_else(|| Value::str(v.display()))
+fn alone(v: &Value) -> Option<Value> {
+    text_of(std::iter::once(Some(v)))
 }
 
 /// The text of an int that isn't a small one.
@@ -1180,9 +1445,11 @@ fn small_text(i: u8) -> Text {
 fn buffered<'a>(parts: impl Iterator<Item = Option<&'a Value>>) -> Option<Value> {
     let made = try_build_str(|out| {
         for part in parts {
-            part.ok_or(())?.write_display(out);
+            if !part.ok_or(())?.write_display(out) {
+                return Err(());
+            }
         }
-        Ok::<(), ()>(())
+        has_room(out.len() as u128).then_some(()).ok_or(())
     });
     made.ok()
 }
@@ -1542,6 +1809,20 @@ fn is_plain_ident(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// [`write_quoted`] has no more than so many bytes for one of the text's.
+const WIDEST: usize = 6;
+
+/// How many bytes [`write_quoted`] has for `s`.
+fn quoted_length(s: &str) -> u128 {
+    let each = s.chars().map(|c| match c {
+        '"' | '\\' | '\n' | '\t' | '\r' | '$' => 2,
+        '\0'..='\u{f}' => 5,
+        c if c.is_control() => 6,
+        c => c.len_utf8() as u128,
+    });
+    2 + each.sum::<u128>()
+}
+
 fn write_quoted(out: &mut String, s: &str) {
     out.push('"');
     for c in s.chars() {
@@ -1566,16 +1847,169 @@ fn write_quoted(out: &mut String, s: &str) {
 /// Largest value the runtime will build in one go, in bytes. `CIG_MAX_ALLOC`
 /// overrides the default of 256 MiB. A request above it is a diagnostic
 /// (E514), never an allocation failure that aborts the process.
+///
+/// Until 31 December 2026 only a repeat, a width, `extend`, `range` and a file read asked it, and a
+/// script could come by with a longer text that it put together. No release lowers a limit
+/// (`docs/COMPATIBILITY.md`), so everybody else asks [`check_room`].
 pub fn max_alloc() -> usize {
+    asked_for().unwrap_or(256 * 1024 * 1024)
+}
+
+/// What `CIG_MAX_ALLOC` says.
+fn asked_for() -> Option<usize> {
     use std::sync::OnceLock;
-    static LIMIT: OnceLock<usize> = OnceLock::new();
+    static LIMIT: OnceLock<Option<usize>> = OnceLock::new();
     *LIMIT.get_or_init(|| {
-        std::env::var("CIG_MAX_ALLOC")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .filter(|v| *v > 0)
-            .unwrap_or(256 * 1024 * 1024)
+        let said = std::env::var("CIG_MAX_ALLOC").ok()?;
+        said.parse::<usize>().ok().filter(|v| *v > 0)
     })
+}
+
+/// Whether a value of `bytes` can be made: up to [`max_alloc`] any can. Above that there has to
+/// be memory for it, and a ceiling that somebody has set holds for everything.
+#[inline]
+pub fn has_room(bytes: u128) -> bool {
+    may_be(bytes, false)
+}
+
+/// [`max_alloc`] for whoever asks all the time. It's 0 until somebody has asked for more than that.
+static MOST: AtomicUsize = AtomicUsize::new(0);
+
+/// [`has_room`] for a value that gets longer where it lies. If it `fits` into the memory that it
+/// has, only a ceiling that somebody has set can say no.
+#[inline]
+fn may_be(bytes: u128, fits: bool) -> bool {
+    bytes <= MOST.load(Ordering::Relaxed) as u128 || a_large_one_may_be(bytes, fits)
+}
+
+#[cold]
+#[inline(never)]
+fn a_large_one_may_be(bytes: u128, fits: bool) -> bool {
+    MOST.store(max_alloc(), Ordering::Relaxed);
+    bytes <= max_alloc() as u128 || (asked_for().is_none() && (fits || crate::room::has(bytes)))
+}
+
+/// So long a text may get before somebody looks how long all of it will be ([`LONG`]).
+#[inline]
+pub(crate) fn until_a_look() -> usize {
+    match MOST.load(Ordering::Relaxed) {
+        0 => max_alloc().min(LONG),
+        most => most.min(LONG),
+    }
+}
+
+/// From here on whoever puts a text together of parts that say how long they are makes none that
+/// there is no memory for ([`cig_native::text::judged_by`]).
+pub(crate) fn texts_are_judged() {
+    cig_native::text::judged_by(max_alloc(), |len, fits| may_be(len as u128, fits));
+}
+
+/// Refuse to build `bytes` bytes for `what` where [`has_room`] says no.
+#[inline]
+pub fn check_room(bytes: u128, what: &str, span: Span) -> Result<(), Diagnostic> {
+    match has_room(bytes) {
+        true => Ok(()),
+        false => Err(no_room(&format!("{what} would need {bytes} bytes"), span)),
+    }
+}
+
+/// [`check_room`] for a list of `values` values.
+pub fn check_list(values: usize, what: &str, span: Span) -> Result<(), Diagnostic> {
+    check_room(bytes_of(values), what, span)
+}
+
+/// [`has_room`] for a list of `values` values.
+#[inline]
+pub fn has_room_for(values: usize) -> bool {
+    has_room(bytes_of(values))
+}
+
+fn bytes_of(values: usize) -> u128 {
+    values as u128 * std::mem::size_of::<Value>() as u128
+}
+
+/// [`has_room_for`] a list of all characters of `text`. It counts them only where that matters.
+#[inline]
+pub(crate) fn has_room_for_characters(text: &Text) -> bool {
+    has_room_for(text.len()) || has_room_for(Text::characters(text))
+}
+
+/// Values that come one by one, and nobody knows how many there will be. Whether there is memory
+/// for them is asked again and again once there are many ([`has_room`]).
+pub(crate) struct Found {
+    all: Vec<Value>,
+    most: usize,
+    are_too_many: bool,
+}
+
+impl Found {
+    pub fn new() -> Found {
+        Found {
+            all: Vec::new(),
+            most: max_alloc() / std::mem::size_of::<Value>(),
+            are_too_many: false,
+        }
+    }
+
+    /// One more. Those behind the last one that there was memory for are left out.
+    #[inline]
+    pub fn push(&mut self, v: Value) {
+        if self.all.len() < self.most || self.may_have_more() {
+            self.all.push(v);
+        }
+    }
+
+    #[cold]
+    fn may_have_more(&mut self) -> bool {
+        self.are_too_many = self.are_too_many || !has_room_for(self.next());
+        if !self.are_too_many {
+            self.most = self.next();
+        }
+        !self.are_too_many
+    }
+
+    /// How many there may be when somebody asks again.
+    fn next(&self) -> usize {
+        self.all.len() + LONG / std::mem::size_of::<Value>()
+    }
+
+    /// All of them as a list, or the error that there are too many.
+    pub fn list(self, what: &str, span: Span) -> Result<Value, Diagnostic> {
+        match self.are_too_many {
+            true => Err(no_room(
+                &format!("the list that {what} gives would be too long"),
+                span,
+            )),
+            false => Ok(Value::list(self.all)),
+        }
+    }
+}
+
+/// The text of a value, or of several, that there is no memory for ([`Value::write_display`]).
+#[cold]
+pub fn too_long(span: Span) -> Diagnostic {
+    let error = no_room("the text of this would be too long", span);
+    match asked_for() {
+        Some(_) => error,
+        None => error.with_hint(
+            "exhale a part of it, or its len(). A list that holds the same one many times has them all in its text",
+        ),
+    }
+}
+
+#[cold]
+fn no_room(wants: &str, span: Span) -> Diagnostic {
+    let (than, hint) = match asked_for() {
+        Some(limit) => (
+            format!("the ceiling of {limit} bytes"),
+            "work in smaller pieces, or raise the ceiling with CIG_MAX_ALLOC=<bytes>",
+        ),
+        None => ("there is memory for".to_string(), "work in smaller pieces"),
+    };
+    crate::diagnostics::runtime(format!("{wants}, more than {than}"))
+        .code("E514")
+        .at(span)
+        .with_hint(hint)
 }
 
 /// Refuse to build `bytes` bytes for `what` when it is over the ceiling.
@@ -1745,7 +2179,7 @@ fn arg_type(fname: &str, i: usize, expected: &str, got: &Value, span: Span) -> D
         "{fname}: argument {} must be {expected}, got {} ({})",
         i + 1,
         got.type_name(),
-        truncate(&got.repr(), 40)
+        got.brief(40)
     ))
     .code("E402")
     .at(span)
@@ -1763,6 +2197,126 @@ pub fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `[1]` in a list that has it twice, in one that has that one twice, and so on.
+    fn twice_in_each(times: usize) -> Value {
+        let mut l = Value::list(vec![Value::Int(1)]);
+        for _ in 0..times {
+            l = Value::list(vec![l.clone(), l]);
+        }
+        l
+    }
+
+    /// Nobody writes the text of a value that's longer than there is memory for, and it's known
+    /// before much of it is written.
+    #[test]
+    fn a_text_that_no_machine_holds_is_not_written() {
+        let l = twice_in_each(60);
+        let before = "a line: ".to_string();
+        let mut out = before.clone();
+        let mut most = Most {
+            bytes: 1000,
+            of: Some((&l, out.len())),
+        };
+        assert!(!l.write_repr(&mut out, 0, &mut most));
+        assert!(
+            out.starts_with(&before) && out.len() < 1100,
+            "{}",
+            out.len()
+        );
+        // Each `[1]` has a comma and a blank behind it, or a bracket on each side of a pair.
+        assert_eq!(l.text_length(), Some(7 * (1 << 60) - 4));
+        // Ten times is a text like any other, however little is written without a question.
+        let l = twice_in_each(10);
+        let (mut out, mut most) = (
+            String::new(),
+            Most {
+                bytes: 10,
+                of: Some((&l, 0)),
+            },
+        );
+        assert!(l.write_repr(&mut out, 0, &mut most));
+        assert_eq!((out.len(), &out), (7 * 1024 - 4, &l.repr()));
+    }
+
+    #[test]
+    fn how_long_a_text_is_is_known_without_it() {
+        let kernel = crate::burn::Kernel::ephemeral(crate::burn::Mode::Run);
+        let mut interp = Interp::new(kernel);
+        for text in [
+            "[]",
+            "{}",
+            "[[], {}, null]",
+            "[1, -20, 2.500001, true, false, null]",
+            "{a: 1, b: [-1.23456, \"x\"], \"c d\": {d: [[], [1234567890123456789]]}}",
+            "[[[[[7]]]]]",
+        ] {
+            let program = crate::syntax::parse(&format!("exhale {text}")).expect("parses");
+            let is = match program.body.first() {
+                Some(crate::syntax::ast::Stmt::Exhale { values, .. }) => values.first(),
+                _ => None,
+            };
+            let env = interp.globals.clone();
+            let v = interp.eval(is.expect("a value"), &env).expect("a value");
+            assert_eq!(v.text_length(), Some(v.repr().len() as u128), "{text}");
+        }
+        // One that contains itself is written as deep as any value, and that's no more than a
+        // few kilobytes if it's in there once. If it's in there twice nobody has the room.
+        for times in [1, 2] {
+            let ring = Value::list(vec![Value::Int(1)]);
+            if let Value::List(l) = &ring {
+                for _ in 0..times {
+                    l.borrow_mut().push(ring.copy());
+                }
+            }
+            let length = ring.text_length();
+            match times {
+                1 => assert_eq!(length, Some(ring.repr().len() as u128)),
+                _ => assert!(length > Some(1 << 100)),
+            }
+            if let Value::List(l) = &ring {
+                l.borrow_mut().clear();
+            }
+        }
+        // Two that hold each other, by a map's key each time.
+        let map = |key: &str| Value::map([(key.to_string(), Value::Null)].into_iter().collect());
+        let (a, b) = (map("b"), map("a a"));
+        for (one, key, other) in [(&a, "b", &b), (&b, "a a", &a)] {
+            if let Value::Map(m) = one {
+                m.borrow_mut().insert(key.into(), other.copy());
+            }
+        }
+        assert_eq!(a.text_length(), Some(a.repr().len() as u128));
+        if let Value::Map(m) = &a {
+            m.borrow_mut().insert("b".into(), Value::Null);
+        }
+        // Nobody looks through a large one for that.
+        let many = |n: i64| Value::list((0..n).map(Value::Int).collect());
+        assert_eq!(many(10_000).text_length(), Some(58_890));
+        assert_eq!(many(LOOKED_AT as i64).text_length(), None);
+    }
+
+    /// A message has the beginning of a value, whatever the value is.
+    #[test]
+    fn what_a_message_says_of_a_value_is_cut_while_its_written() {
+        assert_eq!(twice_in_each(60).brief(8), "[[[[[[[…");
+        for (v, most) in [
+            (twice_in_each(3), 40),
+            (twice_in_each(3), 200),
+            (Value::str("a \"quoted\" text\n".repeat(50)), 40),
+            (Value::str("ééééé"), 7),
+            (Value::str("ééééé"), 6),
+            (Value::Int(-5), 2),
+            (Value::Int(-55), 2),
+        ] {
+            assert_eq!(
+                v.brief(most),
+                truncate(&v.repr(), most),
+                "{most} of {}",
+                v.repr()
+            );
+        }
+    }
 
     #[test]
     fn repr_round_trips_data() {
@@ -2085,7 +2639,8 @@ mod writer_tests {
         let mut holds = |f: f64| {
             let want = want(f);
             assert_eq!(format_float(f), want, "{:x}", f.to_bits());
-            assert_eq!(shown(&Value::float(f)).display(), want, "{:x}", f.to_bits());
+            let said = shown(&Value::float(f)).expect("a text").display();
+            assert_eq!(said, want, "{:x}", f.to_bits());
             plain += usize::from(plain_float(f, &mut [0; FLOAT]).is_some());
         };
         // Each with the floats beside it: where an exponent begins, where whole numbers are no
@@ -2184,7 +2739,7 @@ mod writer_tests {
     #[test]
     fn a_small_int_has_one_text_for_all_who_ask() {
         for i in [0, 1, 7, 9, 10, 99, 100, 128, 254, 255] {
-            let (Value::Str(one), Value::Str(other)) =
+            let (Some(Value::Str(one)), Some(Value::Str(other))) =
                 (shown(&Value::Int(i)), shown(&Value::Int(i)))
             else {
                 panic!("two texts")
@@ -2202,18 +2757,18 @@ mod writer_tests {
             Value::Int(i64::MIN),
             Value::float(7.0),
         ] {
-            let (Value::Str(one), Value::Str(other)) = (shown(&v), shown(&v)) else {
+            let (Some(Value::Str(one)), Some(Value::Str(other))) = (shown(&v), shown(&v)) else {
                 panic!("two texts")
             };
             assert_eq!(&*one, v.display().as_str());
             assert!(!Text::ptr_eq(&one, &other), "{}", v.repr());
         }
         // Who makes it longer has another one.
-        let Value::Str(mut mine) = shown(&Value::Int(42)) else {
+        let Some(Value::Str(mut mine)) = shown(&Value::Int(42)) else {
             panic!("a text")
         };
         assert!(!grows(&mut mine, std::iter::once(Some(&Value::Int(7)))));
-        assert_eq!(shown(&Value::Int(42)).display(), "42");
+        assert_eq!(shown(&Value::Int(42)).expect("a text").display(), "42");
     }
 
     #[test]
@@ -2221,7 +2776,7 @@ mod writer_tests {
         let v = build_str(|out| {
             out.push_str("ab");
             let inner = build_str(|o| o.push_str("cd"));
-            inner.write_display(out);
+            assert!(inner.write_display(out));
             out.push_str("ef");
         });
         assert_eq!(v.display(), "abcdef");

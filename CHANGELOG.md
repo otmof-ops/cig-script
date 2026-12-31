@@ -33,6 +33,15 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A value that gets too large is an error, and not the end of the process** (#443, decision
+  0052). `t = t + t` in a loop, `[t, t].join()`, a `replace` that makes a text longer, or
+  printing a list that holds the same one many times (`l = [l, l]`, some forty times) took all
+  the memory there was, and then cig aborted with no report, no `ashtray` asked and the journal
+  left open. Now whoever makes a text or a list asks first, and says `E514` at the line that
+  wanted it. Where nobody has set `CIG_MAX_ALLOC` that's when there is no memory for it, so
+  nothing that worked stops working. Where somebody has, it holds for every text and list now,
+  and for what a program prints. A message about a value writes only the forty characters that
+  it shows.
 - **A large compiled program starts sooner** (#388, decision 0051). It read all of its machine
   code at each start: 6.5 MB for the 599 functions of cig-orchestrator, whose `help` runs four
   of them. Now a function's code is read, checked and mapped when the function is first called,

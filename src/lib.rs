@@ -17,12 +17,12 @@
 //! The `cig` command line is [`cli`]; `src/main.rs` only starts it.
 
 pub mod ashtray;
+pub mod begin;
 pub mod benchstats;
 pub mod burn;
 pub mod check;
 pub mod cherry;
 pub mod cli;
-pub mod begin;
 pub mod config;
 pub mod crash;
 pub mod diagnostics;

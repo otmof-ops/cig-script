@@ -218,6 +218,7 @@ impl Drop for Interp {
 
 impl Interp {
     pub fn new(kernel: Kernel) -> Self {
+        crate::value::texts_are_judged();
         let prelude = Scope::root();
         for (name, value) in crate::stdlib::prelude() {
             prelude.force_declare(name, value, false);
