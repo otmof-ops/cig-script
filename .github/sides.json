@@ -1,23 +1,9 @@
 [
-  {
-    "name": "st-base",
-    "repository": "cig-script",
-    "commit": "61ab9ae135b07c3f2ff1b56a60eace0d2c205128",
-    "bins": "cig",
-    "trained": false
-  },
-  {
-    "name": "st-whole",
-    "repository": "cig-script",
-    "commit": "198e008bc1f5c662334d28190f2e8134d33d5cb9",
-    "bins": "cig",
-    "trained": false
-  },
-  {
-    "name": "st-front",
-    "repository": "cig-script",
-    "commit": "11055723387aad23e1745119f36d4dc777c38965",
-    "bins": "cig",
-    "trained": false
-  }
+    {
+        "name": "s50-pair",
+        "repository": "cig-compile",
+        "commit": "c6bd614962eb993c6d552aa3d3926029ed69cba9",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
+    }
 ]
