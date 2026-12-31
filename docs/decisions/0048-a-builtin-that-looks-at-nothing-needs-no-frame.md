@@ -57,6 +57,14 @@ A map may have a function of its own under `has`, `get` or `inc`. `how` says for
 
 `make_room(ctx, list)` makes the room as the runtime's own `push` does, for four items at the least and for as many again as there are, and says where the items lie then. The body puts the item there itself. So there's one way on, whether there was room or not, and nothing that the body knows is lost but where the items lay.
 
+### 7. A function (2026-12-31)
+
+`closure` looks at registers for what the new function captures, so it was run where the frame stands. Machine code has those values at hand. In interface 19 it lays them down side by side: the value of each variable, or, of one that is shared, the address of the register that carries its cell. `new_function` makes the function from such a row, and looks at nothing else. It's lent all of them, and counts the function as one holder more of each.
+
+(A body could have written what a closure's block has of a shared variable, since it reads that. But the tag there is Rust's to choose, and nothing here promises which it is.)
+
+Every function value is made by one function of the runtime (`function_over`), for the bytecode as for machine code. So what else there is to do for one is done there and nowhere else: a map counts the functions that captured it, and a function over a list or a map has its place among those that were made last ([0027](0027-a-function-kept-by-itself-goes-with-its-call.md), sections 5 and 7).
+
 ## How it's held
 
 - A generated test calls each of the 109 with values of every kind in every place, 115,000 calls. Each value has the one holder it needs. Afterwards each has it still, and what comes back has one of its own. One that isn't said to change what it's called on leaves every argument as it was.

@@ -219,7 +219,7 @@ fn the_layout_is_the_documents_byte_for_byte() {
         b"CIGNATV1",
         &[4, 0, 0, 0],
         &[1, 0, 0, 0],
-        &[18, 0, 0, 0],
+        &[19, 0, 0, 0],
         &[3, 0, 0, 0],
         &[1, 0, 0, 0],
         &[1, 0, 0, 0],
@@ -241,7 +241,7 @@ fn the_layout_is_the_documents_byte_for_byte() {
 #[test]
 fn the_constants_are_the_layouts() {
     assert_eq!(&MAGIC, b"CIGNATV1");
-    assert_eq!((VERSION, INTERFACE), (4, 18));
+    assert_eq!((VERSION, INTERFACE), (4, 19));
     let rows = (ENTRY_LEN, SITE_LEN, BODY_LEN, PLACED_LEN);
     assert_eq!(rows, (24, 24, 24, 16));
     assert_eq!((RESUME_LEN, FOOTER_LEN), (4, 80));
