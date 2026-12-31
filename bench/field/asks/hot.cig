@@ -1,0 +1,5 @@
+# What the field asks `cig run` with: a loop that lasts long enough for its machine code to come.
+roll n = 0
+for i in 0..9000000 { n = (n * 31 + i) % 1000003 }
+for i in 0..9000000 { n = (n * 31 + i) % 1000003 }
+exhale n

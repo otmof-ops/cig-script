@@ -45,6 +45,25 @@ A program belongs to a suite (`programs/<suite>/suite.toml`) and is started as `
 
 Further folders (`--programs DIR`, each with a `suite.toml` of the same format) add programs and sides to the suite of the same name. A program that is only in such a folder is marked `+` on the board: it is not in the repository.
 
+**Suites of the kind `same-code`** have the same algorithm in every language:
+
+- **`awfy`**, Are We Fast Yet: objects, lists, closures and arithmetic, in a subset that all languages share, by its authors' design. No text, no error, no sorting, no library.
+
+**A suite of the kind `startup`** has programs that are over before anything repeats. What's read is the whole process, and the first and the second run are judged (A4).
+
+**A suite of the kind `whole`** has programs that read files, folders and standard input, and write some. Nothing in `awfy` does. They're judged on whole runs, too.
+
+For such a suite:
+
+- **Its files are made once a session** by its own script (`made` in `suite.toml`), from a fixed seed, and the row `files` has their sum. They lie in memory (`/dev/shm`) where the machine has that, since what a disk does is no language's; the row says which.
+- **What a program has to say is reckoned by that script,** from what went into the files. What a program writes is held to its value after every start: JSON may be spelled another way, and has to say the same.
+- **The folder for what's written is empty before every start,** so everybody makes a new file, and nobody finds the last run's.
+- **What a side tells its user beside the output** is written down (`[side.SOURCE.tells]`), and nothing else may stand on standard error. cig says what a run burned and how to undo it.
+- **What the harness wrote is on the disk before a clock starts.** Between two starts it removes a home and makes another. The first program that has the disk confirm a write would pay for that, and only one side here has it do so.
+- **Nobody is given back what a promise costs.** cig copies a file before it writes over it, and keeps a journal that the disk has confirmed before each effect, so that a run can be undone even after a power cut. That's in its time.
+
+A suite whose programs were looked into while they were written says so (`seen`, and why). None of it can be held out then, and `holdout.toml` refuses it.
+
 **The hold-out set** is what `holdout.toml` names: programs drawn by lot, on which nothing is tuned (B7). Every other program is the **tuning set**. The board shows both, and the bar is judged on both.
 
 Once somebody has worked on a program that was held out, it proves nothing any more, whatever was meant. The set is then marked as **spent**, with the day and the reason; its programs count as tuning set, the board says so before its first table, and until new programs are drawn it says that there is no hold-out set. The first one, of 26 December 2026, is spent.
@@ -61,8 +80,16 @@ Once somebody has worked on a program that was held out, it proves nothing any m
 ### A4. What a first run, a second run and a warmed run are
 
 - **First run:** the process from outside, in a home that has never seen the program. Every cache the language keeps (cig's tin, a bytecode or code cache, a compiler's cache of the run) is empty. The kernel's own cache of the install's files is not emptied: that needs root, and it would time the disk.
-- **Second run:** the same command again in the home the first run left. For cig this is a process that starts on what the first one kept. Shown beside the first run, not judged, except in a start-up suite, where first and second are the issue's "cold" and "warm".
+- **Second run:** the same command again in the home the first run left. For cig this is a process that starts on what the first one kept. Shown beside the first run, not judged, except in the suites of whole runs (the kinds `startup` and `whole`), where first and second are the issue's "cold" and "warm".
 - **Warmed:** the rounds inside one process, in a fresh home, once they have settled (B4). A JIT that needs a second to be fast is judged at its settled speed, and the first run says what that second costs. cig is held to the same rule as every JIT: it compiles while it runs, in that one process.
+
+### A6. Each side is asked what it runs on
+
+A runtime whose JIT is off, or has no processor to compile on, prints the right output all the same. So a mode may have a question (`asked`) and the answer it must give (`answers`, a regular expression), and every mode with a JIT or a choice of engines has: LuaJIT's `jit.status()`, Ruby's `YJIT.enabled?`, PHP's `opcache_get_status()`, V8's optimization status of a function that ran 300,000 times, PyPy's count of compiled loops, Java's collector, and for `cig run` whether its machine code came while a loop ran. It's put up to three times, since a side that compiles while it runs may be done before its compiler is on a busy machine, once a session, on the session's own processors, in a home that has seen nothing. A side that answers otherwise isn't measured, and the board says what it said. The answers are rows of the record (`"part": "asked"`).
+
+**Why:** the first board had pinned every program to one core, where `cig run` had no processor for its compiler. All its outputs were right, and nobody saw it for three days. On 30 December the same happened in a home left over from an earlier build.
+
+.NET says nothing about its tiers that a command line can read, and `cigar run` is shown and not judged: neither is asked.
 
 ### A5. What is not read yet
 
@@ -70,7 +97,7 @@ Once somebody has worked on a program that was held out, it proves nothing any m
 |---|---|
 | allocations and garbage collection | no reading: each runtime counts its own way, in a start of its own. The board says `no reading` |
 | compiling, for a JIT (cig-cherry inside `cig run`, V8, YJIT) | no reading from outside; the first run carries its cost. Ahead-of-time compilers are timed (B3) |
-| start-up | read as the first and second run of a suite of kind `startup`; that suite is not written yet |
+| start-up | read as the first and second run of a suite of the kind `startup` (A2) |
 | energy, hardware counters | read where the machine allows (B2), `not readable` where it does not |
 | compiling, against Java and C# | read, and in no cell: one build of theirs holds every program (B1) |
 
@@ -99,7 +126,7 @@ Once somebody has worked on a program that was held out, it proves nothing any m
    - **It's fair to whoever could win:** a side that could be the best runs beside cig in every pass of the session. One that's out stays on the board with what the look read, and its `n` says so. Should such a side ever have the lowest median of a tier, its few readings make the cell `too few`, which is open and not won.
    - A resumed session finds out from its own rows who is out. The `look` row of each program says who goes on with what.
    **The same side twice.** The first side of every tier that cig is held against runs once more in every pass, under another name and at another place of the order (`"again": true` in its rows). It's in no cell. The board prints the ratio of the two with its interval, judged by B5 like any other: a session that finds a side surely apart from itself measures something else than the programs, and the board says so. `--no-twice` leaves it out.
-   **Builds by turns.** Every build of a program is summed up (`sha256`). Where they aren't the same bytes each time, each pass takes the next one, so that no side is judged on one lucky build. The compilers here give the same bytes, and the board says which don't. One build is one layout of the code then, for every side, and a program can owe some percent to that: it's the limit of what one session can say.
+   **Builds by turns.** Every build of a program is summed up (`sha256`). Where they aren't the same bytes each time, each pass takes the next one, so that no side is judged on one lucky build. The compilers here give the same bytes, and the board says which don't. One build is one layout of the code then, for every side. That is worth 0.2 to 0.3% (one standard deviation, over four programs by five compilers; [probes/layouts](../probes/layouts/README.md)), and less than one start differs from the next.
 5. **Sizes.** One row a side, before the passes: the runtime's files and the whole install, in bytes.
 
 `ROUNDS` is `--rounds` (default 30, at least 20) for a side whose first run took under `--budget / rounds` seconds (`--budget` is 20 s); a slower side gets `budget // first`, and never fewer than 10, or 5 in the look. The number asked is in the row.

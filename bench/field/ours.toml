@@ -37,6 +37,8 @@ XDG_CONFIG_HOME = "{home}/.config"
 name = "run"
 judged = "all"
 run = ["{ours}/cig", "run", "{program}", "--", "{args}"]
+asked = ["{ours}/cig", "run", "--explain-tiers", "{asks}/hot.cig"]
+answers = "native code: came while the script ran"
 
 [[cig.mode]]                         # the board's row "time, compiled"
 name = "compiled"

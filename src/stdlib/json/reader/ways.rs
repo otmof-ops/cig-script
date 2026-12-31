@@ -384,6 +384,14 @@ impl Ways {
         keys
     }
 
+    /// Whether an object that has come this way has its shape from the start: a script has read
+    /// one of those by a name, or one has come after another in a list. The shape is there then.
+    #[inline(always)]
+    pub(super) fn were_asked(&self, way: u32) -> bool {
+        let unasked = self.get(way).and_then(|way| way.unasked.as_ref());
+        unasked.is_some_and(DataKeys::were_asked)
+    }
+
     /// The keys that an object has as a map which came this way: one that was asked for its
     /// shape, or one that nobody asked yet.
     #[inline(always)]
