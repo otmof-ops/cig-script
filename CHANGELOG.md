@@ -33,6 +33,10 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **`[0].repeat(n)` works its count out first** (#388). Machine code can make the list with room for
+  all of it then, and not a list of one that is made again for the others. It holds for a list with
+  one constant in it, where nobody can see which came first. With cig-compile's half a loop that
+  makes rows of a computed length takes 0.79 of its cycles, and Storage of Are We Fast Yet 0.97.
 - **Both engines say the same of where an error was** (#388, decision 0052). In `"x" >> int >> str`
   it's `int` that fails. A script's first runs, on the tree walker, marked the whole pipe, and later
   ones, on bytecode, the function. Both mark the function now, where that's all there is to the right
