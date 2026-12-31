@@ -17,29 +17,34 @@ pub static TABLE: &[Builtin] = &[
     b("log.error", Effect::Pure, 1, None, error).only_once(),
 ];
 
-fn emit(i: &mut Interp, level: &str, a: &[Value]) -> Result<Value, Diagnostic> {
-    let text = a.iter().map(|v| v.display()).collect::<Vec<_>>().join(" ");
+fn emit(i: &mut Interp, level: &str, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+    let mut text = String::new();
+    for (n, v) in a.iter().enumerate() {
+        if !crate::interp::exhale_part(&mut text, n, v) {
+            return Err(crate::value::too_long(s));
+        }
+    }
     let _ = writeln!(i.err, "{level}: {text}");
     Ok(Value::Null)
 }
 
 use std::io::Write as _;
 
-fn debug(i: &mut Interp, a: &[Value], _: Span) -> Result<Value, Diagnostic> {
+fn debug(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     if std::env::var_os("CIG_DEBUG").is_none() {
         return Ok(Value::Null);
     }
-    emit(i, "debug", a)
+    emit(i, "debug", a, s)
 }
 
-fn info(i: &mut Interp, a: &[Value], _: Span) -> Result<Value, Diagnostic> {
-    emit(i, "info", a)
+fn info(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+    emit(i, "info", a, s)
 }
 
-fn warn(i: &mut Interp, a: &[Value], _: Span) -> Result<Value, Diagnostic> {
-    emit(i, "warn", a)
+fn warn(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+    emit(i, "warn", a, s)
 }
 
-fn error(i: &mut Interp, a: &[Value], _: Span) -> Result<Value, Diagnostic> {
-    emit(i, "error", a)
+fn error(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+    emit(i, "error", a, s)
 }

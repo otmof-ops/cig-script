@@ -3,11 +3,14 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
 """board.py: board.csv, BOARD.md and GAPS.md from the rows measure.py wrote (issue #388, section 5).
 
-    board.py --rows FILE_OR_FOLDER... --out DIR [--holdout FILE] [--gaps FILE] [--least N]
+    board.py --rows FILE_OR_FOLDER... --out DIR [--about SIDE]... [--holdout FILE] [--gaps FILE] [--least N]
 
 writes DIR/data/field/board.csv, DIR/docs/field/BOARD.md and DIR/docs/field/GAPS.md. SPEC.md part B is the
 definition of every number; all of them are made with whole numbers. check_board.py makes the three files
 again without this file's code, and `field.py board` holds the two to each other byte for byte.
+
+A board is about somebody's sides: the makers' own, or those that `--about` names, `node` (with all its modes)
+or `"node jit"`. The same rows give a board about any of them.
 """
 
 import argparse
@@ -29,6 +32,8 @@ DRY = "Dry run, times mean nothing"
 DIMS = [
     ("warmed", "time, warmed", "ns", "gate"),
     ("first", "time, first run", "ns", "gate"),
+    ("short", "time, first run of a short job", "ns", "gate"),
+    ("piped", "time, first run into a pipe", "ns", "gate"),
     ("second", "time, second run", "ns", "startup"),
     ("peak", "peak memory", "kB", "gate"),
     ("cpu", "processor time, all processes", "us", "shown"),
@@ -62,6 +67,13 @@ SHORT = {"flat": "flat", "warm-up": "warm-up", "slowdown": "slowdown", "never se
 
 
 # ---- the arithmetic (SPEC.md B3 to B5) ----------------------------------------
+
+def short_jobs(rows):
+    """The sentence that says how large each short job is (SPEC.md A4), where a program has one."""
+    sizes = sorted({(r["program"], " ".join(r["args"][1:])) for r in rows if r["reading"] == "short" and r.get("args")})
+    return ["Short jobs, each a tenth of the full one or the nearest size that its program can check: "
+            + ", ".join(" ".join(one) for one in sizes) + "."] if sizes else []
+
 
 def median(values):
     v = sorted(values)
@@ -214,8 +226,35 @@ def notes(path):
         return {gap["cell"]: gap for gap in tomllib.load(f).get("gap", [])}
 
 
+def is_named(row, sides):
+    return row["language"] in sides or f"{row['language']} {row['mode']}" in sides
+
+
+def turned(rows, sides):
+    """The rows of a board that is about `sides`: each of those is held against its own tier in every dimension, and
+    whoever the makers of this tool are, their sides are rivals like any other, in the tier they are held against."""
+    there = {(r["language"], r["mode"]) for r in rows if "language" in r}
+    lacking = [name for name in sides if not any(name in (language, f"{language} {mode}") for language, mode in there)]
+    if lacking:
+        raise SystemExit(f"board.py: no side of the rows is called {', '.join(lacking)}; there are "
+                         + ", ".join(f"{language} {mode}" for language, mode in sorted(there)))
+    out = []
+    for r in rows:
+        if "language" in r:
+            own = r.get("tier") == "ours"
+            r = {**r, "tier": r.get("bar") if own else r.get("tier"), "bar": None, "beside": None}
+            if is_named(r, sides):
+                r.update(tier="ours", bar=r["tier"], judged="all")
+        out.append(r)
+    return out
+
+
 class Board:
-    def __init__(self, rows, held, gaps, least):
+    def __init__(self, rows, held, gaps, least, about=()):
+        # Whose tool this is, by the names of their sides, whoever the board is about.
+        self.makers = sorted({r.get("name") or r["language"] for r in rows if r.get("tier") == "ours"})
+        self.about = list(about)
+        rows = turned(rows, self.about) if self.about else rows
         self.rows, (self.held, self.spent), self.gaps = rows, held, gaps
         self.dry = sorted({why for r in rows if r.get("dry") for why in r.get("why_dry", "").split("; ")})
         self.least = least or (LEAST_DRY if self.dry else LEAST)
@@ -234,6 +273,7 @@ class Board:
         self.floors = {}                    # session -> [floor rows]
         self.of_session = {}                # session -> its conditions row
         self.alike = set()                  # machines whose builds hold one program each, from nothing and after an edit
+        self.built = set()                  # (machine, language, mode) that are built at all: nobody is judged on what it doesn't do
         self.typed = {}                     # (machine, language, mode) -> what starts the side, as its tables have it
         self.twice = [r for r in self.rows if r.get("again")]
         self.rows = [r for r in self.rows if not r.get("again")]
@@ -274,6 +314,8 @@ class Board:
                 self.floors.setdefault(r["session"], []).append(r)
             if "language" in r:
                 self.sides[(machine, r["language"], r["mode"])] = r
+                if part == "build":
+                    self.built.add((machine, r["language"], r["mode"]))
             if part in ("time", "build", "check") and "suite" in r:
                 self.meta[(machine, r["suite"], r["program"])] = (r.get("kind", ""), bool(r.get("extra")))
             if part == "size" and sized.get(machine) == r["session"]:
@@ -307,6 +349,8 @@ class Board:
                 self.add(r, "after", r.get("after_ns"))
                 for dim in ("energy", "instructions", "cycles", "cache_misses", "branch_misses", "minor_faults", "major_faults"):
                     self.add(r, dim, r.get("energy_uj" if dim == "energy" else dim))
+            elif r["reading"] in ("short", "piped"):
+                self.add(r, r["reading"], r["wall_ns"])
             elif r["reading"] == "second":
                 self.add(r, "second", r["wall_ns"])
                 self.add(r, "size_left", r.get("home_bytes"))
@@ -335,16 +379,16 @@ class Board:
         return found
 
     def judged(self, side, dim, kind):
-        """Whether the board judges this side of cig's on this dimension (SPEC.md A1, B3)."""
+        """Whether the board judges this side, which it's about, on this dimension (SPEC.md A1, B3)."""
         asked = side.get("judged")
-        if RULE[dim] == "builds" and side["machine"] not in self.alike:
+        if RULE[dim] == "builds" and (side["machine"] not in self.alike or (side["machine"], side["language"], side["mode"]) not in self.built):
             return False
         if RULE[dim] == "shown" or (RULE[dim] == "startup" and kind not in ("startup", "whole")):
             return False
         return asked == "all" or (isinstance(asked, list) and dim in asked)
 
     def judge_all(self, word="bar"):
-        """One cell for each of cig's sides, each program it was to run and each dimension, against the tier that the side
+        """One cell for each side that the board is about, each program it was to run and each dimension, against the tier that the side
         names by `word`: its `bar`, or the one it's held against `beside` that, where only what is judged gets a cell."""
         cells = {}
         spots = sorted({key[:3] for key in self.values})
@@ -464,8 +508,12 @@ class Board:
 
     def board_md(self):
         lines = self.head("The board")
-        lines += ["Each cell is cig's median over the median of the best side of its tier, the interval that ratio lies in, "
-                  "that side, and the verdict (`SPEC.md`, B5). Under 1.000 cig's is the smaller. A cell is `ahead`, `level` or "
+        names = sorted({side.get("name") or key[1] for key, side in self.sides.items() if side.get("tier") == "ours"})
+        whose = f"The makers of this tool make {' and '.join(self.makers)}. " if self.makers else ""
+        lines += [f"**This board is about {' and '.join(names)}.** {whose}`field.py board --about SIDE` makes the same board about any "
+                  "other side, from the same rows.", "",
+                  "Each cell is the median of the side in its column over that of the best other side of its tier, the interval that "
+                  "ratio lies in, the other side, and the verdict (`SPEC.md`, B5). Under 1.000 its own is the smaller. A cell is `ahead`, `level` or "
                   "`behind` only where the whole interval says so; `not decided` is open. `(h)` is the hold-out set, `+` a program "
                   "that is not in the repository, `~` a start that never settled, `v` one that slowed down. "
                   "Every number of every side is in `data/field/board.csv`.", ""]
@@ -540,6 +588,7 @@ class Board:
                  + (f"every program on cores {c['cores']}" if "core" not in c else f"pinned to core {c['core']}") + f" ({c['core_kind']}).",
                  f"Passes: {max([r['pass'] for r in timed] or [0])}; rounds asked: {c['rounds']}; size: {c['size']}; "
                  f"a verdict needs {self.least} values a side.",
+                 *short_jobs(timed),
                  f"Power profile: {', '.join(profiles)}; load average from {loads[0]:.2f} to {loads[-1]:.2f}; network: {c['network']}; "
                  f"clock source: {c['clocksource']}; addresses randomized: {'yes' if c.get('aslr') == '2' else 'no (' + str(c.get('aslr')) + ')'}.",
                  f"Hardware counters: {self.unread.get((machine, 'counters'), 'read')}; energy: {self.unread.get((machine, 'energy'), 'read')}."]
@@ -563,11 +612,11 @@ class Board:
         return [" ".join(words), "", who, ""]
 
     def alone_md(self, machine):
-        """Each of cig's sides beside one other side at a time, every dimension in one line."""
+        """Each side that the board is about beside one other side at a time, every dimension in one line."""
         lines = []
         for own in self.ours(machine):
             side = self.sides[(machine, *own)]
-            mine = {}                       # dimension -> {(suite, program): cig's median}
+            mine = {}                       # dimension -> {(suite, program): its median}
             for (m, s, p, language, mode, dim), values in self.values.items():
                 if (m, language, mode) == (machine, *own) and s != "-" and RULE[dim] in ("gate", "startup", "builds"):
                     mine.setdefault(dim, {})[(s, p)] = median(values)
@@ -590,7 +639,7 @@ class Board:
         if lines:
             lines = ["No single side is the best in every column of the tables above, and nobody can install them all. Here each "
                      "stands alone, all its dimensions beside each other. A number is the geometric mean, over the programs both "
-                     "have, of cig's median over the other's; under 1.000 cig's is the smaller. How many programs stands in the "
+                     "have, of its median over the other's; under 1.000 its own is the smaller. How many programs stands in the "
                      "column's head, and behind a number that has fewer. It's a look and no verdict: a side that was out after the "
                      "first passes has three values a program.", "", *lines]
         return lines
@@ -752,12 +801,12 @@ class Board:
         return "\n".join(lines) + "\n"
 
 
-def make(paths, out, holdout=None, gaps=None, least=None):
+def make(paths, out, holdout=None, gaps=None, least=None, about=()):
     """Writes the three files under `out` and returns their paths."""
     rows = load(paths)
     if not any(r["part"] == "time" for r in rows):
         raise SystemExit("board.py: the rows hold no measurement (run `field.py measure` first)")
-    b = Board(rows, held_out(holdout), notes(gaps), least)
+    b = Board(rows, held_out(holdout), {} if about else notes(gaps), least, about)
     files = {os.path.join(out, "data", "field", "board.csv"): b.csv(),
              os.path.join(out, "docs", "field", "BOARD.md"): b.board_md(),
              os.path.join(out, "docs", "field", "GAPS.md"): b.gaps_md()}
@@ -776,8 +825,9 @@ def main(argv=None):
     ap.add_argument("--holdout", default=os.path.join(here, "holdout.toml"))
     ap.add_argument("--gaps", default=os.path.join(here, "gaps.toml"))
     ap.add_argument("--least", type=int)
+    ap.add_argument("--about", action="append", default=[], metavar="SIDE")
     a = ap.parse_args(argv)
-    for path in make(a.rows, a.out, a.holdout, a.gaps, a.least):
+    for path in make(a.rows, a.out, a.holdout, a.gaps, a.least, a.about):
         print(path)
     return 0
 

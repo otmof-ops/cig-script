@@ -9,34 +9,39 @@
 //!
 //! ```text
 //! offset  size
-//!      0     8  count  how many `Held`s hold the block
-//!      8     4  busy   zero while nobody reads or changes what is in it, how
-//!                      many read it, or less than zero: somebody changes it
-//!     12     4  state  zero in a plain block
+//!      0     8  count     how many `Held`s hold the block
+//!      8     4  busy      zero while nobody reads or changes what is in it, how
+//!                         many read it, or less than zero: somebody changes it
+//!     12     2  captured  how many functions hold it that aren't in `count`
+//!     14     2  state     bits: see below
 //!
-//!     16     8  items  the address of the first value                  a list
-//!     24     8  len    how many values there are
-//!     32     8  room   how many the memory at `items` takes
-//!     40     8  own    how many the block itself has room for
+//!     16     8  items     the address of the first value               a list
+//!     24     8  len       how many values there are
+//!     32    12            zero
+//!     44     4  room      how many the memory at `items` takes
 //!
-//!     16    16         what a map has beside its values                 a map
+//!     16    16            what a map has beside its values              a map
 //!     32     8  items
 //!     40     4  len
 //!     44     2  room
-//!     46     2  own
+//!     46     2  own       how many the block itself has room for
 //!
-//!     48  16 each      the values                                 both of them
+//!     48  16 each         the values                              both of them
 //! ```
 //!
-//! (Where a pointer is 32 bits, so are the words, and the head is as long.)
+//! (Where a pointer is 32 bits it has four bytes behind it, and so has the count. So all of it
+//! lies at the same places.)
+//!
 //! Whoever wants a value goes to `items`, wherever that is. It
 //! is in the block itself as long as the values fit there. The one that doesn't
 //! takes them all to memory of their own, a `Vec`'s, and there they stay: the
 //! room behind the head isn't used again.
 //!
-//! **The state** is bits that say what has to be done before the block is changed.
-//! Nobody sets one yet, so every block is plain. Two have a name
-//! (`cig_native::block`):
+//! **A list's state** says how many values the block has room for (`OWN_BITS`), and whether
+//! places in front of the first value are free (`GONE`). It belongs to the row, and lies right in
+//! front of its address. The other bits say what kind of thing the items are, what is in the
+//! list, and what has to be done before it is changed. All of them have a name
+//! (`cig_native::block`). Nobody sets one yet, so every block is plain. Two are about changes:
 //!
 //! - `WALKED`: a loop walks this list itself, and not a copy of it. Whoever is about
 //!   to change the list gives the loop its own copy of the items first.
@@ -82,7 +87,8 @@
 //!    `own`; the memory of a `Vec`, `gone` places behind its beginning, that has room
 //!    for `gone` and `room` values together; or, with no room at all, an address that
 //!    nobody reads. The `gone` places are the row's and free: what lay in them was taken
-//!    out. [`Row::insert`] puts a value in the last of them, and only
+//!    out. If there are any, the last of them says how many ([`OfAList::gone`]).
+//!    [`Row::insert`] puts a value in that one, and only
 //!    [`Row::take_with_room`] and [`Row::goes_back`] go to the first, where the memory
 //!    begins: whoever wants it whole gets it from there. The numbers are written in this
 //!    file only, and
@@ -100,6 +106,7 @@
 use crate::drops;
 use crate::shape::{AMap, Has, OwnKeys, Table};
 use crate::value::{AList, Value};
+use cig_native::block;
 use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
 use std::cell::Cell;
 use std::marker::PhantomData;
@@ -111,25 +118,26 @@ use std::ptr::NonNull;
 /// in memory of their own from the start, which can be made longer where it is.
 pub const OWN: usize = 32;
 
-/// How wide a row's numbers are. A list's are as wide as an address. A map's row has
-/// a few values at most (`crate::shape::RECORD`) and says so in less.
+/// Whose row it is, and so how its numbers lie: a list's, or a map's. (They are called by how
+/// wide the number is that says how many values there are.)
 ///
-/// There are these three and no others: what a row does rests on what they say.
-pub trait Width: Copy + 'static + ours::Ours {
-    /// How wide it says how much room there is.
-    type Room: Width;
-    /// The largest number it can say.
-    const MOST: usize;
-    fn get(self) -> usize;
-    /// `n`, which is no more than [`Width::MOST`].
-    fn cut(n: usize) -> Self;
+/// There are these two and no others: what a row does rests on what they say.
+pub trait Width: 'static + ours::Ours {
+    type Numbers: Numbers;
+}
+
+impl Width for usize {
+    type Numbers = OfAList;
+}
+
+impl Width for u32 {
+    type Numbers = OfAMap;
 }
 
 mod ours {
     pub trait Ours {}
     impl Ours for usize {}
     impl Ours for u32 {}
-    impl Ours for u16 {}
 }
 
 /// What a block is for: a list, or a map. Whatever it has beside its values, they are
@@ -137,7 +145,10 @@ mod ours {
 pub trait Kind: 'static {
     /// What there is beside the values.
     type Beside: Default;
-    /// How wide a row's numbers are.
+    /// The state of a map's block, which lies in front of what it has beside its values. A
+    /// list's is the row's own, and it has nothing there.
+    type State: Default;
+    /// How its row's numbers lie.
     type Width: Width;
     /// The values lie elsewhere than in the block from here on. A kind that says so beside
     /// them does it here. ([`Part::moving`] calls this, and nobody else.)
@@ -153,94 +164,239 @@ pub trait Kind: 'static {
     }
 }
 
-impl Width for usize {
-    type Room = usize;
-    const MOST: usize = usize::MAX;
-    #[inline(always)]
-    fn get(self) -> usize {
-        self
-    }
-    #[inline(always)]
-    fn cut(n: usize) -> usize {
-        n
-    }
-}
-
-/// (The number that is read and written with every value has four bytes. A processor
-/// hands one of two on from a store to the next load less quickly.)
-impl Width for u32 {
-    type Room = u16;
-    const MOST: usize = u32::MAX as usize;
-    #[inline(always)]
-    fn get(self) -> usize {
-        self as usize
-    }
-    #[inline(always)]
-    fn cut(n: usize) -> u32 {
-        debug_assert!(u32::try_from(n).is_ok());
-        n as u32
-    }
-}
-
-impl Width for u16 {
-    type Room = u16;
-    const MOST: usize = u16::MAX as usize;
-    #[inline(always)]
-    fn get(self) -> usize {
-        usize::from(self)
-    }
-    #[inline(always)]
-    fn cut(n: usize) -> u16 {
-        debug_assert!(u16::try_from(n).is_ok());
-        n as u16
-    }
-}
-
 // ----- a row of values ----------------------------------------------------------
 
-#[repr(C, align(8))]
-struct RowHead<N: Width> {
-    items: NonNull<Value>,
-    len: N,
-    room: N::Room,
-    /// In its lowest byte how many values the block has room for, and above that how many
-    /// places are free in front of the first value: [`RowHead::own`], [`RowHead::gone`].
-    sides: N::Room,
-    /// A row lies as values do, and what is right behind one does too.
-    _lies: [Value; 0],
-}
-
-const _: () = assert!(OWN <= 0xFF);
-
-impl<N: Width> RowHead<N> {
-    /// So many places in front of the first value can be said to be free: none in a map's
-    /// row. That has a few values, and moves them.
-    const MOST_GONE: usize = if N::Room::MOST < usize::MAX {
-        0
-    } else {
-        usize::MAX >> 8
-    };
-
+/// A row's numbers, and where its values lie.
+pub trait Numbers: Sized {
+    /// The most values that a row can say it has, or has room for.
+    const MOST: usize;
+    /// Places in front of the first value can be free.
+    const HAS_GONE: bool;
+    /// No values, and room for `own` at `items`, right behind the head.
+    fn new(items: NonNull<Value>, own: usize) -> Self;
+    fn items(&self) -> NonNull<Value>;
+    /// How many values there are.
+    fn many(&self) -> usize;
+    /// How many the memory at `items` takes.
+    fn room(&self) -> usize;
+    /// There are as many as that.
+    fn is_full(&self) -> bool;
     /// How many values the block has room for.
-    #[inline(always)]
-    fn own(&self) -> usize {
-        self.sides.get() & 0xFF
-    }
-
+    fn own(&self) -> usize;
+    fn lie_at(&mut self, items: NonNull<Value>);
+    /// `len` is no more than [`Numbers::MOST`], and neither is `room`.
+    fn has_len(&mut self, len: usize);
+    fn has_room(&mut self, room: usize);
     /// How many places are free in front of the first value. There are none where the
     /// values lie in the block, or where there is no room for any.
+    fn gone(&self) -> usize;
+    /// So many are free there from here on. With `gone` above zero the values lie in a `Vec`'s
+    /// memory already, that many places behind its beginning.
+    fn has_gone(&mut self, gone: usize);
+    /// Somebody wants room for more than [`Numbers::MOST`].
+    fn too_many(room: usize) -> !;
+}
+
+/// A list's numbers. Its state is one of them, since it says how much room the block has, and
+/// lies in the two bytes in front of the address.
+///
+/// (With no gap between those, nothing of this has to lie at more than an even address, as far as
+/// anybody is told. It does: the head begins at a multiple of eight, and so do its words.)
+#[repr(C, packed(2))]
+pub struct OfAList {
+    state: Cell<u16>,
+    items: NonNull<Value>,
+    _wide: [u8; WIDE],
+    len: u64,
+    /// How many whole numbers, floats or bools it has, if they lie as such and not as values.
+    /// None ever do yet.
+    flat: [u32; 3],
+    room: u32,
+}
+
+/// What a pointer has behind it where it isn't as wide as a word of native code's.
+const WIDE: usize = 8 - size_of::<usize>();
+
+const _: () = assert!(OWN <= (block::OWN_BITS >> block::OWN_SHIFT) as usize);
+
+impl Numbers for OfAList {
+    const MOST: usize = u32::MAX as usize;
+    const HAS_GONE: bool = true;
+
     #[inline(always)]
-    fn gone(&self) -> usize {
-        match Self::MOST_GONE {
-            0 => 0,
-            _ => self.sides.get() >> 8,
+    fn new(items: NonNull<Value>, own: usize) -> OfAList {
+        debug_assert!(own <= OWN);
+        OfAList {
+            state: Cell::new((own as u16) << block::OWN_SHIFT),
+            items,
+            _wide: [0; WIDE],
+            len: 0,
+            flat: [0; 3],
+            room: own as u32,
         }
     }
 
     #[inline(always)]
+    fn items(&self) -> NonNull<Value> {
+        self.items
+    }
+
+    #[inline(always)]
+    fn many(&self) -> usize {
+        self.len as usize
+    }
+
+    #[inline(always)]
+    fn room(&self) -> usize {
+        self.room as usize
+    }
+
+    /// (Neither number is more than four bytes say. So that's all that is compared, where one of
+    /// them lies.)
+    #[inline(always)]
+    fn is_full(&self) -> bool {
+        self.len as u32 == self.room
+    }
+
+    #[inline(always)]
+    fn own(&self) -> usize {
+        usize::from((self.state.get() & block::OWN_BITS) >> block::OWN_SHIFT)
+    }
+
+    #[inline(always)]
+    fn lie_at(&mut self, items: NonNull<Value>) {
+        self.items = items;
+    }
+
+    #[inline(always)]
+    fn has_len(&mut self, len: usize) {
+        debug_assert!(len <= Self::MOST);
+        self.len = len as u64;
+    }
+
+    #[inline(always)]
+    fn has_room(&mut self, room: usize) {
+        debug_assert!(room <= Self::MOST);
+        self.room = room as u32;
+    }
+
+    /// The last of the places that are free says how many they are, in the word right in front of
+    /// the first value.
+    #[inline(always)]
+    fn gone(&self) -> usize {
+        if self.state.get() & block::GONE == 0 {
+            return 0;
+        }
+        // SAFETY: there is a free place in front of the first value (5), and whoever said so
+        // wrote this word in it.
+        unsafe { self.items.cast::<u64>().sub(1).read() as usize }
+    }
+
+    #[inline(always)]
     fn has_gone(&mut self, gone: usize) {
-        debug_assert!(gone <= Self::MOST_GONE);
-        self.sides = N::Room::cut(self.own() | gone << 8);
+        let state = self.state.get_mut();
+        if gone == 0 {
+            *state &= !block::GONE;
+            return;
+        }
+        *state |= block::GONE;
+        // SAFETY: so many places are free in front of the first value, says whoever calls this.
+        // They are the row's (5), and as large and aligned as a value. The last eight bytes of
+        // the last one are these.
+        unsafe { self.items.cast::<u64>().sub(1).write(gone as u64) };
+    }
+
+    /// So many take 64 GB: it's what a script is told whose list doesn't fit into memory.
+    fn too_many(room: usize) -> ! {
+        no_room(room)
+    }
+}
+
+/// A map's numbers. Its row has a few values at most (`crate::shape::RECORD`) and says so in less.
+///
+/// (The number that is read and written with every value has four bytes. A processor
+/// hands one of two on from a store to the next load less quickly.)
+#[repr(C, align(8))]
+pub struct OfAMap {
+    items: NonNull<Value>,
+    _wide: [u8; WIDE],
+    len: u32,
+    room: u16,
+    own: u16,
+}
+
+/// No place in front of a map's values is ever free: there are a few, and they are moved.
+impl Numbers for OfAMap {
+    const MOST: usize = u16::MAX as usize;
+    const HAS_GONE: bool = false;
+
+    #[inline(always)]
+    fn new(items: NonNull<Value>, own: usize) -> OfAMap {
+        debug_assert!(own <= OWN);
+        OfAMap {
+            items,
+            _wide: [0; WIDE],
+            len: 0,
+            room: own as u16,
+            own: own as u16,
+        }
+    }
+
+    #[inline(always)]
+    fn items(&self) -> NonNull<Value> {
+        self.items
+    }
+
+    #[inline(always)]
+    fn many(&self) -> usize {
+        self.len as usize
+    }
+
+    #[inline(always)]
+    fn room(&self) -> usize {
+        usize::from(self.room)
+    }
+
+    #[inline(always)]
+    fn is_full(&self) -> bool {
+        self.len == u32::from(self.room)
+    }
+
+    #[inline(always)]
+    fn own(&self) -> usize {
+        usize::from(self.own)
+    }
+
+    #[inline(always)]
+    fn lie_at(&mut self, items: NonNull<Value>) {
+        self.items = items;
+    }
+
+    #[inline(always)]
+    fn has_len(&mut self, len: usize) {
+        debug_assert!(len <= Self::MOST);
+        self.len = len as u32;
+    }
+
+    #[inline(always)]
+    fn has_room(&mut self, room: usize) {
+        debug_assert!(room <= Self::MOST);
+        self.room = room as u16;
+    }
+
+    #[inline(always)]
+    fn gone(&self) -> usize {
+        0
+    }
+
+    #[inline(always)]
+    fn has_gone(&mut self, gone: usize) {
+        debug_assert!(gone == 0);
+    }
+
+    /// (A map of so many is a table, whose values lie elsewhere.)
+    fn too_many(room: usize) -> ! {
+        panic!("a row that can't say {room}")
     }
 }
 
@@ -249,7 +405,7 @@ impl<N: Width> RowHead<N> {
 /// room. There is none but in a block ([`Held`]), and it can't be moved (4).
 #[repr(C)]
 pub struct Row<N: Width> {
-    head: RowHead<N>,
+    head: N::Numbers,
     _stays: [()],
 }
 
@@ -257,8 +413,11 @@ impl<N: Width> Row<N> {
     /// How many values it takes where they lie.
     #[inline(always)]
     pub fn capacity(&self) -> usize {
-        self.head.room.get()
+        self.head.room()
     }
+
+    /// The most values it can say it has.
+    const MOST: usize = <N::Numbers as Numbers>::MOST;
 
     /// Whether the values lie in the block itself.
     #[inline(always)]
@@ -273,8 +432,8 @@ impl<N: Width> Row<N> {
     pub(crate) fn lies_behind(&self) -> bool {
         let behind = std::ptr::from_ref(self)
             .cast::<u8>()
-            .wrapping_add(size_of::<RowHead<N>>());
-        std::ptr::eq(self.head.items.as_ptr().cast(), behind)
+            .wrapping_add(size_of::<N::Numbers>());
+        std::ptr::eq(self.head.items().as_ptr().cast(), behind)
     }
 
     /// `value` behind the others.
@@ -289,15 +448,15 @@ impl<N: Width> Row<N> {
     /// is given back.
     #[inline(always)]
     pub fn push_in_room(&mut self, value: Value) -> Result<(), Value> {
-        let len = self.head.len.get();
-        if len == self.head.room.get() {
+        if self.head.is_full() {
             return Err(value);
         }
+        let len = self.head.many();
         // SAFETY: there is room for more than `len` values at `items`, and no value
         // of this row lies behind the first `len` (5).
-        unsafe { self.head.items.as_ptr().add(len).write(value) };
-        // No more than the room, which is of this width.
-        self.head.len = N::cut(len + 1);
+        unsafe { self.head.items().as_ptr().add(len).write(value) };
+        // No more than the room, which the row can say.
+        self.head.has_len(len + 1);
         Ok(())
     }
 
@@ -324,11 +483,11 @@ impl<N: Width> Row<N> {
         impl<N: Width> Drop for Filled<'_, N> {
             #[inline(always)]
             fn drop(&mut self) {
-                self.0.head.len = N::cut(self.1);
+                self.0.head.has_len(self.1);
             }
         }
         self.reserve_exact(n);
-        let (first, len) = (self.head.items.as_ptr(), self.len());
+        let (first, len) = (self.head.items().as_ptr(), self.len());
         let mut filled = Filled(self, len);
         for at in 0..n {
             let value = value(at)?;
@@ -343,20 +502,21 @@ impl<N: Width> Row<N> {
     /// The room for `more` values and for some that may follow them, as a `Vec`
     /// makes it when it grows: twice what there is, and no less than four. Where the row
     /// can't say so much, as much as it can, if that is enough for `more`.
+    #[inline]
     fn room_for(&self, more: usize) -> usize {
         let least = self.len().saturating_add(more);
         let some = self.len().saturating_add(more.max(self.len())).max(4);
-        some.min(N::Room::MOST).max(least)
+        some.min(Self::MOST).max(least)
     }
 
     /// The last value, taken out.
     #[inline(always)]
     pub fn pop(&mut self) -> Option<Value> {
-        let last = self.head.len.get().checked_sub(1)?;
-        self.head.len = N::cut(last);
+        let last = self.head.many().checked_sub(1)?;
+        self.head.has_len(last);
         // SAFETY: it was the last of the values that are there (5), and is none of
         // this row's any more.
-        Some(unsafe { self.head.items.as_ptr().add(last).read() })
+        Some(unsafe { self.head.items().as_ptr().add(last).read() })
     }
 
     /// `value` at the place `at`, and those from there on one further.
@@ -370,13 +530,14 @@ impl<N: Width> Row<N> {
         if at < len / 2 && (self.head.gone() > 0 || len > OWN && self.makes_places_in_front()) {
             let gone = self.head.gone();
             // SAFETY: there is a free place in front of the first value (5), and it's the first
-            // one's from here on, with a value in it.
+            // one's from here on, with a value in it. (What that place said was read above.)
             unsafe {
-                self.head.items = self.head.items.sub(1);
-                self.head.items.write(value);
+                let first = self.head.items().sub(1);
+                self.head.lie_at(first);
+                first.write(value);
             }
-            self.head.len = N::cut(len + 1);
-            self.head.room = N::Room::cut(self.capacity() + 1);
+            self.head.has_len(len + 1);
+            self.head.has_room(self.capacity() + 1);
             self.head.has_gone(gone - 1);
             return self[..=at].rotate_left(1);
         }
@@ -390,22 +551,24 @@ impl<N: Width> Row<N> {
     ///
     /// Where there is no such place.
     pub fn remove(&mut self, at: usize) -> Value {
-        let (len, gone) = (self.len(), self.head.gone());
-        if at < len / 2 && gone < RowHead::<N>::MOST_GONE && !self.is_own() {
+        let len = self.len();
+        if at < len / 2 && <N::Numbers as Numbers>::HAS_GONE && !self.is_own() {
             // The ones in front of it are fewer than those behind it: they go one further, and
             // the row begins behind the place that is free then. There are two values at least,
             // so there is still room for one.
             self[..=at].rotate_right(1);
-            let first = self.head.items;
-            self.head.len = N::cut(len - 1);
-            self.head.room = N::Room::cut(self.capacity() - 1);
-            self.head.has_gone(gone + 1);
+            let (first, gone) = (self.head.items(), self.head.gone());
             // SAFETY: the first value is there, and another behind it (5). It's none of this
             // row's any more, which begins at the next.
-            unsafe {
-                self.head.items = first.add(1);
-                return first.read();
-            }
+            let value = unsafe {
+                self.head.lie_at(first.add(1));
+                first.read()
+            };
+            self.head.has_len(len - 1);
+            self.head.has_room(self.capacity() - 1);
+            // Its place is free, and says so.
+            self.head.has_gone(gone + 1);
+            return value;
         }
         self[at..].rotate_left(1);
         self.pop().unwrap_or(Value::Null)
@@ -426,7 +589,7 @@ impl<N: Width> Row<N> {
     /// The address of the first value's place, for machine code that puts one behind the others
     /// ([`cig_native::Helpers::make_room`]).
     pub(crate) fn items_lie_at(&self) -> u64 {
-        self.head.items.as_ptr() as usize as u64
+        self.head.items().as_ptr() as usize as u64
     }
 
     /// Room for `more` values, and for some that may follow them.
@@ -463,10 +626,11 @@ impl<N: Width> Row<N> {
         // the values are now. Where the two overlap they are moved as one. Nobody has the
         // values meanwhile, and the numbers are true again before anything else runs.
         unsafe {
-            let (from, to) = (self.head.items, self.head.items.sub(gone));
+            let from = self.head.items();
+            let to = from.sub(gone);
             std::ptr::copy(from.as_ptr(), to.as_ptr(), len);
-            self.head.items = to;
-            self.head.room = N::Room::cut(room);
+            self.head.lie_at(to);
+            self.head.has_room(room);
             self.head.has_gone(0);
             left_behind(to.add(len).as_ptr(), gone);
         }
@@ -484,23 +648,24 @@ impl<N: Width> Row<N> {
     #[inline(never)]
     fn makes_places_in_front(&mut self) -> bool {
         let len = self.len();
-        if len <= OWN || RowHead::<N>::MOST_GONE == 0 {
+        if len <= OWN || !<N::Numbers as Numbers>::HAS_GONE {
             return false;
         }
         debug_assert!(self.head.gone() == 0 && !self.is_own());
         self.reserve(len / 2);
-        let free = ((self.capacity() - len) / 2).min(RowHead::<N>::MOST_GONE);
+        let free = (self.capacity() - len) / 2;
         // SAFETY: so many don't lie in a block, and no place is free in front of them: the
         // row's memory begins at the first value, and there is room for `free` behind the
         // last (5). So the places they go to are in it. Where the two overlap they are moved
         // as one, and the numbers are true again before anything else runs.
         unsafe {
-            let from = self.head.items;
-            self.head.items = from.add(free);
-            std::ptr::copy(from.as_ptr(), self.head.items.as_ptr(), len);
+            let from = self.head.items();
+            let to = from.add(free);
+            std::ptr::copy(from.as_ptr(), to.as_ptr(), len);
+            self.head.lie_at(to);
             left_behind(from.as_ptr(), free);
         }
-        self.head.room = N::Room::cut(self.capacity() - free);
+        self.head.has_room(self.capacity() - free);
         self.head.has_gone(free);
         #[cfg(test)]
         MOVED.with(|n| n.set(n.get() + len));
@@ -525,12 +690,17 @@ impl<N: Width> Row<N> {
     #[cold]
     #[inline(never)]
     fn make_room(&mut self, room: usize) {
-        assert!(room <= N::Room::MOST, "a row that can't say {room}");
-        if self.is_own() || self.capacity() == 0 {
-            let mut all = ManuallyDrop::new(self.take_with_room(room));
+        if room > Self::MOST {
+            N::Numbers::too_many(room);
+        }
+        if self.capacity() == 0 {
+            // `[]` and its first item, more often than not.
+            self.adopt(&mut ManuallyDrop::new(Vec::with_capacity(room)));
+        } else if self.is_own() {
+            let mut all = ManuallyDrop::new(self.take_out_of_the_block(room));
             self.adopt(&mut all);
         } else {
-            let mut all = ManuallyDrop::new(self.take_with_room(0));
+            let mut all = ManuallyDrop::new(self.take_with_its_memory());
             #[cfg(test)]
             MOVED.with(|n| n.set(n.get() + all.len()));
             let more = room - all.len();
@@ -567,12 +737,12 @@ impl<N: Width> Row<N> {
         // else's `Vec`. They are this row's from here on, and `from` doesn't have them
         // any more before anything else runs.
         unsafe {
-            let to = self.head.items.as_ptr().add(len);
+            let to = self.head.items().as_ptr().add(len);
             std::ptr::copy_nonoverlapping(from.as_ptr().add(at), to, more);
             from.set_len(at);
             left_behind(from.as_mut_ptr().add(at), more);
         }
-        self.head.len = N::cut(len + more);
+        self.head.has_len(len + more);
     }
 
     /// Every value of `from`, taken out of it and put behind the ones that are here, with
@@ -586,12 +756,12 @@ impl<N: Width> Row<N> {
         // are not one memory. The values are this row's from here on, and `from` has
         // none any more before anything else runs.
         unsafe {
-            let to = self.head.items.as_ptr().add(len);
-            std::ptr::copy_nonoverlapping(from.head.items.as_ptr(), to, more);
-            left_behind(from.head.items.as_ptr(), more);
+            let to = self.head.items().as_ptr().add(len);
+            std::ptr::copy_nonoverlapping(from.head.items().as_ptr(), to, more);
+            left_behind(from.head.items().as_ptr(), more);
         }
-        from.head.len = M::cut(0);
-        self.head.len = N::cut(len + more);
+        from.head.has_len(0);
+        self.head.has_len(len + more);
     }
 
     /// `all` in place of what is here. A few go into the block itself, as far as it
@@ -603,7 +773,7 @@ impl<N: Width> Row<N> {
     /// Where they are more than this row can say. What is here stays.
     #[inline]
     pub fn put(&mut self, mut all: Vec<Value>) {
-        assert!(all.len() <= N::Room::MOST, "more values than a row can say");
+        assert!(all.len() <= Self::MOST, "more values than a row can say");
         self.clear();
         if self.is_own() && all.len() <= self.capacity() {
             return self.take_from(&mut all, 0);
@@ -619,34 +789,47 @@ impl<N: Width> Row<N> {
 
     /// [`Row::take`], in a `Vec` with this much room at least where it is made here.
     ///
-    /// (This and [`Row::adopt`] are part of who asks for them. The three words of a
-    /// `Vec` that is handed on lie on the stack, where they are written one by one and
+    /// (This and the next two are part of who asks for them, and so is [`Row::adopt`]. The three
+    /// words of a `Vec` that is handed on lie on the stack, where they are written one by one and
     /// read two at once, and the processor waits for that.)
     #[inline(always)]
     fn take_with_room(&mut self, at_least: usize) -> Vec<Value> {
-        let RowHead {
-            items, len, room, ..
-        } = self.head;
-        let (len, room, gone) = (len.get(), room.get(), self.head.gone());
-        if self.is_own() {
-            let mut all = Vec::with_capacity(at_least.max(len));
-            self.head.len = N::cut(0);
-            // SAFETY: the first `len` values here are there (5), and they are the
-            // `Vec`'s from here on and not this row's. It was just made with room
-            // for them.
-            unsafe {
-                std::ptr::copy_nonoverlapping(items.as_ptr(), all.as_mut_ptr(), len);
-                all.set_len(len);
-                left_behind(items.as_ptr(), len);
-            }
-            return all;
+        if self.capacity() == 0 {
+            Vec::with_capacity(at_least)
+        } else if self.is_own() {
+            self.take_out_of_the_block(at_least)
+        } else {
+            self.take_with_its_memory()
         }
-        self.head.items = NonNull::dangling();
-        self.head.len = N::cut(0);
-        self.head.room = N::Room::cut(0);
-        if room == 0 {
-            return Vec::with_capacity(at_least);
+    }
+
+    /// The values of a row that has them in the block, in a `Vec` that is made for them.
+    #[inline(always)]
+    fn take_out_of_the_block(&mut self, at_least: usize) -> Vec<Value> {
+        debug_assert!(self.is_own());
+        let (items, len) = (self.head.items(), self.head.many());
+        let mut all = Vec::with_capacity(at_least.max(len));
+        self.head.has_len(0);
+        // SAFETY: the first `len` values here are there (5), and they are the
+        // `Vec`'s from here on and not this row's. It was just made with room
+        // for them.
+        unsafe {
+            std::ptr::copy_nonoverlapping(items.as_ptr(), all.as_mut_ptr(), len);
+            all.set_len(len);
+            left_behind(items.as_ptr(), len);
         }
+        all
+    }
+
+    /// The values of a row that has them elsewhere, and the memory they lie in.
+    #[inline(always)]
+    fn take_with_its_memory(&mut self) -> Vec<Value> {
+        debug_assert!(!self.is_own() && self.capacity() > 0);
+        let (items, len, room) = (self.head.items(), self.head.many(), self.head.room());
+        let gone = self.head.gone();
+        self.head.lie_at(NonNull::dangling());
+        self.head.has_len(0);
+        self.head.has_room(0);
         if gone > 0 {
             self.head.has_gone(0);
             // SAFETY: the memory begins so many places in front of the first value, and has
@@ -667,23 +850,55 @@ impl<N: Width> Row<N> {
         unsafe { Vec::from_raw_parts(items.as_ptr(), len, room) }
     }
 
+    /// Drops every value, and gives back the memory they lie in if it isn't the block's: what is left
+    /// has none.
+    ///
+    /// (No value of cig's fails while it is dropped. Were there one that did, the ones
+    /// behind it would never be dropped, and memory of the row's own would not be given
+    /// back: a leak, and no value is dropped twice. A `Vec` goes on behind such a one. That
+    /// would be two to six instructions here for every list and map that goes.)
+    ///
+    /// How much room the block has is still said when this is done ([`Numbers::own`]). So who keeps
+    /// the block's memory for a while finds in it how large it is.
+    #[inline(always)]
+    fn lets_all_go(&mut self) {
+        let (items, len) = (self.head.items().as_ptr(), self.head.many());
+        self.head.has_len(0);
+        for at in 0..len {
+            // SAFETY: each of the first `len` values was there (5). None is this
+            // row's any more, so each is taken out once.
+            let_go(unsafe { items.add(at).read() });
+        }
+        // (A `[]` that never grew has no memory to give back.)
+        if !self.is_own() && self.capacity() > 0 {
+            self.gives_its_memory_back();
+        }
+    }
+
+    /// For a row that lies elsewhere and has let go of its values. (By itself, or what every list
+    /// and map does that goes would be too much to be a part of who drops one.)
+    #[inline(never)]
+    fn gives_its_memory_back(&mut self) {
+        drop(self.take_with_its_memory());
+    }
+
     /// The memory of `all` is this row's from here on, which has none but the block's
     /// now. Whoever asks doesn't use `all` again.
     #[inline(always)]
     fn adopt(&mut self, all: &mut ManuallyDrop<Vec<Value>>) {
         debug_assert!(self.head.gone() == 0);
-        if all.capacity() > N::Room::MOST {
+        if all.capacity() > Self::MOST {
             // The memory has room for more than this row can say: it gives the rest back.
-            all.shrink_to(N::Room::MOST);
+            all.shrink_to(Self::MOST);
         }
         assert!(
-            all.capacity() <= N::Room::MOST,
+            all.capacity() <= Self::MOST,
             "more values than a row can say"
         );
         if let Some(items) = NonNull::new(all.as_mut_ptr()) {
-            self.head.items = items;
-            self.head.len = N::cut(all.len());
-            self.head.room = N::Room::cut(all.capacity());
+            self.head.lie_at(items);
+            self.head.has_len(all.len());
+            self.head.has_room(all.capacity());
         }
     }
 
@@ -739,6 +954,14 @@ fn no_room(room: usize) -> ! {
     }
 }
 
+#[cfg(test)]
+impl Row<usize> {
+    /// What a list says of itself, and how many whole numbers, floats and bools it has.
+    pub(crate) fn state_and_flat(&self) -> (u16, [u32; 3]) {
+        (self.head.state.get(), self.head.flat)
+    }
+}
+
 impl<N: Width> Deref for Row<N> {
     type Target = [Value];
 
@@ -746,7 +969,7 @@ impl<N: Width> Deref for Row<N> {
     fn deref(&self) -> &[Value] {
         // SAFETY: so many values are there (5). They are this row's, and stay as
         // they are while it is borrowed.
-        unsafe { std::slice::from_raw_parts(self.head.items.as_ptr(), self.head.len.get()) }
+        unsafe { std::slice::from_raw_parts(self.head.items().as_ptr(), self.head.many()) }
     }
 }
 
@@ -754,7 +977,7 @@ impl<N: Width> DerefMut for Row<N> {
     #[inline(always)]
     fn deref_mut(&mut self) -> &mut [Value] {
         // SAFETY: as above, and whoever has this row to change has its values.
-        unsafe { std::slice::from_raw_parts_mut(self.head.items.as_ptr(), self.head.len.get()) }
+        unsafe { std::slice::from_raw_parts_mut(self.head.items().as_ptr(), self.head.many()) }
     }
 }
 
@@ -769,9 +992,9 @@ impl<N: Width> Extend<Value> for Row<N> {
         }
         let there = self.is_own() || self.head.gone() > 0;
         let fits = there && self.capacity() - self.len() >= least;
-        // One by one also where the row can't say how many a `Vec` might take: then it
+        // One by one also in a map's row, which can't say how many a `Vec` might take: then it
         // refuses the first that is one too many, and has the others.
-        if fits || N::Room::MOST < usize::MAX {
+        if fits || !<N::Numbers as Numbers>::HAS_GONE {
             return more.for_each(|value| self.push(value));
         }
         // A `Vec` has a way of its own to take many, and asks for more room as it needs
@@ -785,22 +1008,9 @@ impl<N: Width> Extend<Value> for Row<N> {
 }
 
 impl<N: Width> Drop for Row<N> {
-    /// (No value of cig's fails while it is dropped. Were there one that did, the ones
-    /// behind it would never be dropped, and memory of the row's own would not be given
-    /// back: a leak, and no value is dropped twice. A `Vec` goes on behind such a one. That
-    /// would be two to six instructions here for every list and map that goes.)
     #[inline(always)]
     fn drop(&mut self) {
-        let (items, len) = (self.head.items.as_ptr(), self.head.len.get());
-        self.head.len = N::cut(0);
-        for at in 0..len {
-            // SAFETY: each of the first `len` values was there (5). None is this
-            // row's any more, so each is taken out once.
-            let_go(unsafe { items.add(at).read() });
-        }
-        if !self.is_own() {
-            drop(self.take());
-        }
+        self.lets_all_go();
     }
 }
 
@@ -1008,16 +1218,17 @@ pub(crate) fn write_whole(at: &mut u32, value: u32) {
 #[repr(C)]
 struct PartHead<K: Kind> {
     beside: K::Beside,
-    row: RowHead<K::Width>,
+    row: <K::Width as Width>::Numbers,
 }
 
 /// A block up to its values.
 #[repr(C)]
 struct Head<K: Kind> {
     count: Cell<usize>,
+    _wide: [u8; WIDE],
     busy: Cell<i32>,
-    state: Cell<u16>,
     captured: Cell<u16>,
+    state: K::State,
     part: PartHead<K>,
 }
 
@@ -1027,16 +1238,25 @@ const _: () = {
     assert!(size_of::<Head<AList>>() == 48 && size_of::<Head<AMap>>() == 48);
 };
 
+/// Where both have their state: a map's is a part of its head, a list's one of its row.
+const STATE: usize = std::mem::offset_of!(Head<AMap>, state);
+
+const _: () = assert!(std::mem::offset_of!(Head<AList>, part.row.state) == STATE);
+
 // Where native code finds the parts of a list's block and of a map's.
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    use cig_native::block;
     use std::mem::offset_of;
     assert!(offset_of!(Head<AList>, count) == block::COUNT);
     assert!(offset_of!(Head<AList>, busy) == block::BUSY);
-    assert!(offset_of!(Head<AList>, state) == block::STATE);
+    assert!(offset_of!(Head<AList>, captured) == block::FUNCTIONS);
+    assert!(offset_of!(Head<AList>, part.row.state) == block::STATE);
     assert!(offset_of!(Head<AList>, part.row.items) == block::LIST_ITEMS);
     assert!(offset_of!(Head<AList>, part.row.len) == block::LIST_LEN);
+    assert!(offset_of!(Head<AList>, part.row.flat) == block::LIST_INTS);
+    assert!(
+        block::LIST_FLOATS == block::LIST_INTS + 4 && block::LIST_BOOLS == block::LIST_INTS + 8
+    );
     assert!(offset_of!(Head<AList>, part.row.room) == block::LIST_ROOM);
     assert!(size_of::<Head<AList>>() == block::VALUES);
     assert!(offset_of!(Head<AMap>, count) == block::COUNT);
@@ -1049,7 +1269,6 @@ const _: () = {
     assert!(offset_of!(Head<AMap>, part.row.items) == block::MAP_ITEMS);
     assert!(offset_of!(Head<AMap>, part.row.len) == block::MAP_LEN);
     assert!(offset_of!(Head<AMap>, part.row.room) == block::MAP_ROOM);
-    assert!(size_of::<<<AMap as Kind>::Width as Width>::Room>() == 2);
     assert!(size_of::<Head<AMap>>() == block::VALUES);
     assert!(OWN == block::OWN);
 };
@@ -1083,7 +1302,7 @@ impl<K: Kind> At<K> {
     fn count(&self) -> &Cell<usize> {
         // SAFETY: the head was written whole before anybody got the address, and the
         // block is there (1). What is borrowed of a block is a [`Part`], and no part
-        // of that is the count.
+        // of that is the count, nor `busy`, nor who captured it.
         unsafe { &(*self.0.as_ptr()).count }
     }
 
@@ -1094,11 +1313,18 @@ impl<K: Kind> At<K> {
         unsafe { &(*self.0.as_ptr()).busy }
     }
 
-    /// What has to be done before it is changed ([`make_plain`]).
+    /// What has to be done before it is changed ([`make_plain`]), and of a list how much room its
+    /// block has.
+    ///
+    /// # Safety
+    ///
+    /// A list's is a part of its row. So nobody has that to change it as long as this is there.
     #[inline(always)]
-    fn state(&self) -> &Cell<u16> {
-        // SAFETY: as above.
-        unsafe { &(*self.0.as_ptr()).state }
+    unsafe fn state(&self) -> &Cell<u16> {
+        // SAFETY: the block is there (1), and both kinds have their state in the same place of
+        // the head, which the lines below its declaration ask. Whoever calls this answers for
+        // the rest.
+        unsafe { &*self.0.as_ptr().cast::<u8>().add(STATE).cast() }
     }
 
     /// How many functions hold it that aren't in [`At::count`] ([`Held::captured`]),
@@ -1154,7 +1380,7 @@ impl<K: Kind> New<K> {
         const {
             // A row looks for its own values right behind its head ([`Row::is_own`]).
             let row = std::mem::offset_of!(Head<K>, part.row);
-            assert!(row + size_of::<RowHead<K::Width>>() == size_of::<Head<K>>());
+            assert!(row + size_of::<<K::Width as Width>::Numbers>() == size_of::<Head<K>>());
             assert!(size_of::<Head<K>>() % align_of::<Value>() == 0);
         }
         let own = if room <= OWN { room } else { 0 };
@@ -1172,18 +1398,13 @@ impl<K: Kind> New<K> {
             let items = NonNull::new_unchecked(block.add(1).cast::<Value>());
             block.write(Head {
                 count: Cell::new(1),
+                _wide: [0; WIDE],
                 busy: Cell::new(0),
-                state: Cell::new(0),
                 captured: Cell::new(0),
+                state: K::State::default(),
                 part: PartHead {
                     beside: K::Beside::default(),
-                    row: RowHead {
-                        items,
-                        len: K::Width::cut(0),
-                        room: Width::cut(own),
-                        sides: Width::cut(own),
-                        _lies: [],
-                    },
+                    row: Numbers::new(items, own),
                 },
             });
         }
@@ -1214,31 +1435,25 @@ impl<K: Kind> New<K> {
         if self.row.head.gone() > 0 {
             self.moving(|row| row.elsewhere(0, |_| ()));
         }
-        let RowHead {
-            items, len, room, ..
-        } = self.row.head;
-        let (len, room, own) = (len.get(), room.get(), self.row.head.own());
-        let row = RowHead {
-            items,
-            len: L::Width::cut(len),
-            room: Width::cut(room),
-            sides: Width::cut(own),
-            _lies: [],
-        };
-        let says = (row.len.get(), row.room.get(), row.own());
-        assert!(says == (len, room, own), "more than this kind can say");
+        let was = &self.row.head;
+        let (items, len, room, own) = (was.items(), was.many(), was.room(), was.own());
+        assert!(room <= Row::<L::Width>::MOST, "more than this kind can say");
+        let mut row = <L::Width as Width>::Numbers::new(items, own);
+        row.has_len(len);
+        row.has_room(room);
         let at = self.0.at.0;
         std::mem::forget(self);
         // SAFETY: the block was this one's alone, and is forgotten here but for `at`. A
         // head of the other kind is as long and as aligned (asked above), so the block's
         // layout is the one that kind has for as much room, and its values lie right
-        // behind the head, where a row looks for its own. Its count, `busy` and `state`
-        // are the same in both and stay. What the first kind had beside its values is
-        // dropped once, and its row, which had nothing to drop but the values, is
-        // written over by one that has the same.
+        // behind the head, where a row looks for its own. Its count, `busy` and who captured
+        // it are the same in both and stay, and it has no state. What the first kind had
+        // beside its values is dropped once, and its row, which had nothing to drop but the
+        // values, is written over by one that has the same.
         unsafe {
             std::ptr::addr_of_mut!((*at.as_ptr()).part.beside).drop_in_place();
             let to = at.cast::<Head<L>>();
+            std::ptr::addr_of_mut!((*to.as_ptr()).state).write(L::State::default());
             std::ptr::addr_of_mut!((*to.as_ptr()).part).write(PartHead { beside, row });
             let mut new = New(Held {
                 at: At(to),
@@ -1491,8 +1706,12 @@ impl<K: Kind> Held<K> {
 #[cold]
 #[inline(never)]
 fn make_plain<K: Kind>(at: At<K>) -> Result<(), Busy> {
-    let state = at.state().get();
-    if state == 0 || at.busy().get() != 1 {
+    if at.busy().get() != 1 {
+        return Err(Busy);
+    }
+    // SAFETY: one reads it, so nobody has it to change it (3).
+    let state = unsafe { at.state() }.get() & block::BEFORE_A_CHANGE;
+    if state == 0 {
         return Err(Busy);
     }
     panic!("a list or a map has the state {state:#x}, and nobody gives one any")
@@ -1586,7 +1805,13 @@ unsafe fn last<K: Kind>(at: At<K>) {
             let part = &mut *at.part();
             drops::later(Box::new(part.let_go()));
         }
-        at.part().drop_in_place();
+        // One half after the other, in the order in which a [`Part`] is dropped. The compiler has
+        // a function for the whole, and makes it a part of this one or not: that's 17
+        // instructions for each list and map that goes.
+        let part = at.part();
+        std::ptr::addr_of_mut!((*part).beside).drop_in_place();
+        let row = &mut (*part).row;
+        row.lets_all_go();
     }
 }
 

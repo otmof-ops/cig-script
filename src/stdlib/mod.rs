@@ -31,7 +31,7 @@ mod unique;
 
 use crate::diagnostics::Diagnostic;
 use crate::syntax::span::Span;
-use crate::value::{AloneFn, Builtin, BuiltinFn, Effect, Module, Value};
+use crate::value::{AloneFn, Builtin, BuiltinFn, Effect, List, Module, Value};
 use indexmap::IndexMap;
 use std::rc::Rc;
 
@@ -462,6 +462,11 @@ impl Alone {
         };
         table.get(((row & 0xFF) as usize).checked_sub(1)?)
     }
+}
+
+/// What each value of `list` says ([`Value::said`]): the words of a command.
+pub(crate) fn each_said(list: &List, s: Span) -> Result<Vec<String>, Diagnostic> {
+    list.borrow().iter().map(|v| v.said(s)).collect()
 }
 
 /// The function that machine code calls by this number with these arguments

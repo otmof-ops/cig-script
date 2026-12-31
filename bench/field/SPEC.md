@@ -17,7 +17,11 @@ A **side** is one table of `versions.toml` in one of its modes: a language, at o
 | `cigar compiled` | `cigcompile build FILE.cigar -o EXE`, then `EXE ARGS` | compiled | every dimension |
 | `cigar run` | `cigar run FILE -- ARGS` | compiled | shown, not judged |
 
+**Who isn't built isn't judged on building.** The dimensions of compiling count only for a side that has a build step.
+
 **A cell** is one of cig's sides on one machine, one program and one dimension, held against **the best side of its bar's tier**: of every mode of every language of that tier with a reading for that machine, program and dimension, the one whose median is lowest. That is the choice fairest to the competitor: each runs at its defaults and at its documented best, and whichever came out better is the one compared.
+
+**A board is about somebody.** By itself it's about the sides of those who make this tool, cig's, and all that this page says of "cig's sides" is said of whoever the board is about. `field.py board --about SIDE` makes the same three files about any other side, from the same rows: `node` with all its modes, or `"node jit"`, and `--about` several times for several of them. Its bar is its own tier, every dimension is judged, and cig's sides stand in that tier as rivals like any other. No number that was measured changes, and none is measured anew. The board's first lines say whom it's about and whose tool it is.
 
 **Beside the bar.** CigarScript's bar is the compiled tier. It's held against the `reference` sides as well (Java and C#: managed, typed, compiled while they run), by the same rules and in as many passes. They're no part of the bar: a loss to them closes or opens no cell. It's published like any other all the same, in a table of its own and in `GAPS.md`.
 
@@ -80,6 +84,8 @@ Once somebody has worked on a program that was held out, it proves nothing any m
 ### A4. What a first run, a second run and a warmed run are
 
 - **First run:** the process from outside, in a home that has never seen the program. Every cache the language keeps (cig's tin, a bytecode or code cache, a compiler's cache of the run) is empty. The kernel's own cache of the install's files is not emptied: that needs root, and it would time the disk.
+- **First run of a short job:** the same with a tenth of the work (`short` in `suite.toml`), judged by itself. At its full size a program takes the fastest languages some 20 ms, long enough that a runtime's best code comes in time for most of it. A tenth of that may be over before anybody has compiled a line. Whoever runs scripts at a prompt meets the one, whoever runs jobs the other, and whoever chooses the size chooses who looks good. So the board has both. The size is a tenth for every program, or the nearest one for which its own check knows the result, so it can't be chosen for a side. The board says what it is.
+- **First run into a pipe:** the same as the first run, with a reader at the other end of its standard output (`piped` in `suite.toml`, for a program that prints thousands of lines). Everywhere else standard output is a file. Several languages write by the block into a file and by the line into a pipe, or hand a pipe to a thread of their own, so the two can differ by a lot. The reader takes what's there as soon as it's there, 64 KB at the most at a time, and has the machine's other cores to itself.
 - **Second run:** the same command again in the home the first run left. For cig this is a process that starts on what the first one kept. Shown beside the first run, not judged, except in the suites of whole runs (the kinds `startup` and `whole`), where first and second are the issue's "cold" and "warm".
 - **Warmed:** the rounds inside one process, in a fresh home, once they have settled (B4). A JIT that needs a second to be fast is judged at its settled speed, and the first run says what that second costs. cig is held to the same rule as every JIT: it compiles while it runs, in that one process.
 
@@ -113,15 +119,17 @@ A runtime whose JIT is off, or has no processor to compile on, prints the right 
    - **again:** one comment line more in the program, and a build on top of what the first one left. It's what somebody waits for who works on the program.
 
    **One program a build.** Everybody builds one program of theirs, so a build here holds one. The suite's C++ and our ports in Go, Rust and Zig are harnesses of many programs, and are told on the command line which one it is (`only` in `suite.toml`). A side that can't be told (Java, C#: their wrappers name every class) has `"alone": false` in its rows, and no cell for its builds.
-3. **Check.** Every side starts every program once at the measured size, and once with `ROUNDS = 2`. Only a pair that printed the expected line, ended with status 0, wrote nothing else to standard error and gave two rounds is measured.
+3. **Check.** Every side starts every program once at the measured size, once with `ROUNDS = 2`, once with its short job, and once into a pipe, where the program has them. Only a pair that printed the expected line each time, ended with status 0, wrote nothing else to standard error and gave two rounds is measured.
 4. **Passes.** At least 11 (`--passes`; fewer only with `--dry`). In each pass every (side, program) pair is measured once, in an order shuffled by `random.Random(f"{seed}:{pass}")`. So a machine that warms up, or a neighbor that starts, falls on all sides alike. For one pair in one pass:
    - the runner looks at the machine (B6) and waits if it is busy or saving power;
    - **the place:** the program's path gets a folder whose name is 1 to 255 characters long, drawn anew (`<field>/run/place/<n>/<pad>/`): a built program is copied there, so its file lies in new pages of memory; a script's folder is linked there. Processes start with randomized addresses (the conditions row says whether the kernel does that), and a fresh home makes cig write its native code anew;
    - **first:** a fresh home, then `NAME SIZE`. One row, `reading = "first"`;
    - **second:** the same again in that home. One row, `reading = "second"`, with what the home now weighs (`home_bytes`);
+   - **short:** a fresh home, then `NAME` and the short job's size. One row, `reading = "short"`, with what the program was given (`args`);
+   - **piped:** a fresh home, then `NAME SIZE` with a reader behind its standard output. One row, `reading = "piped"`;
    - **rounds:** a fresh home, then `NAME SIZE ROUNDS`. One row, `reading = "rounds"`, with every round's time (`rounds_ns`). A start that never settles (B4) is started again with twice the rounds, up to `--rounds-most`.
 
-   **The look.** The first three passes (`--look`) take every pair, and every start of it. A slow interpreter's run at a size that is right for a compiler lasts half a minute, and no cell is judged against it. So after the look a side gets only the starts in which it could still be the best of its tier. For a program and a tier, a side is **out of the running** in a dimension when its smallest value of the look is more than twice the largest value of the side with the lowest median. It gets the `first` start while it's in the running for `first`, `peak` or `energy`, and the `rounds` start while it is for `warmed`. A side that's out of all four isn't started again for that program. `second` is read in the look only, except in a `startup` suite: it's shown, and gives what a run leaves on disk.
+   **The look.** The first three passes (`--look`) take every pair, and every start of it. A slow interpreter's run at a size that is right for a compiler lasts half a minute, and no cell is judged against it. So after the look a side gets only the starts in which it could still be the best of its tier. For a program and a tier, a side is **out of the running** in a dimension when its smallest value of the look is more than twice the largest value of the side with the lowest median. It gets the `first` start while it's in the running for `first`, `peak` or `energy`, and the `short` start while it's in the running for that, the `piped` one likewise, and the `rounds` start while it is for `warmed`. A side that's out of all six isn't started again for that program. `second` is read in the look only, except in a `startup` suite: it's shown, and gives what a run leaves on disk.
    - **cig's own sides are never out.** A side of a tier that none of them is held against gets the look's passes and no more.
    - **It's fair to whoever could win:** a side that could be the best runs beside cig in every pass of the session. One that's out stays on the board with what the look read, and its `n` says so. Should such a side ever have the lowest median of a tier, its few readings make the cell `too few`, which is open and not won.
    - A resumed session finds out from its own rows who is out. The `look` row of each program says who goes on with what.
@@ -176,6 +184,8 @@ Where the kernel does not let a normal user read counters (`perf_event_paranoid`
 |---|---|---|---|---|
 | `warmed` | time, warmed; for a `compiled` mode of cig: time, compiled | ns | the median of the settled rounds of the pass's `rounds` start (B4) | the gate |
 | `first` | time, first run; start-up (cold) | ns | `wall_ns` of `first` | the gate |
+| `short` | time, first run, of a tenth of the job | ns | `wall_ns` of `short` | the gate |
+| `piped` | time, first run, into a pipe that somebody reads | ns | `wall_ns` of `piped` | the gate |
 | `second` | start-up (warm); elsewhere shown | ns | `wall_ns` of `second` | the gate in a `startup` suite; elsewhere shown |
 | `peak` | peak memory | kB | `peak_kb` of `first` | the gate |
 | `cpu` | processor time, all processes | µs | `cpu_us` of `first` | shown: beside `first` it says how many cores a side keeps busy to be done by then |
