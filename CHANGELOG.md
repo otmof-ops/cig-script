@@ -33,6 +33,11 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A large compiled program starts sooner** (#388, decision 0051). It read all of its machine
+  code at each start, 6.5 MB for the 599 functions of cig-orchestrator, whose `help` runs four of them. Now a
+  function's code is read, checked and mapped when the function is first called, on Linux.
+  @CHANGE@ A program carries a small section more for that, `pieces`, with a hash for each
+  16 KB of its code.
 - **A run has its machine code as soon as the compiler has written it** (#388, decision 0015,
   amended). It waited until the compiler had given its memory back and the process that asked
   it was over, too. Now the answer is checked and kept as soon as it's whole, and the run
