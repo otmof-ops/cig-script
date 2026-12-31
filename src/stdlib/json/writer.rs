@@ -26,17 +26,22 @@ use super::quoted::{self, quoted};
 use super::{contains_itself, no_json, not_finite, Of};
 use crate::diagnostics::{runtime, Diagnostic};
 use crate::shape::Key;
-use crate::value::{int_bytes, short_float, taken_apart, List, Map, Value};
+use crate::syntax::span::Span;
+use crate::value::{int_bytes, may_go_on, short_float, taken_apart, too_long, until_a_look};
+use crate::value::{List, Map, Value};
 use std::collections::HashSet;
 
 /// `v` as JSON behind `out`, in one line or `pretty`.
 pub(super) fn write(out: &mut Vec<u8>, v: &Value, pretty: bool) -> Result<(), Diagnostic> {
-    Writer::behind(out, pretty).one(v)
+    Writer::behind(out, pretty, v).one(v)
 }
 
 /// So many lists and maps are gone into by calls, and looked through one after another for
 /// a value that contains itself. That is quicker than a set, and hardly a value is deeper.
 pub(super) const NEAR: usize = 32;
+
+/// So many plain items of a list are written before somebody asks how long the text is by now.
+const AT_ONCE: usize = 4096;
 
 /// A line is indented by two blanks a level, and below this level no further. The text of a deep
 /// value would grow by the square of its depth, and nobody reads that by eye.
@@ -45,6 +50,13 @@ const INDENTED: usize = 64;
 struct Writer<'a> {
     out: Out<'a>,
     pretty: bool,
+    /// What is written, all of it.
+    whole: &'a Value,
+    /// How long the text may get before somebody asks whether there is memory for the rest
+    /// ([`Writer::may_go_on`]).
+    most: usize,
+    /// How long it will be, once somebody has looked and if that's known ([`Value::text_length`]).
+    long: Option<Option<u128>>,
     /// Where the lists and maps lie that the walk is inside of, up to [`NEAR`] of them.
     places: [usize; NEAR],
     /// How many those are.
@@ -113,10 +125,13 @@ fn digits(i: i64, to: &mut [u8; quoted::ROOM]) -> usize {
 }
 
 impl<'a> Writer<'a> {
-    fn behind(out: &'a mut Vec<u8>, pretty: bool) -> Writer<'a> {
+    fn behind(out: &'a mut Vec<u8>, pretty: bool, whole: &'a Value) -> Writer<'a> {
         Writer {
             out: Out::behind(out),
             pretty,
+            whole,
+            most: until_a_look(),
+            long: None,
             places: [0; NEAR],
             deep: 0,
             pieces: Pieces::default(),
@@ -154,6 +169,7 @@ impl Writer<'_> {
     fn other(&mut self, v: &Value) -> Result<(), Diagnostic> {
         match v {
             Value::Str(text) => {
+                self.may_take(text)?;
                 quoted::long(&mut self.out, text.as_bytes());
                 Ok(())
             }
@@ -162,6 +178,7 @@ impl Writer<'_> {
             Value::List(list) => self.further_in(Of::List(List::clone(list))),
             Value::Map(map) => self.further_in(Of::Map(Map::clone(map))),
             Value::Float(f) if f.get().is_finite() => {
+                self.may_go_on()?;
                 // The longest one has 24 bytes: a sign, seventeen digits, a point and a power.
                 let room: &mut [u8; FLOAT] = self.out.room();
                 let mut to = room.as_mut_slice();
@@ -184,6 +201,7 @@ impl Writer<'_> {
         if self.pretty {
             let mut any = false;
             for v in items.iter() {
+                self.may_go_on()?;
                 self.part(&mut any);
                 self.one(v)?;
             }
@@ -200,8 +218,13 @@ impl Writer<'_> {
                 n += 1;
                 continue;
             }
-            let (many, stop) = plain_items(&mut self.out, items.get(n..).unwrap_or_default());
+            let next = items.get(n..).unwrap_or_default();
+            let next = next.get(..AT_ONCE).unwrap_or(next);
+            let (many, stop) = plain_items(&mut self.out, next);
             n += many;
+            if many == AT_ONCE {
+                self.may_go_on()?;
+            }
             if let Some(v) = items.get(n) {
                 match stop {
                     Stop::Value => self.other(v)?,
@@ -233,7 +256,7 @@ impl Writer<'_> {
         self.out.push(b'{');
         let mut any = false;
         for (key, v) in entries.iter() {
-            self.key(&mut any, key);
+            self.key(&mut any, key)?;
             self.one(v)?;
         }
         self.comes_out(any, b'}');
@@ -261,6 +284,9 @@ impl Writer<'_> {
             match stop {
                 Stop::Value => self.other(v)?,
                 Stop::Else => {
+                    if key.len() > MOST {
+                        self.may_take(key)?;
+                    }
                     self.pieces.write(&mut self.out, first + n, n == 0, key);
                     self.any(v)?;
                 }
@@ -285,10 +311,42 @@ impl Writer<'_> {
         {
             return Err(contains_itself());
         }
+        self.may_go_on()?;
         if let Some(next) = self.places.get_mut(self.deep) {
             *next = place;
         }
         self.deep += 1;
+        Ok(())
+    }
+
+    /// A value is about to be gone into. If the text is long by now, is there memory for all of
+    /// it? A list of a few items can have more than any machine: `l = [l, l]`, some forty times.
+    #[inline(always)]
+    fn may_go_on(&mut self) -> Result<(), Diagnostic> {
+        if self.out.len() > self.most {
+            self.has_room("")?;
+        }
+        Ok(())
+    }
+
+    /// `next` is about to be written, in quotes.
+    #[inline]
+    fn may_take(&mut self, next: &str) -> Result<(), Diagnostic> {
+        let next_at_most = next.len().saturating_mul(quoted::WIDEST);
+        match self.out.len().saturating_add(next_at_most) <= self.most {
+            true => Ok(()),
+            false => self.has_room(next),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn has_room(&mut self, next: &str) -> Result<(), Diagnostic> {
+        // JSON is hardly ever shorter than the value as `exhale` shows it.
+        let whole = self.whole;
+        let long = *self.long.get_or_insert_with(|| whole.text_length());
+        let now = self.out.len().saturating_add(quoted::length(next));
+        self.most = may_go_on(now, long).ok_or_else(|| too_long(Span::default()))?;
         Ok(())
     }
 
@@ -316,13 +374,17 @@ impl Writer<'_> {
 
     /// The next part of a map, up to its value.
     #[inline]
-    fn key(&mut self, any: &mut bool, key: &Key) {
+    fn key(&mut self, any: &mut bool, key: &Key) -> Result<(), Diagnostic> {
         self.part(any);
+        if key.len() > MOST || self.out.len() > self.most {
+            self.may_take(key)?;
+        }
         quoted(&mut self.out, key);
         self.out.push(b':');
         if self.pretty {
             self.out.push(b' ');
         }
+        Ok(())
     }
 
     /// A new line, `deep` steps in.
@@ -351,7 +413,7 @@ impl Writer<'_> {
                 Of::Map(map) => {
                     let entries = map.borrow();
                     while let Some((place, key, v)) = entries.entry_from(at) {
-                        self.key(&mut any, key);
+                        self.key(&mut any, key)?;
                         at = place + 1;
                         if self.is_open(v)? {
                             break;
@@ -401,6 +463,8 @@ impl Writer<'_> {
         if self.places.contains(&place) || !far.places.insert(place) {
             return Err(contains_itself());
         }
+        self.may_go_on()?;
+        let far = self.far.get_or_insert_with(Default::default);
         self.out.push(match of {
             Of::List(_) => b'[',
             Of::Map(_) => b'{',
@@ -667,7 +731,7 @@ mod tests {
         let pretty = String::from_utf8(pretty).expect("a text");
         assert_eq!(pretty, serde_json::to_string_pretty(&tree).expect("a text"));
         let mut out = Vec::new();
-        let mut to = Writer::behind(&mut out, false);
+        let mut to = Writer::behind(&mut out, false, &Value::Null);
         to.one(v).expect("a text");
         assert_eq!(to.deep, 0);
         let made = to.pieces.known.iter().filter(|known| known.first.is_some());

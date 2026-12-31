@@ -746,57 +746,105 @@ pub fn read_pass(arg: &str) -> Result<Pass, String> {
 ///
 /// The writer calls itself for each level, so a value may nest 10,000 levels deep and no deeper.
 /// One that contains itself nests deeper than anything.
-pub fn canonical_json(v: &crate::value::Value) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
-    write_canonical(v, &mut out, 0)?;
-    Ok(out)
+///
+/// `None` where there is no memory for so long a text ([`crate::value::has_room`]).
+pub fn canonical_json(v: &crate::value::Value) -> Result<Option<Vec<u8>>, String> {
+    let mut out = Canonical {
+        text: Vec::new(),
+        most: crate::value::until_a_look(),
+        whole: v,
+    };
+    let is_whole = write_canonical(v, &mut out, 0)?;
+    Ok(is_whole.then_some(out.text))
+}
+
+/// A subject's text while it's written.
+struct Canonical<'v> {
+    text: Vec<u8>,
+    /// How long it may get before somebody looks how long all of it will be.
+    most: usize,
+    whole: &'v crate::value::Value,
+}
+
+impl Canonical<'_> {
+    /// Whether there is memory for `more` bytes, and for all that may follow.
+    fn may_take(&mut self, more: usize) -> bool {
+        let long = self.text.len() + more;
+        if long <= self.most {
+            return true;
+        }
+        let next = crate::value::may_go_on(long, self.whole.text_length());
+        self.most = next.unwrap_or(self.most);
+        next.is_some()
+    }
+
+    fn quoted(&mut self, text: &str) -> Result<bool, String> {
+        let quoted = serde_json::to_string(text).map_err(|e| e.to_string())?;
+        let is_there = self.may_take(quoted.len());
+        if is_there {
+            self.text.extend_from_slice(quoted.as_bytes());
+        }
+        Ok(is_there)
+    }
 }
 
 /// So many levels a subject or a result of a pass may have.
 const LEVELS: usize = 10_000;
 
-fn write_canonical(v: &crate::value::Value, out: &mut Vec<u8>, depth: usize) -> Result<(), String> {
+/// `false` where there is no memory for the rest.
+fn write_canonical(
+    v: &crate::value::Value,
+    out: &mut Canonical,
+    depth: usize,
+) -> Result<bool, String> {
     use crate::value::Value;
     if depth > LEVELS {
         return Err(format!(
             "what nests deeper than {LEVELS} levels, or contains itself, cannot be part of a pass's subject or result"
         ));
     }
+    if !out.may_take(0) {
+        return Ok(false);
+    }
     match v {
-        Value::Null => out.extend_from_slice(b"null"),
-        Value::Bool(b) => out.extend_from_slice(if b.get() { b"true" } else { b"false" }),
-        Value::Int(n) => out.extend_from_slice(n.to_string().as_bytes()),
+        Value::Null => out.text.extend_from_slice(b"null"),
+        Value::Bool(b) => out.text.extend_from_slice(if b.get() { b"true" } else { b"false" }),
+        Value::Int(n) => out.text.extend_from_slice(n.to_string().as_bytes()),
         Value::Float(_) => {
             return Err("a number with a fraction cannot be part of a pass's subject or result: use an integer or a string".to_string())
         }
-        Value::Str(s) => out.extend_from_slice(
-            serde_json::to_string(&**s).map_err(|e| e.to_string())?.as_bytes(),
-        ),
+        Value::Str(s) => return out.quoted(s),
         Value::List(items) => {
-            out.push(b'[');
+            out.text.push(b'[');
             for (i, x) in items.borrow().iter().enumerate() {
                 if i > 0 {
-                    out.push(b',');
+                    out.text.push(b',');
                 }
-                write_canonical(x, out, depth + 1)?;
+                if !write_canonical(x, out, depth + 1)? {
+                    return Ok(false);
+                }
             }
-            out.push(b']');
+            out.text.push(b']');
         }
         Value::Map(m) => {
             let m = m.borrow();
             // A map's keys differ, so their order is the entries' order.
             let mut entries: Vec<(&str, &Value)> = m.iter().map(|(k, v)| (&**k, v)).collect();
             entries.sort_by(|a, b| a.0.cmp(b.0));
-            out.push(b'{');
+            out.text.push(b'{');
             for (i, (k, v)) in entries.iter().enumerate() {
                 if i > 0 {
-                    out.push(b',');
+                    out.text.push(b',');
                 }
-                out.extend_from_slice(serde_json::to_string(k).map_err(|e| e.to_string())?.as_bytes());
-                out.push(b':');
-                write_canonical(v, out, depth + 1)?;
+                if !out.quoted(k)? {
+                    return Ok(false);
+                }
+                out.text.push(b':');
+                if !write_canonical(v, out, depth + 1)? {
+                    return Ok(false);
+                }
             }
-            out.push(b'}');
+            out.text.push(b'}');
         }
         other => {
             return Err(format!(
@@ -805,7 +853,7 @@ fn write_canonical(v: &crate::value::Value, out: &mut Vec<u8>, depth: usize) -> 
             ))
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// A digest of a value as a pass records a global the work read: its type
