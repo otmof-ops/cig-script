@@ -55,8 +55,8 @@
 //! it was ever given a key of such a name ([`METHODS`]). While it wasn't, nobody looks.
 
 use super::hash::{Hashes, Keyed};
-use super::{same, Key};
-use crate::value::Value;
+use super::{by_words, same, Key};
+use crate::value::{Text, Value};
 
 /// A bucket that holds nothing.
 const FREE: u64 = 0;
@@ -73,6 +73,9 @@ const HANDFUL: usize = 16;
 /// most half full. In one of four billion keys whose hashes are chance, the longest run
 /// is some 115 buckets.
 const LONG: usize = 256;
+
+/// The longest key that [`by_words`] compares.
+const SHORT: usize = 16;
 
 /// The most places a block has: a bucket keeps a place and one in half
 /// a word.
@@ -241,8 +244,33 @@ impl<S: Hashes> Table<S> {
     /// The bucket of `key`, whose hash is `hash`, and its entry's place;
     /// or the free bucket the walk ended at, which is where a bucket for
     /// the key goes.
+    ///
+    /// Nearly every key is short, and then two words of it say whether it's the one, with
+    /// nothing called ([`by_words`]). So whoever looks for one saves no register for a call
+    /// that isn't made. (That half of the hash is the same says already that it is, but for one
+    /// in four billion: the last byte isn't asked first, as it is where there's no hash.)
     #[inline(always)]
     fn find(&self, key: &str, hash: u64) -> Result<(usize, usize), usize> {
+        if key.len() > SHORT {
+            return self.find_long(key, hash);
+        }
+        let key = key.as_bytes();
+        self.walk(hash, |have| {
+            let have = have.as_bytes();
+            have.len() == key.len() && by_words(have, key) == Some(true)
+        })
+    }
+
+    /// [`Table::find`] of a key whose bytes the C library compares.
+    #[inline(never)]
+    fn find_long(&self, key: &str, hash: u64) -> Result<(usize, usize), usize> {
+        self.walk(hash, |have| same(have, key))
+    }
+
+    /// [`Table::find`], where `is_it` says of a key with the right half of a hash whether it's
+    /// the one.
+    #[inline(always)]
+    fn walk(&self, hash: u64, is_it: impl Fn(&Key) -> bool) -> Result<(usize, usize), usize> {
         let part = part(hash);
         let index = &*self.index;
         let mask = index.len().wrapping_sub(1);
@@ -258,7 +286,7 @@ impl<S: Hashes> Table<S> {
             if (b >> 32) as u32 == part {
                 let place = place_of(b);
                 if let Some((Some(have), _)) = self.entries.get(place) {
-                    if same(have, key) {
+                    if is_it(have) {
                         return Ok((at, place));
                     }
                 }
@@ -286,10 +314,7 @@ impl<S: Hashes> Table<S> {
     /// The place of `key`, by its hash and a walk of the index.
     #[inline(always)]
     fn seek(&self, key: &str) -> Option<usize> {
-        match self.find(key, self.hasher.hash(key)) {
-            Ok((_, place)) => Some(place),
-            Err(_) => None,
-        }
+        self.place(key).ok()
     }
 
     /// Whether a key came in that is the name of a method of maps. It may be gone again.
@@ -362,18 +387,11 @@ impl<S: Hashes> Table<S> {
     /// there where the key was. A new key goes at the block's end.
     #[inline(never)]
     pub(super) fn insert_full(&mut self, key: Key, value: Value) -> (usize, Option<Value>) {
-        let hash = self.hasher.hash(&key);
-        match self.find(&key, hash) {
-            Ok((_, place)) => {
-                let old = self
-                    .entries
-                    .get_mut(place)
-                    .map(|(_, slot)| std::mem::replace(slot, value));
-                (place, old)
-            }
+        match self.place(&key) {
+            Ok(place) => (place, self.replace(place, value)),
             // The walk that did not find the key ended where its bucket
             // goes: nothing is walked twice.
-            Err(free) => (self.push(key, value, hash, free), None),
+            Err((hash, free)) => (self.push(key, value, hash, free), None),
         }
     }
 
@@ -381,6 +399,35 @@ impl<S: Hashes> Table<S> {
     #[inline]
     pub(super) fn insert(&mut self, key: Key, value: Value) -> Option<Value> {
         self.insert_full(key, value).1
+    }
+
+    /// [`Table::insert`] for who holds the key and goes on holding it: it is shared only where
+    /// it's new.
+    #[inline(never)]
+    pub(super) fn set(&mut self, key: &Key, value: Value) -> Option<Value> {
+        match self.place(key) {
+            Ok(place) => self.replace(place, value),
+            Err((hash, free)) => {
+                self.push(Text::clone(key), value, hash, free);
+                None
+            }
+        }
+    }
+
+    /// The place of `key`, which has `first` there from now on if it isn't in the table yet.
+    #[inline(never)]
+    pub(super) fn place_or_put(&mut self, key: &Key, first: Value) -> usize {
+        match self.place(key) {
+            Ok(place) => place,
+            Err((hash, free)) => self.push(Text::clone(key), first, hash, free),
+        }
+    }
+
+    /// `value` for the one at `place`, which is given back.
+    #[inline(always)]
+    fn replace(&mut self, place: usize, value: Value) -> Option<Value> {
+        let (_, slot) = self.entries.get_mut(place)?;
+        Some(std::mem::replace(slot, value))
     }
 
     /// A key the table does not hold, put at the block's end: its place.
@@ -391,6 +438,16 @@ impl<S: Hashes> Table<S> {
         let hash = self.hasher.hash(&key);
         let free = self.room(part(hash));
         self.push(key, value, hash, free)
+    }
+
+    /// The place of `key`; or its hash, and the free bucket that is for it.
+    #[inline(always)]
+    fn place(&self, key: &str) -> Result<usize, (u64, usize)> {
+        let hash = self.hasher.hash(key);
+        match self.find(key, hash) {
+            Ok((_, place)) => Ok(place),
+            Err(free) => Err((hash, free)),
+        }
     }
 
     /// The entry at the block's end, and its bucket at `free`, the free
@@ -793,6 +850,23 @@ impl<S: Hashes> Table<S> {
 mod tests {
     use super::*;
     use std::hash::{BuildHasher, Hasher, RandomState};
+
+    /// Whoever writes by a key has one search for the key and its place, and shares the text
+    /// only where it's new.
+    #[test]
+    fn a_key_is_put_where_it_was_looked_for() {
+        let mut t = Table::<Keyed>::with_capacity(0);
+        let key = Key::from("customer 7");
+        assert_eq!(t.place_or_put(&key, Value::Null), 0);
+        assert_eq!(t.place_or_put(&key, Value::Int(1)), 0);
+        assert!(matches!(t.get(&key), Some(Value::Null)));
+        assert!(matches!(t.set(&key, Value::Int(2)), Some(Value::Null)));
+        assert!(t.set(&Key::from("other"), Value::Int(3)).is_none());
+        assert!(matches!(t.set(&key, Value::Int(4)), Some(Value::Int(2))));
+        assert!(matches!(t.get("other"), Some(Value::Int(3))));
+        assert_eq!(t.len(), 2);
+        t.sound().expect("sound");
+    }
 
     /// A hash a test chooses, so that keys meet in the index the way the
     /// test wants, the same in every run.
