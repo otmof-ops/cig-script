@@ -31,6 +31,8 @@ Objects that went through the same keys share them, wherever they are in the tex
 
 The end of a string is looked for sixteen bytes at a time, and in long ones sixty-four: with SSE2 on x86-64 and NEON on aarch64, which no processor of the two is without, and in words of eight bytes elsewhere. A number of up to seven digits is read in a few steps with no loop.
 
+(Since 31 December 2026.) A string with escapes in it is put together piece by piece, and between two escapes there are mostly few characters. Each piece was a call of the C library's `memcpy`, which takes longer to choose its way than to copy them. Now sixteen bytes are copied at a time, and what isn't the piece's is cut off again. Where the sixteenth byte is in the middle of a character, the piece goes by its length as before. So whatever is copied is text, and nobody has to look at it again. (With a buffer of bytes every piece could go that way. But then the whole string is checked for being text at the end, and one with a character outside of ASCII took a tenth more instructions.)
+
 ### 4. Numbers by whole numbers
 
 The digits of a number are read once, as one whole number, and what else there is to it is a power of ten. Zeros in front are no digits.
@@ -100,6 +102,7 @@ A parse holds as much memory at its peak as before or less, 2 to 4 MB less for a
 - **One list for all that is known of the keys,** which doubles when it is full. It takes 3% fewer instructions, and up to 4 MB more at the peak where a text has hundreds of kinds of objects.
 - **A shape's own keys as the guess** instead of the text before them. It would have to look at the comma, the quotes, the colon and the blanks each time, and at which keys need escapes.
 - **Reading by an index of all quotes and brackets first,** as simdjson does. It is made for texts of which little is wanted. We make every value, and for rows the heap has a quarter of the time by now, and dropping the values an eighth.
+- **Short words that came before as one text** (2026-12-31). Data says the same words over and over, and each is a text of its own. Built and measured: a table of 128 places for texts of up to sixteen bytes, asked as long as enough of them come again. A program that reads, changes and writes 300 people took 473,000 cycles a pass with it and 461,000 without. A text of its own costs some 40 cycles, and looking for one among the last ones, holding it and letting it go costs as much. Taken out.
 - **AVX2 where the processor has it.** It would have to be asked for at run time, and gives something for long strings only.
 
 ## What it costs

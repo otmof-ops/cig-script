@@ -46,11 +46,25 @@ The countdown the fast arms keep runs to the lesser of two points: the budget's 
 - **It is armed in one place,** where `cig run` starts a script's module on the VM, and only for a module the tin keeps: not by the interpreter's constructor, not for the tree-walker, a compiled program, a REPL, `cig __feedback`, a run `CIG_INTERNAL_FEEDBACK` records, a dry run, with the setting off, or with raised rights. (What a burn returns in a dry run stands in for an answer, so what such a run sees is not what the script's runs see.) When the script's own work has ended the point is let go, so a chain lit by name and a rollback's compensations are not sampled.
 - **Counted on 2026-12-23,** in user instructions: a run that takes no sample executes under 100 instructions more with the setting on than with it off (33 as the median of 30 paired counts); the fast loops are the same machine code in the build with sampling and the build before it, function by function, but for 105 displacements (the interpreter's struct is 64 bytes longer); one sample costs a run 633 to 662 instructions (a loop that calls, a loop at the top level, a loop inside a called function), the way out of the fast loop and back into it included; a run with a warm function pays 39,000 to 44,000 instructions once for the read of its kept profile and the comparison at its end.
 
+**Amended 31 December 2026: the first samples lie close together.** A run asks a compiler some milliseconds after it began (record 0015). 16,381 steps are a fifth of a millisecond in a script that computes, and two in one that puts texts together. So the question knew of 36 samples at the most, and of one loop or two. What else was hot came with a second one, a whole compile later. Now the first sample comes after 16,381 steps as before, the next 288 lie 2,039 steps apart, and from there on it's 16,381 again. Both are primes.
+
+- **A sample counts for the steps before it,** in units of 2,039: one of the first ones counts one, and any other eight. The profile's head says 2,039, so what a compiler reads in it stands for as many steps as it did.
+- **A function is warm when its samples count four.** Then a run looks at it (record 0003), and names it in a question that it asks while it runs.
+- **A run that ends and has asked nothing keeps a profile only where a function's samples count 32:** 65,000 steps, as before. Most scripts have no such function, and a profile is a file to write, and to read in the next run.
+- **All of it is still a number of steps.** The same run takes the same samples, however fast or busy the machine is.
+
 ### 2. Native code takes no sample
 
 Native code is given the distance to the budget's end, as today, and never the distance to a sample point: it cannot tell the two apart, and the runtime treats a budget that ran out early as an error. So native code runs through sample points. The steps it counted arrive in bulk, and the next `steps` the interpreter runs finds the count past the sample point and takes **one** sample, for the function on top; the next point is set from the count, so a long stretch of native code is one sample and not a run of them. A stretch of native code is therefore under-sampled: a limit, stated. (Only a compiled program has native code today, and section 3 keeps those out; the limit will matter when code compiled from a profile runs under `cig run`.)
 
 **Amended 2026-12-23.** It matters now, and one sample for a stretch was one too many. The interpreter's next `steps` is the caller's, so a loop that calls a compiled function looked as hot as that function is, up to a thousand times what it runs itself, and the next profile was judged on that. The steps native code counts lead to no sample: the point moves on by them (`Interp::sample_is_the_vms`), and a sample falls where a quantum of the VM's own steps ends. What runs as machine code is known to be compiled and is not looked for again.
+
+**Amended 31 December 2026: what the steps say nothing of is counted.** Two kinds of code had no sample however hot they were, and stayed on the bytecode for good:
+
+- **A function that counts no step.** `pack(p) => [p.city, p.name]` is one expression. As a sort key it is called 200,000 times in a run, and the count of steps stands still. Now each call that a builtin has the bytecode make counts as a step would. At each quantum of them the function takes a sample, at its first instruction, and a recording lasts as many calls as it lasts steps. The profile has the number of calls. Where the script calls such a function itself, the samples of its caller say how often, and a compiler reads it there.
+- **A loop that only calls what is hot.** `for i in 0..20000 { advance(0.01) }` counts two steps a turn, and `advance` counts 167. So `advance` became machine code, and the loop had two samples and stayed bytecode. Each of its turns went into machine code from there, which takes some 850 instructions, and 220 where the function has a typed entry. Machine code calls machine code in thirty. Now the VM counts these calls, each at its own instruction. One that was made 4,096 times in a run is in the profile of the function that makes it, and the next build has that function too.
+
+Neither costs much. A call of the first kind takes one comparison more, and they are added up once for all that a builtin makes in one go: `[1, 2, 3].map(f)` takes 1.01 of the instructions it took. The second is one addition beside 220 instructions or more.
 
 ### 3. Only `cig run` samples
 
@@ -126,6 +140,7 @@ Counted on 2026-12-22 on the prototype, which had no settling: in 200 runs of ci
 ### 8. What is kept for a function
 
 - **The most samples a run took in it, as a power-of-two bucket.** A merge of two profiles is a maximum, so two runs merging in either order agree, and a run that does not write (because it took fewer samples than the kept maximum) loses nothing.
+- **How often it ran an instruction that section 2 counts,** as such a bucket too: a call that went into machine code, and the first instruction of a function that counts no step.
 - **Its recorded sites** as decision 0003 names them.
 - **Nothing a script computed.** No value, no string, no map. Tags (see decision (i), record 0005), shapes, function indices and counts only.
 
@@ -178,7 +193,7 @@ As first written the sweep also removed a profile "of another build". A profile 
 - **Sums of samples across runs.** Either a write at every sampled run (which section 7 avoids) or a count that silently caps, which a compiler reader cannot tell from a hot function.
 - **A profile that says which module it is for by `cig`'s build digest,** as the module cache's key does. No other executable can compute that digest. The module's own hash says it to anyone.
 - **A MAC under the tin's master key.** That key is loaded only by a run that burns; the module cache keeps a key file of its own for that reason, and the profile does the same.
-- **Hit counts a site.** A write at every execution; hotness is a function's, from samples.
+- **Hit counts a site.** A write at every execution; hotness is a function's, from samples. (Calls that go from the bytecode into machine code have one since: section 2.)
 - **Sampling under a compiled program.** A compiled program's profile is the profile from its `cig run`; samples under the program would be a second source and a second format cherry would have to merge.
 
 ## What would change it
