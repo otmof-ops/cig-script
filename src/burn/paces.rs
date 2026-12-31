@@ -191,7 +191,14 @@ pub(crate) fn choose(module: &[u8; 32], build: &Build, times: impl FnOnce() -> b
 }
 
 /// A run that was timed has ended.
-pub(crate) fn add(module: &[u8; 32], choice: &Choice, sample: Sample) -> io::Result<()> {
+///
+/// `by_parts` is what the run would have been on the bytecode, by the parts of it that were.
+pub(crate) fn add(
+    module: &[u8; 32],
+    choice: &Choice,
+    sample: Sample,
+    by_parts: Option<Sample>,
+) -> io::Result<()> {
     let asked = RefCell::new(BTreeMap::new());
     let capacity = |core: u16| {
         *asked
@@ -200,7 +207,7 @@ pub(crate) fn add(module: &[u8; 32], choice: &Choice, sample: Sample) -> io::Res
             .or_insert_with(|| capacity(core))
     };
     keep(module, |record| {
-        record.add_among(choice, sample, now(), &capacity, KINDS)
+        record.add_among(choice, (sample, by_parts), now(), &capacity, KINDS)
     })
 }
 
@@ -228,6 +235,10 @@ fn now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
 }
+
+/// A millisecond by the clocks here: nanoseconds, or the cycles of a processor of 3 GHz where
+/// it is cycles they count. For how long something waits, and for no verdict.
+pub(crate) const A_MILLISECOND: u64 = if cfg!(windows) { 3_000_000 } else { 1_000_000 };
 
 /// One draw out of two. Without a random number the native code is taken,
 /// as it is by a run that times nothing: the trial then goes by which path
@@ -284,6 +295,7 @@ pub(crate) fn sample(steps: u64) -> Option<Sample> {
             steps,
             nanos: seconds.checked_mul(1_000_000_000)?.checked_add(nanos)?,
             core: u16::try_from(core).ok()?,
+            reckoned: false,
         })
     }
     #[cfg(target_os = "macos")]
@@ -301,6 +313,7 @@ pub(crate) fn sample(steps: u64) -> Option<Sample> {
             steps,
             nanos: seconds.checked_mul(1_000_000_000)?.checked_add(nanos)?,
             core: kinds::here()?,
+            reckoned: false,
         })
     }
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -326,6 +339,7 @@ pub(crate) fn sample(steps: u64) -> Option<Sample> {
             steps,
             nanos: cycles,
             core: classes::core_of(at.Group, at.Number)?,
+            reckoned: false,
         })
     }
     #[cfg(not(any(
@@ -731,6 +745,7 @@ mod tests {
             steps: 100_000,
             nanos: micros * 1000,
             core: 0,
+            reckoned: false,
         }
     }
 
@@ -776,7 +791,7 @@ mod tests {
         ] {
             let choice = choose(&MODULE, &BUILD, || true);
             assert!(choice.timed);
-            add(&MODULE, &choice, took(1000)).unwrap();
+            add(&MODULE, &choice, took(1000), None).unwrap();
             assert_eq!(read(&MODULE).unwrap().standing().stage, stage);
             let open = u64::from(stage == Stage::Checking);
             assert_eq!(so_far(), SoFar { open, slower: 0 });
@@ -840,7 +855,7 @@ mod tests {
                     for k in 0..40 {
                         let choice = choose(&MODULE, &BUILD, || true);
                         // Two paces no look tells apart.
-                        let _ = add(&MODULE, &choice, took(3000 + (n * 7 + k) % 5));
+                        let _ = add(&MODULE, &choice, took(3000 + (n * 7 + k) % 5), None);
                         // On Windows a file that is just being replaced
                         // cannot be opened, and a run that meets that
                         // knows of no record, as its script's first does.
@@ -1163,7 +1178,13 @@ mod tests {
                     if choice.timed {
                         let run = on(native, 200);
                         assert_eq!(choice.path, Runs::Native);
-                        record.add_among(&choice, run, 1000, &|kind| number_of(kind), kinds);
+                        record.add_among(
+                            &choice,
+                            (run, None),
+                            1000,
+                            &|kind| number_of(kind),
+                            kinds,
+                        );
                     }
                 }
             }
@@ -1180,7 +1201,7 @@ mod tests {
                 let choice = record.choose(&BUILD, 1000, || true, || true);
                 record.add_among(
                     &choice,
-                    on(kind, 200),
+                    (on(kind, 200), None),
                     1000,
                     &|k| number_of(k),
                     Kinds::Apart,

@@ -454,6 +454,29 @@ pub(crate) fn same_marks(had: &Function, has: &Function) -> bool {
     had.closed == has.closed && had.lost == has.lost && left(had) == left(has)
 }
 
+/// A function is warm in `now` that was not in `was`, or calls machine code from its bytecode
+/// all the time, which it has a place for and no sample: a compiler that knew only `was` left
+/// it out, or could not tell what it does. Or machine code of one lost, and `was` has no such
+/// mark: the build that is made next has what that one was made without.
+///
+/// `outside` are the calls that a function without machine code made into it all the time
+/// ([`crate::vm::feedback::Found::outside`]). It may have been warm in `was` by its samples, but
+/// if that doesn't tell of the call, the compiler took what it does for the callee's.
+pub(crate) fn has_more(was: &Profile, now: &Profile, outside: &[(u32, u32)]) -> bool {
+    let is_hot = |f: &Function| f.bucket > Bucket::Reached || !f.loops.is_empty();
+    let is_more = |f: &Function| {
+        let had = was.functions.iter().find(|had| had.index == f.index);
+        let was_hot = had.is_some_and(is_hot);
+        let had_lost = had.is_some_and(|had| same_marks(had, f));
+        (is_hot(f) && !was_hot) || (f.marked() && !had_lost)
+    };
+    let is_told = |&(func, pc): &(u32, u32)| {
+        let had = was.functions.iter().find(|had| had.index == func);
+        had.is_some_and(|had| had.loops.iter().any(|call| call.pc == pc))
+    };
+    now.functions.iter().any(is_more) || !outside.iter().all(is_told)
+}
+
 /// What a run's findings come to, held against the profile it read.
 pub(crate) struct Outcome {
     /// Keeping them would change the file: what [`keep`] would make of the
@@ -513,7 +536,7 @@ const RUNS: u64 = 16;
 /// `bytes` worth asking a compiler about, as the bucket a profile keeps
 /// them in.
 ///
-/// Two to that many samples are as many quanta of steps, and a run cannot
+/// Two to that many counts are as many quanta of steps, and a run cannot
 /// save more than [`SAVED_A_STEP`] of each. The floor is where [`RUNS`]
 /// runs of that pay for the question: below it the answer is no whatever
 /// the compiler finds, and the question alone would cost more than the
@@ -525,7 +548,7 @@ pub(crate) fn ask_bucket(bytes: usize) -> u8 {
         .saturating_mul(bytes)
         .saturating_add(QUESTION);
     let a_sample = RUNS * feedback::QUANTUM * SAVED_A_STEP;
-    let least = u64::from(feedback::WARM).ilog2() as u8;
+    let least = u64::from(feedback::KEPT).ilog2() as u8;
     let mut bucket = least;
     while bucket < 63 && a_sample.saturating_mul(1 << bucket) < question {
         bucket += 1;
@@ -546,6 +569,15 @@ const ASKING_A_BYTE: u64 = 1_500;
 /// What a step of bytecode takes, in cycles: 41 over the 25 benchmark programs
 /// all together, 61 in the median one.
 const A_STEP: u64 = 50;
+
+/// What a run's samples count when it asks for the first time, where the compiler has a
+/// processor to itself: 225,000 steps of its bytecode, some three milliseconds.
+///
+/// What the question takes is that processor's time, so [`asks_after`] says nothing here. It's a
+/// measured number (decision 0015, section 2). A run that asks after 75,000 or 150,000 steps
+/// gets no machine code from some scripts, since what has run of them by then wouldn't pay for
+/// it, and has to ask again. One that asks after 600,000 has waited for nothing.
+pub(crate) const ASKS_BESIDE_AFTER: u64 = 110;
 
 /// The samples of its bytecode a run takes before it asks a compiler while it
 /// still runs (decision 0015), for a script of `bytes`.
@@ -1694,6 +1726,68 @@ pub(crate) mod tests {
     /// read, where what it found changes nothing of that profile but
     /// which functions are settled.
     #[test]
+    fn a_profile_has_more_than_another_where_a_function_turned_warm() {
+        let has_more = |was: &Profile, now: &Profile| super::has_more(was, now, &[]);
+        let of = |functions: &[(u32, Bucket)]| {
+            let functions = functions.iter();
+            found(
+                functions
+                    .map(|(index, bucket)| Function::new(*index, *bucket))
+                    .collect(),
+            )
+        };
+        let (cold, warm, hot) = (Bucket::Reached, Bucket::Samples(2), Bucket::Samples(9));
+        let was = of(&[(1, warm), (2, cold)]);
+        // Hotter is no more, nor is one that was only reached.
+        assert!(!has_more(&was, &was));
+        assert!(!has_more(&was, &of(&[(1, hot), (2, cold), (3, cold)])));
+        assert!(has_more(&was, &of(&[(1, warm), (2, warm)])));
+        assert!(has_more(&was, &of(&[(1, warm), (4, warm)])));
+        assert!(!has_more(&of(&[(1, warm), (4, hot)]), &was));
+        // One that calls machine code all the time has a place for that and no sample. In a warm
+        // function a place is no more: that one was asked about.
+        let calling = |index: u32| {
+            let mut now = was.clone();
+            now.functions.retain(|f| f.index != index);
+            let mut f = Function::new(index, if index == 1 { warm } else { cold });
+            f.loops.push(Loop { pc: 7, bucket: 13 });
+            now.functions.push(f);
+            now
+        };
+        assert!(has_more(&was, &calling(2)));
+        assert!(has_more(&was, &calling(3)));
+        assert!(!has_more(&was, &calling(1)));
+        assert!(!has_more(&calling(2), &calling(2)));
+        // Its machine code lost: at a place that is new, or once more. How often doesn't matter.
+        let lost = |lost: u8, closed: &[u32], left: &[(u32, u8)]| {
+            let mut now = was.clone();
+            let f = &mut now.functions[0];
+            (f.lost, f.closed) = (lost, closed.to_vec());
+            let left = left.iter();
+            f.left = left
+                .map(|(pc, count)| Left {
+                    pc: *pc,
+                    count: *count,
+                })
+                .collect();
+            now
+        };
+        let one = lost(0, &[], &[(7, 1)]);
+        assert!(has_more(&was, &one) && !has_more(&one, &one));
+        assert!(!has_more(&one, &lost(0, &[], &[(7, 9)])));
+        assert!(has_more(&one, &lost(0, &[], &[(7, 1), (9, 1)])));
+        assert!(has_more(&was, &lost(1, &[7], &[])));
+        assert!(has_more(&lost(1, &[7], &[]), &lost(2, &[7], &[])));
+        // Warm by its samples when it was asked about, and since then it called machine code all
+        // the time, which nobody knew.
+        let outside = |at: &[(u32, u32)]| super::has_more(&was, &calling(1), at);
+        assert!(outside(&[(1, 7)]) && !outside(&[]));
+        let known = calling(1);
+        assert!(!super::has_more(&known, &known, &[(1, 7)]));
+        assert!(super::has_more(&known, &known, &[(1, 7), (1, 9)]));
+    }
+
+    #[test]
     fn a_run_that_agrees_with_its_kept_profile_is_told_so() {
         let ask = 4;
         let agreed = |kept: &Profile, found: &Profile| outcome(Some(kept), found, ask).agreed;
@@ -1751,11 +1845,11 @@ pub(crate) mod tests {
     /// they do not.
     #[test]
     fn a_longer_script_asks_only_about_a_hotter_function() {
-        assert_eq!(1 << ask_bucket(0), feedback::WARM, "as warm as a kept one");
-        assert_eq!(ask_bucket(4 << 10), 2);
-        assert_eq!(ask_bucket(75_000), 2);
-        assert_eq!(ask_bucket(80_000), 3);
-        assert_eq!(ask_bucket(1_000_000), 6);
+        assert_eq!(1 << ask_bucket(0), feedback::KEPT, "as warm as a kept one");
+        assert_eq!(ask_bucket(4 << 10), 5);
+        assert_eq!(ask_bucket(74_000), 5);
+        assert_eq!(ask_bucket(80_000), 6);
+        assert_eq!(ask_bucket(1_000_000), 9);
         // Past any script: no overflow, and no function so hot.
         assert!(ask_bucket(usize::MAX) > 30);
         let mut last = 0;
@@ -1766,7 +1860,7 @@ pub(crate) mod tests {
             let question = QUESTION + QUESTION_A_BYTE * bytes as u64;
             let saved = |bucket: u8| (RUNS * feedback::QUANTUM * SAVED_A_STEP) << bucket;
             assert!(saved(ask) >= question, "{bytes}");
-            assert!(ask == 2 || saved(ask - 1) < question, "{bytes}");
+            assert!(ask == 5 || saved(ask - 1) < question, "{bytes}");
         }
     }
 
@@ -1774,20 +1868,20 @@ pub(crate) mod tests {
     /// will: a longer script later, and never before a function can be warm.
     #[test]
     fn a_run_asks_once_it_has_taken_as_long_as_the_question_will() {
-        assert_eq!(asks_after(0), 36);
-        assert_eq!(asks_after(2_000), 40);
-        assert_eq!(asks_after(1_000_000), 1_868);
+        assert_eq!(asks_after(0), 294);
+        assert_eq!(asks_after(2_000), 323);
+        assert_eq!(asks_after(1_000_000), 15_007);
         assert!(asks_after(usize::MAX) > 1 << 40);
         // On one processor by what there is to compile: 23 instructions are fewer samples than
         // the least for any script, 200 are some 45 milliseconds, and nothing is no wait.
-        assert_eq!([0, 23, 200].map(asks_alone_after), [0, 28, 244]);
+        assert_eq!([0, 23, 200].map(asks_alone_after), [0, 225, 1_961]);
         assert!(asks_alone_after(u64::MAX) > 1 << 40);
         let mut last = u64::from(feedback::WARM);
         for bytes in (0..2_000_000).step_by(997) {
             let after = asks_after(bytes);
             assert!(after >= last, "{bytes}");
             last = after;
-            let ran = |samples: u64| samples * feedback::QUANTUM * A_STEP;
+            let ran = |counts: u64| counts * feedback::QUANTUM * A_STEP;
             let takes = ASKING + ASKING_A_BYTE * bytes as u64;
             assert!(ran(after) <= takes && ran(after + 1) > takes, "{bytes}");
         }
