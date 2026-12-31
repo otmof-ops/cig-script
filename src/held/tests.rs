@@ -81,13 +81,10 @@ fn a_block_is_a_head_and_its_values() {
     // A part is another name for the end of a head, as long as that.
     let made = New::<AList>::with_room(3);
     assert_eq!(std::mem::size_of_val(&*made), size_of::<PartHead<AList>>());
-    assert_eq!(
-        std::mem::size_of_val(&made.row),
-        size_of::<RowHead<usize>>()
-    );
+    assert_eq!(std::mem::size_of_val(&made.row), size_of::<OfAList>());
     let map = NewEntries::with_room(3);
     assert_eq!(std::mem::size_of_val(&*map), size_of::<PartHead<AMap>>());
-    assert_eq!(std::mem::size_of_val(&map.row), size_of::<RowHead<u32>>());
+    assert_eq!(std::mem::size_of_val(&map.row), size_of::<OfAMap>());
     // What is asked for and goes in lies in it, and no more than that.
     for (room, own) in [
         (0, false),
@@ -117,12 +114,20 @@ fn native_code_finds_a_list_and_a_map_by_their_words() {
         let more = made.clone();
         let at = List::address(&made);
         assert_eq!(word(at, block::COUNT), 2);
-        assert_eq!((word(at, block::BUSY), block::STATE - block::BUSY), (0, 4));
+        // (`busy` and who captured it are zero, and so is a list's state but for its own room.)
+        assert_eq!(
+            word(at, block::BUSY),
+            (own as u64) << 48 << block::OWN_SHIFT
+        );
         let reading = more.borrow();
         assert_ne!(word(at, block::BUSY), 0);
         assert_eq!(word(at, block::LIST_ITEMS), reading.as_ptr() as u64);
         assert_eq!(word(at, block::LIST_LEN), 3);
-        assert_eq!(word(at, block::LIST_ROOM), reading.capacity() as u64);
+        // How much room there is lies in the upper half of the last word, and in front of it how
+        // many whole numbers, floats and bools there are: none.
+        assert_eq!(word(at, block::LIST_INTS), 0);
+        let room = (reading.capacity() as u64) << 32;
+        assert_eq!((block::LIST_ROOM, word(at, 40)), (44, room));
         if own == 4 {
             assert_eq!(word(at, block::LIST_ITEMS), (at + block::VALUES) as u64);
         }
@@ -130,7 +135,7 @@ fn native_code_finds_a_list_and_a_map_by_their_words() {
         let changing = more.borrow_mut();
         assert_ne!(word(at, block::BUSY), 0);
         drop(changing);
-        assert_eq!(word(at, block::BUSY), 0);
+        assert_eq!(word(at, block::BUSY) as u32, 0);
     }
     let mut made = Entries::with_capacity(2);
     made.add_field("x", Value::Int(7));
@@ -408,16 +413,48 @@ fn holders_that_functions_have_are_counted_beside_the_others() {
     goes(three);
 }
 
+/// Whoever keeps a block's memory when its last holder has gone finds in it how large it is.
+#[test]
+fn a_block_whose_values_are_gone_still_says_how_much_room_it_has() {
+    fn holds<K: Kind>(own: usize, new: New<K>) {
+        let at = ManuallyDrop::new(new).0.at;
+        // SAFETY: this was the one holder, and it isn't used again. So what is in the block is
+        // dropped once, here, and the block is given back once.
+        unsafe {
+            at.part().drop_in_place();
+            assert_eq!((*at.part()).row.head.own(), own);
+            dealloc(at.0.as_ptr().cast(), layout::<K>(own));
+        }
+        drops::one_less();
+    }
+    let (word, ours) = text("ours");
+    let before = living();
+    for own in [0, 1, 2, OWN] {
+        holds(own, list(own, &[word.clone(), Value::Int(1)]));
+        let mut map = New::<AMap>::with_room(own);
+        map.push_value(word.clone());
+        holds(own, map);
+    }
+    assert_eq!((Text::count(&ours), living()), (2, before));
+}
+
 /// Nobody gives a block a state yet. One that has one is read like any other. Whoever
 /// wants to change it comes to the door, by each of the ways there are, and the VM's
 /// loops leave it alone.
 #[test]
 fn a_block_with_a_state_is_changed_by_no_way_but_the_door() {
     use cig_native::block::{LENDS, WALKED};
+    // How much room the block has is said there at all times, so that stays as it is.
+    fn state_of(one: &List) -> &Cell<u16> {
+        // SAFETY: nobody has the list to change it as long as one of these is there.
+        unsafe { one.at.state() }
+    }
     let mut one = List::from(list(1, &[Value::Int(1)]));
-    for state in [WALKED, LENDS] {
+    let room = state_of(&one).get();
+    assert_eq!(room, 1 << block::OWN_SHIFT);
+    for state in [WALKED, LENDS].map(|bit| room | bit) {
         // Whoever sets one is a reader too.
-        one.at.state().set(state);
+        state_of(&one).set(state);
         one.at.busy().set(1);
         assert_eq!(shown(&one.borrow()), ["1"]);
         assert!(one.plain_mut().is_none());
@@ -430,13 +467,13 @@ fn a_block_with_a_state_is_changed_by_no_way_but_the_door() {
             let said = catch_unwind(AssertUnwindSafe(|| way(&mut one))).expect_err("the door");
             let said = said.downcast::<String>().expect("words");
             assert!(said.contains("has the state"), "{said}");
-            assert_eq!((one.at.busy().get(), one.at.state().get()), (1, state));
+            assert_eq!((one.at.busy().get(), state_of(&one).get()), (1, state));
         }
         // Somebody else who reads it is the error it always was.
         let reading = one.borrow();
         assert!(one.try_borrow_mut().is_err());
         drop(reading);
-        one.at.state().set(0);
+        state_of(&one).set(room);
         assert!(one.try_borrow_mut().is_err() && List::get_mut(&mut one).is_none());
         one.at.busy().set(0);
         one.borrow_mut().push(Value::Int(2));
@@ -799,7 +836,10 @@ fn a_queue_goes_as_a_vector_does_through_any_history() {
     for history in 0..histories {
         let many = [0, 3, OWN - 1, OWN, OWN + 1, 60, 200][history % 7];
         let many = if cfg!(miri) { many.min(40) } else { many };
-        let held = List::from(list(many % 5, &[]));
+        let own = many % 5;
+        let held = List::from(list(own, &[]));
+        // Who captured it is said right beside what the row says of itself.
+        let captured = (history % 2 == 0).then(|| List::captured(&held));
         let mut model: Vec<Value> = Vec::new();
         for n in 0..many {
             let value = if n % 3 == 0 {
@@ -898,10 +938,19 @@ fn a_queue_goes_as_a_vector_does_through_any_history() {
             }
             assert_eq!(row.len(), model.len());
             assert!(row.capacity() >= row.len() && (row.gone() == 0 || row.capacity() > 0));
+            // How much room the block has stays as it was. Beside it the state says whether a
+            // place in front is free, and nothing else. No list has anything but values.
+            let is_gone = if row.gone() > 0 { block::GONE } else { 0 };
+            let state = (own as u16) << block::OWN_SHIFT | is_gone;
+            assert_eq!(row.row().state_and_flat(), (state, [0; 3]));
             drop(row);
             if step % 7 == 0 || step + 1 == steps {
                 assert_eq!(shown(&held.borrow()), shown(&model), "{history} {step}");
             }
+        }
+        if let Some(captured) = captured {
+            assert_eq!((held.at.count().get(), held.at.functions()), (1, 1));
+            List::captured_once_less(&captured);
         }
         drop((held, model));
         assert_eq!(

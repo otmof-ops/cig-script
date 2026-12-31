@@ -8,12 +8,14 @@
 //! A stage `c` program is a stage `b` program with a `native` section:
 //! machine code for some of its functions. This module finds the
 //! section ([`Source::of`]) and, when a run first calls one of the
-//! script's functions, loads it ([`Source::load`]): reads it, checks it,
-//! maps its code and makes the mapping callable. On Linux the code is
-//! mapped from the program's own file, where it lies. On Windows and
-//! macOS the bytes that were read and checked are copied into memory
-//! nothing outside the process can write
-//! ([`cig_native::Mapped::of_bytes`]), and the file is not mapped at
+//! script's functions, loads it ([`Source::load`]). On Linux that reads
+//! the section's tables and no code: the code is mapped from the
+//! program's own file, where it lies, a piece at a time, each when the
+//! first function in it is wanted, and each is read and checked first
+//! (section `pieces`, [`crate::pieces`]; decision 0051). On Windows and
+//! macOS the whole section is read and checked, and its code copied into
+//! memory nothing outside the process can write
+//! ([`cig_native::Mapped::of_bytes`]); the file is not mapped at
 //! all. Whatever stops that is an [`Unused`], and the program runs its
 //! bytecode: nothing a program does depends on its native code being
 //! used.
@@ -45,6 +47,8 @@
 
 use crate::burn::nativecache::Head;
 use crate::program::{Opened, Stage, NATIVE_SECTION};
+#[cfg(target_os = "linux")]
+use crate::{pieces::Pieces, program::Encoding};
 use cig_native::{Arch, Code, MapError, Mapped, Tables};
 use sha2::{Digest, Sha256};
 
@@ -150,6 +154,10 @@ enum Kind {
         offset: u64,
         len: u64,
         sha256: [u8; 32],
+        /// Where section `pieces` lies, by which the code is checked a piece
+        /// at a time. `None` where the program has none.
+        #[cfg(target_os = "linux")]
+        pieces: Option<Stored>,
     },
     /// An entry of the tin's native cache: its head, read and checked,
     /// which holds the rows its bodies are checked against and the path
@@ -157,10 +165,36 @@ enum Kind {
     Cached(Head),
 }
 
+/// Where a section's bytes lie in the image, and what the section table says
+/// they hash to.
+#[cfg(target_os = "linux")]
+struct Stored {
+    offset: u64,
+    len: u64,
+    sha256: [u8; 32],
+}
+
+#[cfg(target_os = "linux")]
+impl Stored {
+    /// Section `pieces` of `program`, where it has one that this cig reads.
+    fn pieces_of(program: &Opened) -> Option<Stored> {
+        let entry = program.loaded().entry(crate::pieces::SECTION)?;
+        let is_read =
+            entry.version == crate::pieces::VERSION && entry.encoding() == Some(Encoding::Stored);
+        let at = program.place(crate::pieces::SECTION).filter(|_| is_read)?;
+        Some(Stored {
+            offset: at.offset,
+            len: at.len,
+            sha256: at.sha256,
+        })
+    }
+}
+
 /// What a source loads to ([`Source::load`]).
 pub enum Loaded {
-    /// A stage `c` program's section, whole: its code, mapped and
-    /// callable, and its tables.
+    /// A stage `c` program's section: its code and its tables. The code is
+    /// mapped and can be called, or it comes when it's asked for
+    /// ([`Code::brings`]).
     Section(Code, Tables),
     /// An entry of the cache: its checked tables, its bodies one at a
     /// time, and its entries' unit.
@@ -501,6 +535,55 @@ fn read_image(
     Ok((body, tables))
 }
 
+/// A program's section of which only the tables are read: they lie behind the code, and
+/// section `pieces` has the hash of them and of each piece of the code. `fits` is asked of the
+/// tables before anything is mapped. The code comes a piece at a time from here on
+/// ([`Code::brings`]), but for the typed entries', which is there at once where there are any:
+/// one of them may call any other.
+#[cfg(target_os = "linux")]
+fn in_pieces(
+    file: std::fs::File,
+    (offset, len): (u64, u64),
+    pieces: &Stored,
+    fits: impl FnOnce(&Tables) -> Result<(), Unused>,
+) -> Result<Loaded, Unused> {
+    let read = |at, len| crate::program::read_at(&mut &file, at, len).map_err(Unused::Damaged);
+    let damaged = |what: &str| Unused::Damaged(what.to_string());
+    let body = read(pieces.offset, pieces.len)?;
+    if Sha256::digest(&body)[..] != pieces.sha256[..] {
+        return Err(damaged(
+            "section `pieces`' bytes do not match the sha256 in the section table",
+        ));
+    }
+    let pieces = Pieces::parse(&body, len).map_err(Unused::Damaged)?;
+    // No longer than the section: that was looked at.
+    let code = u64::from(pieces.code());
+    let end = read(offset.saturating_add(code), len.saturating_sub(code))?;
+    if !pieces.is_the_end(&end) {
+        return Err(damaged(
+            "its tables do not match their hash in section `pieces`",
+        ));
+    }
+    let tables = Tables::parse_end(&end, len).map_err(|e| Unused::Damaged(e.to_string()))?;
+    if tables.code_len != pieces.code() {
+        return Err(damaged("its code is not as long as section `pieces` says"));
+    }
+    fits(&tables)?;
+    let (mapped, lies) = Mapped::room_for(file, offset, code as usize).map_err(refused)?;
+    let piece = pieces.piece();
+    let is_right = Box::new(move |at: usize, bytes: &[u8]| pieces.are_right(at, bytes));
+    // SAFETY: what `Source::load` says of a program's section on Linux, word for word, but for
+    // the way from the program's head to the bytes: the head covers the section table, that has
+    // the sha256 of section `pieces` (checked above), and that has the hash of the tables
+    // (checked above) and of each piece of the code, which `is_right` is asked about before the
+    // piece is mapped. The mapping is compared with the bytes it was asked about.
+    let code = unsafe { mapped.arm_in_pieces(lies, &tables, piece, is_right) }.map_err(refused)?;
+    if !tables.entries.is_empty() {
+        code.brings_the_entries().map_err(refused)?;
+    }
+    Ok(Loaded::Section(code, tables))
+}
+
 /// The tables are for this machine and for the module this process
 /// runs: `module` is the module's hash and `arity` gives function `i`'s
 /// parameter count (`None` past the module's last function).
@@ -616,7 +699,8 @@ pub(crate) fn take_unloaded() -> Option<Unused> {
     UNLOADED.with(|kept| kept.borrow_mut().take())
 }
 
-fn refused(e: MapError) -> Unused {
+/// What a loader's error is to a run.
+pub(crate) fn refused(e: MapError) -> Unused {
     match e {
         MapError::Unsupported => Unused::Unsupported,
         MapError::Refused(e) => Unused::Refused(e.to_string()),
@@ -640,6 +724,8 @@ impl Source {
             offset: place.offset,
             len: place.len,
             sha256: place.sha256,
+            #[cfg(target_os = "linux")]
+            pieces: Stored::pieces_of(program),
         }))
     }
 
@@ -664,6 +750,7 @@ impl Source {
                 offset,
                 len,
                 sha256,
+                ..
             } => read_image(file, *offset, *len, sha256).map(|(_, tables)| of(&tables)),
             Kind::Cached(head) => Ok(of(head.tables())),
         }
@@ -722,9 +809,10 @@ impl Source {
     /// function the module does not have, or with another argument count
     /// than its function's.
     ///
-    /// A program's section is read, checked, mapped and made callable,
-    /// whole: on Linux from the program's own file, where it lies; on
-    /// Windows and macOS as a copy of the bytes that were checked
+    /// A program's section is read, checked, mapped and made callable:
+    /// on Linux its tables now and its code a piece at a time, from the
+    /// program's own file, where it lies ([`Code::brings`]); on
+    /// Windows and macOS whole, as a copy of the bytes that were checked
     /// ([`Mapped::of_bytes`]). An entry of
     /// the cache has its tables held to the module and no code read:
     /// each body is loaded when it is asked for ([`Lazy::load`]), and
@@ -746,7 +834,14 @@ impl Source {
                 offset,
                 len,
                 sha256,
+                #[cfg(target_os = "linux")]
+                pieces,
             } => {
+                #[cfg(target_os = "linux")]
+                if let Some(pieces) = pieces {
+                    let fits = |tables: &Tables| fits(tables, host, module, &arity);
+                    return in_pieces(file, (offset, len), &pieces, fits);
+                }
                 let (body, tables) = read_image(&file, offset, len, &sha256)?;
                 fits(&tables, host, module, &arity)?;
                 let code = code_of(&body, &tables)?;
@@ -939,12 +1034,13 @@ pub(crate) mod tests {
         use crate::vm::COUNTS_ELSEWHERE;
         let load = || {
             let file = tempfile::tempfile().expect("a file");
-            let (offset, len, sha256) = (0, 0, [0; 32]);
+            let (offset, len, sha256, pieces) = (0, 0, [0; 32], None);
             let image = Kind::Image {
                 file,
                 offset,
                 len,
                 sha256,
+                pieces,
             };
             Source(image).load(&[0; 32], |_| None)
         };
@@ -1805,6 +1901,81 @@ pub(crate) mod tests {
         assert_eq!(printed(&program), plain);
         assert_eq!(sealed_mappings(), before + 2);
         assert_eq!(program.native_worked().map(|w| w.refused), Some(1));
+    }
+
+    /// A program's code comes from its file for as long as it runs, and is held to what its
+    /// pieces hashed to when it started. Here somebody writes to that file where it lies, over the
+    /// code of a function that hasn't been called yet. That one runs its bytecode, for good. The
+    /// one before it had its machine code by then, and the one behind it gets its own.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn code_that_is_written_over_behind_the_start_is_not_run_and_the_rest_is() {
+        use super::{Kind, Source, Stored};
+        use crate::pieces::{Pieces, PIECE};
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::FileExt;
+        use warmed::*;
+        // Where each body begins: in a piece of its own, and in a page of its own on any system.
+        let (apart, at) = (4 * PIECE as usize, 65_536_usize);
+        let dir = tempfile::tempdir().expect("a folder");
+        let go = dir.path().join("go");
+        let rest = format!(
+            "if fs.exists(\"{}\") {{\n  exhale two(10)\n  exhale three(10)\n}}\n",
+            go.display()
+        );
+        let (module, hash) = module_of(&(script(&["one"]) + &rest));
+        let arch = cig_native::Arch::host().expect("a loader here");
+        let section = cig_native::fixture::stopping_section(arch, hash, &[1, 2, 3]);
+        let mut section = section.expect("a loader here");
+        let stops = section.code[..section.bodies[1].offset as usize].to_vec();
+        section.code.clear();
+        for (n, body) in section.bodies.iter_mut().enumerate() {
+            section.code.resize(n * apart, 0);
+            section.code.extend_from_slice(&stops);
+            body.offset = (n * apart) as u32;
+        }
+        let native = section.to_bytes().expect("a section");
+        let pieces = Pieces::of(&native).expect("it has code").to_bytes();
+        // The file, as a program's is: the section where it can be mapped, and what it's checked
+        // by behind it.
+        let kept = tempfile::NamedTempFile::new().expect("a file");
+        let file = kept.as_file();
+        file.write_all_at(&native, at as u64).expect("written");
+        let behind = (at + native.len()) as u64;
+        file.write_all_at(&pieces, behind).expect("written");
+        let source = Source(Kind::Image {
+            file: std::fs::File::open(kept.path()).expect("opens"),
+            offset: at as u64,
+            len: native.len() as u64,
+            sha256: Sha256::digest(&native).into(),
+            pieces: Some(Stored {
+                offset: behind,
+                len: pieces.len() as u64,
+                sha256: Sha256::digest(&pieces).into(),
+            }),
+        });
+        let program = crate::vm::open(module).expect("opens");
+        program.offer_native(source);
+        // `one` runs, and the other two have no code yet.
+        assert_eq!(printed(&program), "45\n");
+        let worked = || {
+            let worked = program.native_worked().expect("it has machine code");
+            (worked.entered, worked.refused, worked.bodies)
+        };
+        assert_eq!(worked(), (1, 0, 3));
+        file.write_all_at(&[0; 16], (at + apart) as u64)
+            .expect("written over");
+        std::fs::write(&go, "").expect("the rest is called now");
+        assert_eq!(printed(&program), "45\n90\n135\n");
+        assert_eq!(worked(), (2, 1, 3));
+        let said = program.native_unloaded().expect("why").to_string();
+        assert!(said.contains("not as it was made"), "{said}");
+        // Another run of it asks nobody again.
+        assert_eq!(printed(&program), "45\n90\n135\n");
+        assert_eq!(worked(), (2, 1, 3));
     }
 
     /// A validating load takes an entry whole or not at all: it loads

@@ -72,7 +72,10 @@ fn valid_key(key: &str, name: &str, s: Span) -> Result<(), Diagnostic> {
 fn set(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let key = expect_str(a, 0, "env.set", s)?.to_string();
     valid_key(&key, "env.set", s)?;
-    let value = a[1].display();
+    let mut value = String::new();
+    if !a[1].write_display(&mut value) {
+        return Err(crate::value::too_long(s));
+    }
     if i.effect("env.set", Op::EnvSet { key: key.clone() }, s)? == Decision::Execute {
         // SAFETY: the interpreter is single-threaded while a script runs;
         // reader threads spawned by proc.run only read pipes.

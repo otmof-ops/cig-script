@@ -541,6 +541,9 @@ fn stringify(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let pretty = a.get(1).is_some_and(|p| p.truthy());
     let made = with_scratch(|out| {
         writer::write(out, &a[0], pretty)?;
+        if !crate::value::has_room(out.len() as u128) {
+            return Err(crate::value::too_long(s));
+        }
         // Every word is made of whole characters, so this fails for no value.
         Text::from_bytes(out).map_err(|e| runtime(format!("json.stringify: {e}")))
     });

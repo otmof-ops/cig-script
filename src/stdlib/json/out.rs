@@ -26,6 +26,12 @@ impl<'a> Out<'a> {
         Out { bytes, end }
     }
 
+    /// How long the text is, with what stood there before.
+    #[inline(always)]
+    pub(super) fn len(&self) -> usize {
+        self.end
+    }
+
     /// The next `N` bytes, to be written to. None of them is part of the text before somebody says
     /// so ([`Out::wrote`]).
     #[inline(always)]
