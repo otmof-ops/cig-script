@@ -23,7 +23,7 @@ Measured:
 What the code holds, checked against it:
 
 - **A body comes back with one of three stops** (`Stop` in `crates/cig-native/src/loader.rs`): `At(pc)`, the bytecode goes on at this pc with the frame whole; `Raised(pc)`; and `Defect(pc)`, a register was not of its proven type. `Stop::from_bits` refuses any other kind.
-- **The VM takes a stop in `enter_body_at`** (`src/vm/mod.rs`). It counts the steps the body took, sets the frame's loop nesting from the context, writes the frame's pc and hands the driver `BodyFlow::At`. The driver (`run_frame_code`) runs the bytecode from there, that instruction first, and enters the body again at the next resume point it reaches.
+- **The VM takes a stop in `enter_body_at`** (`src/vm/mod.rs`). It counts the steps the body took, sets the frame's loop nesting from the pc ([0018](0018-a-call-in-place-has-a-frame-when-somebody-looks.md), section 2), writes the frame's pc and hands the driver `BodyFlow::At`. The driver (`run_frame_code`) runs the bytecode from there, that instruction first, and enters the body again at the next resume point it reaches.
 - **A failed operand test is not a stop.** Where the function has no captured cell, the instruction is one `quick` runs and the form's types are not proven, the body asks `quick` first, which runs the one instruction where the frame stands and is not counted. Otherwise, and where `quick` declines, the body asks `again`, which counts the failure through `BodyEntry::missed` and runs the one instruction. The body then goes on. It returns only where the instruction raised or the runtime took the frame back.
 - **The give-up rule** (`src/vm/native.rs`). `counted` adds the steps a body's machine code counted to the body's own count. `missed(at)` looks at every 64th failure (`MISS_WINDOW`) and closes the resume point the body was entered at when the body counted under 1,024 steps of its own since the last look (64 times `STEPS_A_MISS`, which is 16). A section built with a body for every function (`Rule::Every`, a build for tests) is entered whatever its guesses do, and skips the count.
 - **A stop `At` that did not come through `again` is counted where it carries the mark of a guess's leave** (section 5), and nowhere else. `enter_body_at` reads the mark and counts the leave through `BodyEntry::left`, which is `missed(at)`.
@@ -50,7 +50,7 @@ A held guess that fails returns `Stop::At(pc)`: the way out every body already h
 
 - **The registers** are in the frame. The body wrote back the ones whose current value it held in a machine register. It did not write the one that failed its guard, whose place keeps what the instruction left there (`otmof-ops/cig-compile`'s decision 0010, section 4).
 - **The steps.** The body wrote its count to the context's `steps_left`. `enter_body_at` takes the difference from what it last gave, once, into the run's count and into the body's own (`counted`).
-- **The loop nesting** is set from the context's `nest`.
+- **The loop nesting** is what the bytecode has at the stop's pc.
 - **The pc** is the stop's, written to the frame.
 - **The open tries, the burns and the journal** never left the VM. Their instructions are the VM's, run through the one kernel (`otmof-ops/cig-compile`'s decision 0008, sections 3 and 8).
 
@@ -111,13 +111,15 @@ What is kept is still tags, shapes, function indices and counts, and nothing a s
 **Amended 2026-12-22: where format 2 of the profile holds these** (`crates/cig-native/src/profile.rs`, whose own comment is the layout). The kept file that carries them from one run to the next is decision 0004's (sections 5 to 11).
 
 - **A site's wider set** is the site's record, as in format 1: the sets join by union.
-- **The count of leaves at a pc** is a record of kind 6 at that pc, beside the pc's site or alone: one byte, 1 to 255, the leaves one run took there in windows of 64. Fewer than 64 in a run is no record, so the third bullet above is narrowed: a count that has not reached a window is no change and causes no write. Across runs the count joins by maximum, and 255 changes no more.
+- **The count of leaves at a pc** is a record of kind 6 at that pc, beside the pc's site or alone: one byte, 1 to 255, the leaves one run took there in windows of 64. Fewer than 64 in a run is no record (amended 2026-12-31: nor is fewer than one in ten thousand of the run's steps, see below), so the third bullet above is narrowed: a count that has not reached a window is no change and causes no write. Across runs the count joins by maximum, and 255 changes no more.
 - **A closed resume point** is a record of kind 7 at the point's pc in the bytecode, which holds nothing more. Across runs the closed points join by union.
 - **How often a function's build lost** is two bits of the function's state, 0 to 3, joined by maximum. It rises by one when a point of the function closed in a run whose entry was built from the profile as it then stood: the entry's header names the hash of what the compiler was handed (section 8), and the run compares that with the hash of the kept profile handed the same way.
 - **Whose marks they are** is in the header: `maker`, the compiler as an entry of the native cache names it (decision 0007, point 12), and zeros where the profile holds no mark. The three kinds of mark say what one compiler's code did. A writer drops those of any compiler but the one this cig trusts, and a compiler is handed none but its own. Sets, shapes and buckets are of the bytecode and stay.
 - **What the compiler is handed** is the profile without its maker's name and without the header's word for what was last judged. So the hash an entry records is of what the generator read, and two profiles a generator could not tell apart give the same hash. That same hash is what the header names as last judged (decision 0004, section 7): the profile has changed since a build was decided on where what it hands over now hashes otherwise.
 
 Format 1 held none of this and is refused by its number.
+
+**Amended 2026-12-31: leaves are a mark where they cost the run something** (otmof-ops/cig-script#388). A mark costs a build, and the next one asks in every turn what this one takes for granted. A leave costs 756 machine instructions, about what 80 steps in machine code do. So a pc at which a run left less than once in ten thousand steps gets no mark: that's less than a hundredth of the run. A parser that meets a null at the end of each text it reads left at five comparisons some 200 times a run, was compiled anew for each of them, and had half as much machine code again afterwards. A closed point is a mark in any run.
 
 ### 8. An entry says which profile it was built from
 
