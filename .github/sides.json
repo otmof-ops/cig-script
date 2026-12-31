@@ -1,8 +1,8 @@
 [
     {
-        "name": "x10-pair-base",
+        "name": "x10-pair-pieces",
         "repository": "cig-compile",
-        "commit": "90a4521fa84c2c32c4f14dcfd7b3cbc8dd9e58b1",
+        "commit": "84ec279f29befd99ac687d530d38349bc412bb94",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
