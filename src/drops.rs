@@ -40,6 +40,7 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
+use std::mem::ManuallyDrop;
 
 /// How many guarded drops lie inside one another before the next hands
 /// its children over. Measured from where an unguarded drop ran out of
@@ -58,7 +59,13 @@ thread_local! {
     /// `LATER`.
     static STATE: Cell<i32> = const { Cell::new(REST) };
     /// Children handed over, each a container's storage whole.
-    static LATER: RefCell<Vec<Box<dyn Any>>> = const { RefCell::new(Vec::new()) };
+    ///
+    /// It has no destructor, so it's there until the thread is gone, for whatever a thread's end
+    /// drops as well. What waits in it is dropped by [`drain`] and by nothing else: after a panic
+    /// it stays where it is. A destructor would drop it with nowhere to hand anything over to,
+    /// and a deep value would take the stack.
+    static LATER: RefCell<ManuallyDrop<Vec<Box<dyn Any>>>> =
+        const { RefCell::new(ManuallyDrop::new(Vec::new())) };
 }
 
 /// What `STATE` holds with no guarded drop running and nothing handed
@@ -72,9 +79,6 @@ const REST: i32 = -(DEPTH as i32) - 1;
 /// any level, so the count is not negative, and both [`enter`] and
 /// [`Leave`] go the slow way, which is where the list is looked into.
 const WAITING: i32 = 1 << 30;
-
-/// The most entries `LATER` keeps room for between two drains.
-const KEEP: usize = 64;
 
 #[cfg(test)]
 thread_local! {
@@ -292,8 +296,8 @@ fn level() -> u32 {
 }
 
 /// Hand `children` over to the outermost drop on this thread: what a
-/// drop does when [`enter`] said it is too deep. At a thread's end,
-/// once the list is gone, they are dropped here.
+/// drop does when [`enter`] said it is too deep. Where a target keeps
+/// the list behind a key and the key is gone, they are dropped here.
 #[cold]
 #[inline(never)]
 pub(crate) fn later(children: Box<dyn Any>) {
@@ -346,8 +350,9 @@ fn drain() {
             .try_with(|l| {
                 let mut l = l.try_borrow_mut().ok()?;
                 let next = l.pop();
-                if next.is_none() && l.capacity() > KEEP {
-                    *l = Vec::new();
+                if next.is_none() {
+                    // Nobody else gives its room back.
+                    drop(std::mem::take(&mut **l));
                 }
                 next
             })
@@ -515,8 +520,26 @@ mod tests {
             // into once, by the outermost drop.
             drop(lists(DEPTH as usize + 1, Value::Null));
             assert_eq!((handed(), looked()), (1, 1));
+            assert_eq!(
+                LATER.with(|l| l.borrow().capacity()),
+                0,
+                "its room is given back"
+            );
             at_rest();
         });
+    }
+
+    /// A panic goes through a deep drop, and nobody drops what waits then, before the thread is
+    /// gone. That was left to the list's destructor, which had nowhere to hand anything over to:
+    /// so the stack ended, and with it the whole process.
+    #[test]
+    fn a_thread_that_a_panic_ends_leaves_what_waits_alone() {
+        let thread = std::thread::Builder::new().stack_size(SMALL).spawn(|| {
+            let _goes_with_the_panic = [lists(DEEP, Value::Null), maps(DEEP)];
+            panic!("on purpose");
+        });
+        let ended = thread.expect("a thread").join();
+        assert!(ended.is_err(), "it ends by the panic");
     }
 
     #[test]

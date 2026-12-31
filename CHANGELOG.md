@@ -33,6 +33,11 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **An internal error always ends with cig's report.** A panic that came while a value of some
+  tens of thousands of levels went took the whole process with it: a segmentation fault, and
+  no report. What a deep value leaves to be dropped later was dropped at the thread's end with
+  no such place left, one level inside the other, until the stack ended. It stays where it is
+  now. No script gets there without a fault of cig's own. **1.26.0 has this.**
 - **Machine code stays in a loop over records that were parsed one by one** (#388, decision
   0031, section 2). A map out of `json.parse` gets its shape when a script first names one of
   its fields. Where machine code read that field, it left for each such map. After 64 of them
@@ -160,11 +165,11 @@ the release does not publish without one (`tests/release_corpus.rs`,
   anew. Now it keeps the keys of a kind of record as they're written, from its second record
   on, and it holds nothing while it walks the first 32 levels of a value. The plain values of
   a record are written by one small loop, each together with its key. A document of 300
-  people takes 34 microseconds where it took 66. Not a byte of any output is another.
+  people takes 33 microseconds where it took 66. Not a byte of any output is another.
 - **Most floats become a text much sooner** (#388, decision 0035, section 10). A float with
   up to three digits behind the point, like `12.99` or `250000.0`, is a whole number of
   thousandths, and its digits are written straight from that. `str(x)`, `"${x} EUR"` and JSON
-  all go that way. A price in a text takes 0.80 of the cycles. The text is the one it always
+  all go that way. A price in a text takes 0.78 of the cycles. The text is the one it always
   was: checked for more than 160 million floats.
 - **A loop that hands a function to `map` gets better while it runs** (#388, decision 0017,
   amended). A run that lasts tries whether its native code is faster than its bytecode, and

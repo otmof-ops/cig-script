@@ -90,22 +90,26 @@ In builds as they ship, a document of 300 people is read in 0.94 of the cycles, 
 
 What the bytes behind the text hold is never part of it. They go when the writer does, whether it wrote the whole value or came to one that has no JSON.
 
-As they ship, by turns, medians of 14 runs on a performance core of an Intel Core Ultra 7:
+As they ship, by turns, medians of 12 runs on a performance core of an Intel Core Ultra 7:
 
 | what is written | cycles before | now | ratio | instructions |
 |---|---:|---:|---:|---:|
-| a document of 300 people | 152,252 | 118,920 | 0.78 | 0.85 |
-| the same, read and changed before | 444,014 | 408,538 | 0.92 | 0.96 |
-| a record of a number and a bool | 68 | 65 | 0.95 | 0.91 |
-| of two numbers | 79 | 73 | 0.92 | 0.89 |
-| of a number and a text of ten characters | 79 | 69 | 0.88 | 0.81 |
-| a text of twenty | 88 | 70 | 0.80 | 0.68 |
-| a text of twenty with three escapes | 118 | 118 | 1.00 | 0.98 |
-| a float | 141 | 90 | 0.64 | 0.74 |
-| another record of two | 130 | 119 | 0.92 | 0.92 |
+| a document of 300 people | 145,757 | 112,588 | 0.77 | 0.80 |
+| the same, read and changed before | 434,601 | 395,699 | 0.91 | 0.94 |
+| a record of a number and a bool | 69 | 65 | 0.95 | 0.90 |
+| of two numbers | 79 | 72 | 0.92 | 0.88 |
+| of a number and a text of ten characters | 78 | 69 | 0.88 | 0.80 |
+| a text of twenty | 88 | 71 | 0.81 | 0.67 |
+| a text of twenty with three escapes | 116 | 114 | 0.99 | 0.93 |
+| a float | 141 | 94 | 0.67 | 0.76 |
+| another record of two | 128 | 115 | 0.90 | 0.92 |
 | a list of one number | 100 | 103 | 1.03 | 1.02 |
+| `"${x} EUR"` with a float like 12.99 | 245 | 192 | 0.78 | 0.88 |
+| `"${x}"` with one like 250000.0 | 219 | 161 | 0.74 | 0.88 |
+| `str(x)` of one like 31250.625 | 161 | 132 | 0.82 | 0.86 |
+| `"${x}"` with one of sixteen digits or more | 260 | 254 | 0.98 | 1.01 |
 
-Only a list with next to nothing in it takes longer, for the call of its loop. In a whole document half of the guesses that failed are gone, and nearly all loads that had to wait for a store.
+Only a list with next to nothing in it takes longer, for the call of its loop. Where a whole document is written, half of the guesses that failed are gone, and nearly all loads that had to wait for a store.
 
 **A form before this one was a quarter faster in a quick build and 5% slower in what ships.** It put the last bytes of a text into memory in parts, and read them back as one word. Such a load waits until the parts are written, 1,400 times a pass. It ran as many instructions as before. What told was the processor's own count of those waits.
 
@@ -158,6 +162,7 @@ A parse holds as much memory at its peak as before or less, 2 to 4 MB less for a
 - A million levels, right and wrong.
 - `chunk.rs`: every byte at every place, by the processor's instructions and by words. A text that ends where the memory ends, at every place among sixteen bytes.
 - 44 planted mistakes, each seen by a test.
+- Section 10: `serde_json` writes the same values, and every byte has to be the same. Each ASCII byte stands at every place of texts of up to 70 characters, two special ones wherever they lie around the ends of sixteen bytes, and characters of several bytes beside them. Short values of each length go behind keys of each length. Records of up to three times as many kinds as the writer keeps go through it a thousand at a time, and a list that is in itself on both sides of level 32. Of the floats there are all thousandths up to 20, the first and the last of each number of digits, others between them, and for each the two floats beside it, which have more digits and mustn't go the short way. Another 350 million went through a program written for that, 167 million of them the short way. 15 more planted mistakes, each seen by a test.
 
 ## What would undo it
 
