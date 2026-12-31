@@ -33,6 +33,10 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A compiler's answer isn't lost on a busy machine** (#388). When the compiler had ended, cig
+  gave its last bytes two seconds by the clock. On a machine that had no processor to give for
+  that long the reader hadn't run at all, and `cig cherry warm` said `E2382: it ended and its
+  output did not`. The time is counted in steps now.
 - **A value that gets too large is an error, and not the end of the process** (#443, decision
   0052). `t = t + t` in a loop, `[t, t].join()`, a `replace` that makes a text longer, or
   printing a list that holds the same one many times (`l = [l, l]`, some forty times) took all
