@@ -824,10 +824,11 @@ open. A lowering writes to them.
 - **What a run records of itself.** A `steps` is also where a `cig run`
   samples itself (decision 0004): the countdown the fast loop keeps for
   the budget stops one step short of the next sample point as well, each
-  16,381 steps, and the `steps` that reaches it credits one sample to the
-  function on top and to its own pc. A function with four samples in a
-  run is recorded for 256 steps on the general path, and again at each
-  doubling of its samples (decision 0003). What the run found (a bucket
+  16,381 steps, and each 2,039 for the first few hundred. The `steps`
+  that reaches it credits one sample to the function on top and to its
+  own pc, which counts for the steps before it. A function with some
+  8,000 to 16,000 steps in a run is recorded for 256 steps on the general
+  path, and again at each doubling (decision 0003). What the run found (a bucket
   of samples a warm function and a `steps` instruction in one, what its
   sites saw, and what native code left) is kept in the tin for `cig
   cherry warm`. A sample counts no step, and nothing of it is written
@@ -984,7 +985,7 @@ open. A lowering writes to them.
   `R(A+3)`, or jumps to `pc + 1 + sBx` when there is none. A change to
   the collection during the loop does not change what it visits.
   `R(A+1)` is for `iternext` alone: in a loop in which nothing writes to
-  a list it holds the list itself, and no snapshot (decision 0039).
+  that list it holds the list itself, and no snapshot (decision 0039).
   The loop instructions write `R(A+3)` as a plain register: a cell
   there stays with the closures that captured it.
 - **Data.** `getfield`, `getindex`, `setfield`, `setindex`, `insertmap`
@@ -1155,9 +1156,9 @@ open. A lowering writes to them.
   (`{x: 1, y: 2}`) or by fields assigned by name one at a time. Maps of
   one shape have the same keys in the same places. A `getfield` or a
   `setfield` keeps, for its pc, the shape of the last map it found its
-  field in, the field's place there and how far its value lies from the
-  map's first; the next map of that shape is read at that place, with no
-  hash and no key compared, by native code as by the VM. A map of
+  field in and how far the value lies from the map's first; the next map
+  of that shape is read at that place, with no hash and no key compared,
+  by native code as by the VM. A map of
   another shape, or of none, is looked up as before, by the key's last
   place and then by the key itself: a map of up to 32 keys keeps its
   entries in one row, which is walked with a compare of each key, and a
@@ -1169,10 +1170,10 @@ open. A lowering writes to them.
   shape the map had and the one the key made of it, so the next map
   the literal makes takes its shapes without asking for them. A
   `setfield` whose key a map has not got adds it at the end, and keeps
-  the shape the map has then. A shape says which one it came of and by
-  which key. So the next map that is the kept one without its last key,
-  as the maps of one constructor are, gets key and shape with no key
-  compared and nobody asked.
+  the shape the map has then and the one it had before. So the next map
+  of that older shape, as the maps of one constructor are, gets key and
+  shape with no key compared and nobody asked, by native code as by the
+  VM.
 
   A key the script writes makes a shape. A key it computes (`m[k] = v`)
   follows the shapes there are and makes none. A map the runtime makes of

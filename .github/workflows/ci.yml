@@ -333,8 +333,11 @@ jobs:
           CIG_MMAP_BIN="$PWD/target/release/cig" cargo test --workspace --doc
           cargo build --workspace --examples
           CIG_MMAP_BIN="$PWD/target/release/cig" cargo test --workspace --test 'l*'
+        # One level of optimizing, as `test` has it for its unit tests: without it they took 20
+        # minutes here, and on a slow runner more than the job's 25. FreeBSD's stay as they are.
         env:
           CIG_REQUIRE_MMAP_GATE: "1"
+          CARGO_PROFILE_DEV_OPT_LEVEL: 1
       - if: matrix.part == 'tests-rest'
         run: |
           . "$HOME/.cargo/env"

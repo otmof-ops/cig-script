@@ -4,26 +4,25 @@
 //! Arithmetic helpers. Deliberately no random numbers: a run must be
 //! reproducible from its inputs.
 
-use super::b;
+use super::alone;
 use crate::diagnostics::{runtime, type_error, Diagnostic};
-use crate::interp::Interp;
 use crate::syntax::span::Span;
-use crate::value::{expect_num, Builtin, Effect, Value};
+use crate::value::{expect_num, Builtin, Value};
 use std::cmp::Ordering;
 
 pub static TABLE: &[Builtin] = &[
-    b("math.abs", Effect::Pure, 1, Some(1), abs),
-    b("math.min", Effect::Pure, 1, None, min),
-    b("math.max", Effect::Pure, 1, None, max),
-    b("math.floor", Effect::Pure, 1, Some(1), floor),
-    b("math.ceil", Effect::Pure, 1, Some(1), ceil),
-    b("math.round", Effect::Pure, 1, Some(2), round),
-    b("math.sqrt", Effect::Pure, 1, Some(1), sqrt),
-    b("math.pow", Effect::Pure, 2, Some(2), pow),
-    b("math.clamp", Effect::Pure, 3, Some(3), clamp),
+    alone("math.abs", 1, Some(1), abs),
+    alone("math.min", 1, None, min),
+    alone("math.max", 1, None, max),
+    alone("math.floor", 1, Some(1), floor),
+    alone("math.ceil", 1, Some(1), ceil),
+    alone("math.round", 1, Some(2), round),
+    alone("math.sqrt", 1, Some(1), sqrt),
+    alone("math.pow", 2, Some(2), pow),
+    alone("math.clamp", 3, Some(3), clamp),
 ];
 
-fn abs(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn abs(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     match &a[0] {
         Value::Int(i) => i
             .checked_abs()
@@ -80,11 +79,11 @@ fn extreme(a: &[Value], name: &str, s: Span, want_min: bool) -> Result<Value, Di
     Ok(best)
 }
 
-fn min(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn min(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     extreme(a, "math.min", s, true)
 }
 
-fn max(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn max(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     extreme(a, "math.max", s, false)
 }
 
@@ -95,14 +94,14 @@ fn to_int_checked(f: f64, name: &str, s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::Int(f as i64))
 }
 
-fn floor(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn floor(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     match &a[0] {
         Value::Int(i) => Ok(Value::Int(*i)),
         _ => to_int_checked(expect_num(a, 0, "math.floor", s)?.floor(), "math.floor", s),
     }
 }
 
-fn ceil(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn ceil(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     match &a[0] {
         Value::Int(i) => Ok(Value::Int(*i)),
         _ => to_int_checked(expect_num(a, 0, "math.ceil", s)?.ceil(), "math.ceil", s),
@@ -110,7 +109,7 @@ fn ceil(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 }
 
 /// `math.round(x)` gives an int; `math.round(x, places)` gives a float.
-fn round(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn round(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let x = expect_num(a, 0, "math.round", s)?;
     match a.get(1) {
         None => match &a[0] {
@@ -125,7 +124,7 @@ fn round(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     }
 }
 
-fn sqrt(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn sqrt(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let x = expect_num(a, 0, "math.sqrt", s)?;
     if x < 0.0 {
         return Err(runtime("math.sqrt: negative input").at(s));
@@ -133,7 +132,7 @@ fn sqrt(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     Ok(Value::float(x.sqrt()))
 }
 
-fn pow(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn pow(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     match (&a[0], &a[1]) {
         (Value::Int(base), Value::Int(exp)) if *exp >= 0 => base
             .checked_pow(u32::try_from(*exp).unwrap_or(u32::MAX))
@@ -145,7 +144,7 @@ fn pow(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     }
 }
 
-fn clamp(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn clamp(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     match (&a[0], &a[1], &a[2]) {
         (Value::Int(x), Value::Int(lo), Value::Int(hi)) => {
             if lo > hi {

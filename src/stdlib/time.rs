@@ -3,7 +3,7 @@
 
 //! Clocks. Reading the time is an input, not an effect.
 
-use super::b;
+use super::{alone, b};
 use crate::diagnostics::Diagnostic;
 use crate::interp::Interp;
 use crate::syntax::span::Span;
@@ -15,7 +15,7 @@ pub static TABLE: &[Builtin] = &[
     b("time.now_iso", Effect::Read, 0, Some(0), now_iso),
     b("time.stamp", Effect::Read, 0, Some(0), stamp),
     b("time.sleep_ms", Effect::Pure, 1, Some(1), sleep_ms).only_once(),
-    b("time.format_ms", Effect::Pure, 1, Some(2), format_ms),
+    alone("time.format_ms", 1, Some(2), format_ms),
 ];
 
 fn now_ms(_: &mut Interp, _: &[Value], _: Span) -> Result<Value, Diagnostic> {
@@ -55,7 +55,7 @@ fn sleep_ms(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 
 /// Format a millisecond timestamp with a strftime pattern (UTC), default
 /// `%Y-%m-%d %H:%M:%S`.
-fn format_ms(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn format_ms(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let ms = expect_int(a, 0, "time.format_ms", s)?;
     let pattern = match a.get(1) {
         Some(_) => crate::value::expect_str(a, 1, "time.format_ms", s)?,

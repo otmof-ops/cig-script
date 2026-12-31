@@ -121,10 +121,15 @@ impl Diagnostic {
     }
 
     pub fn at(mut self, span: Span) -> Self {
+        self.is_at(span);
+        self
+    }
+
+    /// The same where it lies.
+    pub fn is_at(&mut self, span: Span) {
         self.span = Some(span);
         self.line = Some(span.line);
         self.col = Some(span.col);
-        self
     }
 
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
