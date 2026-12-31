@@ -1,9 +1,26 @@
 [
-    {
-        "name": "i20-pair",
-        "repository": "cig-compile",
-        "commit": "1c1d9e2b13d2bbf6071556feaa5cd7475209343e",
-        "bins": "cigcompile cig-runtime cig-cherry",
-        "trained": false
+  {
+    "name": "calls21-cig",
+    "repository": "cig-script",
+    "commit": "b62a2b84c255c7ff24db23c5ed4cee5456da54ad",
+    "bins": "cig",
+    "trained": true,
+    "layouts": {
+      "plain": [],
+      "n32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5"
+      ],
+      "l64": [
+        "-Cllvm-args=-align-loops=64"
+      ],
+      "n16-l32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=4",
+        "-Cllvm-args=-align-loops=32"
+      ],
+      "n32-l64": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5",
+        "-Cllvm-args=-align-loops=64"
+      ]
     }
+  }
 ]
