@@ -914,6 +914,7 @@ pub enum AMap {}
 
 impl Kind for AMap {
     type Beside = Beside;
+    type State = Cell<u16>;
     type Width = u32;
 
     #[inline(always)]
@@ -984,7 +985,7 @@ impl Has {
     fn of_keys(keys: Vec<Key>) -> Has {
         Has::Keys {
             unasked: false,
-            keys: Some(Rc::new(List(keys))),
+            keys: Some(Rc::new(List::of(keys))),
         }
     }
 
@@ -1101,7 +1102,8 @@ impl Beside {
     }
 
     /// What a row has once somebody asked for its shape: that one's keys, where there is a
-    /// shape for them, and else the same list.
+    /// shape for them, and else the same list. If there's one, whoever makes the next row with
+    /// this list hears of it ([`DataKeys::were_asked`]).
     fn asked(&self) -> Has {
         let Beside::Keys { keys, .. } = self else {
             return self.has();
@@ -1111,7 +1113,10 @@ impl Beside {
                 unasked: false,
                 keys: keys.clone(),
             },
-            shape => Has::Shape(shape),
+            shape => {
+                keys.iter().for_each(|keys| keys.1.set(true));
+                Has::Shape(shape)
+            }
         }
     }
 
@@ -1182,7 +1187,7 @@ impl DataKeys {
     pub fn of(keys: Vec<Key>) -> DataKeys {
         DataKeys(Has::Keys {
             unasked: true,
-            keys: Some(Rc::new(List(keys))),
+            keys: Some(Rc::new(List::of(keys))),
         })
     }
 
@@ -1210,6 +1215,18 @@ impl DataKeys {
         }
     }
 
+    /// Whether somebody asked a map that came with these for its shape, and it got one: a script
+    /// read a field of it by a name, and will do so with the next one.
+    #[inline(always)]
+    pub fn were_asked(&self) -> bool {
+        match &self.0 {
+            Has::Keys {
+                keys: Some(keys), ..
+            } => keys.1.get(),
+            _ => false,
+        }
+    }
+
     /// The same keys for maps that were asked ([`Entries::read_by_name`]).
     pub fn asked(&self) -> DataKeys {
         DataKeys(self.beside().asked())
@@ -1217,8 +1234,15 @@ impl DataKeys {
 }
 
 /// The keys of a row that has no shape. Maps that came with the same keys share
-/// one list.
-pub struct List(Vec<Key>);
+/// one list, which keeps whether one of them has got a shape for them since
+/// ([`DataKeys::were_asked`]).
+pub struct List(Vec<Key>, Cell<bool>);
+
+impl List {
+    fn of(keys: Vec<Key>) -> List {
+        List(keys, Cell::new(false))
+    }
+}
 
 impl Clone for List {
     /// A list that maps share is copied where one of them is about to change
@@ -1226,7 +1250,7 @@ impl Clone for List {
     fn clone(&self) -> List {
         let mut copy = Vec::with_capacity(self.0.len() + 1);
         copy.extend_from_slice(&self.0);
-        List(copy)
+        List::of(copy)
     }
 }
 
@@ -1441,7 +1465,7 @@ impl Entries {
                 keys.extend(theirs.keys().iter().take(values.len()).cloned());
                 self.now_has(Has::Keys {
                     unasked: true,
-                    keys: Some(Rc::new(List(keys))),
+                    keys: Some(Rc::new(List::of(keys))),
                 });
                 self.put_values(values);
             }
@@ -1907,7 +1931,7 @@ impl Entries {
         let room = self.row().capacity().max(FEW);
         match self.own_keys_mut() {
             Some(OwnKeys { keys, .. }) => {
-                let list = || Rc::new(List(Vec::with_capacity(room)));
+                let list = || Rc::new(List::of(Vec::with_capacity(room)));
                 Rc::make_mut(keys.get_or_insert_with(list)).0.push(key);
             }
             None => {
@@ -2089,6 +2113,23 @@ impl Entries {
         made
     }
 
+    /// Everything that `other` has, over what is here under the same keys: `m.merge(other)`.
+    ///
+    /// It makes no shape, as [`Entries::insert`] makes none: `other` may be data, and that has its
+    /// limits ([`OF_DATA`]). But a record that gets the keys of another is a record still. So where
+    /// the tree doesn't lead yet it asks for its shape when a script reads a field of it by a
+    /// name, as a map from data does, and the next one that is made like it has the shape from the
+    /// start.
+    pub fn takes_in(&mut self, other: &Entries) {
+        let is_record = self.shape() != NONE || self.is_unasked();
+        for (key, value) in other.iter() {
+            self.insert(key.clone(), value.clone());
+        }
+        if let Some(OwnKeys { unasked, .. }) = self.own_keys_mut().filter(|_| is_record) {
+            *unasked = true;
+        }
+    }
+
     /// Take `key` out: no shape after. The entries after it keep their
     /// order; in a row they move up, and in a table they stay where they
     /// lie, so that taking a key out of a large map costs what it costs
@@ -2136,7 +2177,7 @@ impl Entries {
             let keys = keys_with_room(self.shape(), room);
             self.now_has(Has::Keys {
                 unasked: true,
-                keys: Some(Rc::new(List(keys))),
+                keys: Some(Rc::new(List::of(keys))),
             });
         }
         debug_assert!(self.holds());
@@ -4413,6 +4454,67 @@ mod tests {
         assert_eq!(e.shape(), NONE);
         e.read_by_name();
         assert_eq!(e.shape(), written);
+    }
+
+    /// `one.merge(other)`: a record that gets the keys of another is a record still. The first of
+    /// its kind asks for its shape when a script reads a field of it by a name, and the next has
+    /// it from the start.
+    #[test]
+    fn a_record_that_takes_another_in_is_a_record() {
+        let merged = |one: &Entries, other: &Entries| {
+            let mut all = one.copied();
+            all.takes_in(other);
+            assert!(all.holds());
+            all
+        };
+        let (one, other) = (record(&["merged", "n"]), record(&["v", "w", "n"]));
+        let mut first = merged(&one, &other);
+        assert!(first.shape() == NONE && first.is_unasked());
+        first.read_by_name();
+        let shape = first.shape();
+        assert_eq!(names(shape), ["merged", "n", "v", "w"]);
+        for _ in 0..3 {
+            let next = merged(&one, &other);
+            assert_eq!((next.shape(), next.is_unasked()), (shape, false));
+            // What the other has is over what was there.
+            assert!(matches!(next.get("n"), Some(Value::Int(2))));
+            assert!(matches!(next.get("w"), Some(Value::Int(1))));
+        }
+        // With nothing new it's a map of the shape that it had.
+        let same = merged(&one, &record(&["n"]));
+        assert_eq!((same.shape(), same.is_unasked()), (one.shape(), false));
+        // An empty map that takes everything in is as one that is written so.
+        let mut all = merged(&Entries::new(), &one);
+        all.read_by_name();
+        assert_eq!(names(all.shape()), ["merged", "n"]);
+        // One whose keys come and go has lost its shape for good.
+        let mut gone = record(&["merged", "n"]);
+        gone.shift_remove("n");
+        let mut all = merged(&gone, &other);
+        assert!(!all.is_unasked());
+        all.read_by_name();
+        assert_eq!(all.shape(), NONE);
+        // And too many keys for a shape are a table.
+        let many: Vec<String> = (0..=RECORD).map(|n| format!("k{n}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let mut all = merged(&one, &of_data(&many));
+        all.read_by_name();
+        assert_eq!((all.shape(), all.len()), (NONE, RECORD + 3));
+    }
+
+    /// Merging makes no shape by itself, whatever is merged. Otherwise data could make more of them
+    /// than it may: a map that was read has a shape once a script has asked it for one.
+    #[test]
+    fn whoever_merges_data_makes_no_shape() {
+        let one = record(&["merged", "too"]);
+        let mut from_data = of_data(&["read", "and", "asked"]);
+        from_data.read_by_name();
+        assert_ne!(from_data.shape(), NONE);
+        let before = shapes();
+        let mut all = one.copied();
+        all.takes_in(&from_data);
+        assert_eq!(shapes(), before);
+        assert!(all.shape() == NONE && all.is_unasked());
     }
 
     #[test]
