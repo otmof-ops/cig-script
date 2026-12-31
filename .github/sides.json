@@ -1,8 +1,8 @@
 [
     {
-        "name": "s30-before",
+        "name": "s29-now",
         "repository": "cig-compile",
-        "commit": "2346c8797f54346a3ea82015f3a360c5f578c3dd",
+        "commit": "2fdc0978c4a806101e6624be241b46e78362fc66",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
