@@ -7,6 +7,7 @@ Every language cig is held against (issue #388), fetched at a pinned version, ch
 | `field.py` | the one command; each step can be asked for alone |
 | `versions.toml` | the field: one table a side of the board, with its version, address, sha256, signature, build and modes |
 | `ours.toml` | cig's own sides, in the same format; nothing in it is fetched |
+| `asks/hot.cig` | what cig is asked with whether its machine code comes while a script runs (`SPEC.md`, A6) |
 | `programs/<suite>/suite.toml` | a suite: its fetched source, its programs, their sizes and expected output, and where each language's version lies |
 | `holdout.toml` | the programs that tune nothing: the seed, every draw, and which sets are spent because they were worked on |
 | `measure.py` | checks and measures; writes rows |
@@ -16,7 +17,7 @@ Every language cig is held against (issue #388), fetched at a pinned version, ch
 | `limits.py` | a page from the rows of `field.py limits`: what every side does with the same memory |
 | `settled.py` | a page from the rows of long starts: is a side as fast after a board's rounds as it ever gets? (`SPEC.md`, B10) |
 | `gaps.toml` | optional, kept by hand: a note for a cell of `GAPS.md`, and its `at the edge` mark |
-| `test_field.py` | the tests: no network, under a minute |
+| `test_field.py` | the tests: no network, a minute |
 | `THIRD-PARTY.md` | what is fetched and what was ported, from where, under which licence |
 
 ## The one command
