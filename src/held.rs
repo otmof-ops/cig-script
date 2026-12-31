@@ -1016,7 +1016,8 @@ struct PartHead<K: Kind> {
 struct Head<K: Kind> {
     count: Cell<usize>,
     busy: Cell<i32>,
-    state: Cell<u32>,
+    state: Cell<u16>,
+    captured: Cell<u16>,
     part: PartHead<K>,
 }
 
@@ -1041,6 +1042,7 @@ const _: () = {
     assert!(offset_of!(Head<AMap>, count) == block::COUNT);
     assert!(offset_of!(Head<AMap>, busy) == block::BUSY);
     assert!(offset_of!(Head<AMap>, state) == block::STATE);
+    assert!(offset_of!(Head<AMap>, captured) == block::FUNCTIONS);
     // Its shape lies four bytes into what a map has beside its values, whichever kind
     // that is: `crate::shape` has a test for each.
     assert!(offset_of!(Head<AMap>, part.beside) + 4 == block::SHAPE);
@@ -1094,9 +1096,26 @@ impl<K: Kind> At<K> {
 
     /// What has to be done before it is changed ([`make_plain`]).
     #[inline(always)]
-    fn state(&self) -> &Cell<u32> {
+    fn state(&self) -> &Cell<u16> {
         // SAFETY: as above.
         unsafe { &(*self.0.as_ptr()).state }
+    }
+
+    /// How many functions hold it that aren't in [`At::count`] ([`Held::captured`]),
+    /// or [`AMONG_OTHERS`].
+    #[inline(always)]
+    fn captured(&self) -> &Cell<u16> {
+        // SAFETY: as above.
+        unsafe { &(*self.0.as_ptr()).captured }
+    }
+
+    /// How many of those who hold the block aren't in its count.
+    #[inline(always)]
+    fn functions(&self) -> usize {
+        match self.captured().get() {
+            AMONG_OTHERS => 0,
+            functions => usize::from(functions),
+        }
     }
 
     /// What is in it. A [`Part`] is another name for the end of a head.
@@ -1155,6 +1174,7 @@ impl<K: Kind> New<K> {
                 count: Cell::new(1),
                 busy: Cell::new(0),
                 state: Cell::new(0),
+                captured: Cell::new(0),
                 part: PartHead {
                     beside: K::Beside::default(),
                     row: RowHead {
@@ -1306,7 +1326,36 @@ impl<K: Kind> Held<K> {
     /// How many hold it.
     #[inline(always)]
     pub fn strong_count(this: &Held<K>) -> usize {
-        this.at.count().get()
+        this.at.count().get() + this.at.functions()
+    }
+
+    /// A holder for a function that captures it.
+    ///
+    /// Such holders are counted by themselves. An object and its functions hold each other, so
+    /// with one count for all it would never come to nothing. This way it does as soon as nobody
+    /// but functions holds the thing, and that's when somebody looks whether they are all its
+    /// own ([`only_functions_hold`]).
+    #[inline(always)]
+    pub(crate) fn captured(this: &Held<K>) -> Held<K> {
+        let functions = this.at.captured().get();
+        if functions >= AMONG_OTHERS - 1 {
+            return Held::clone(this);
+        }
+        this.at.captured().set(functions + 1);
+        Held {
+            at: this.at,
+            own: PhantomData,
+        }
+    }
+
+    /// The function goes that has the holder `this` ([`Held::captured`]): whoever lets go of that
+    /// next finds it counted as any other is.
+    #[inline(always)]
+    pub(crate) fn captured_once_less(this: &Held<K>) {
+        if let Some(functions) = this.at.functions().checked_sub(1) {
+            this.at.captured().set(functions as u16);
+            this.at.count().set(this.at.count().get() + 1);
+        }
     }
 
     /// Whether the two hold one and the same thing.
@@ -1511,6 +1560,9 @@ impl<K: Kind> Drop for Held<K> {
 /// `at` is a block nobody holds any more, and nobody else calls this for it.
 #[inline(never)]
 unsafe fn last<K: Kind>(at: At<K>) {
+    if at.functions() > 0 {
+        return only_functions_hold(at);
+    }
     let _level = drops::Level::new();
     /// Gives the block back when it is dropped, after what was in it: also where that
     /// fails.
@@ -1535,6 +1587,44 @@ unsafe fn last<K: Kind>(at: At<K>) {
             drops::later(Box::new(part.let_go()));
         }
         at.part().drop_in_place();
+    }
+}
+
+/// What [`At::captured`] says where the functions are counted among the others.
+const AMONG_OTHERS: u16 = u16::MAX;
+
+/// Nobody holds the block at `at` but functions that captured what is in it.
+///
+/// An object's own functions are values in it. If nobody else has any of those, and nobody but
+/// those captured the object, then nobody can ask for any of this again: the functions go, and
+/// what they held with them.
+///
+/// Otherwise somebody has a function that leads here: a method that was handed on, or a function
+/// that was made over the thing and isn't in it. The functions are counted among the others from
+/// here on, so that the thing goes with the last of them and nobody looks here a second time.
+/// What holds itself by a longer way is found as ever ([`crate::holds`]).
+#[inline(never)]
+fn only_functions_hold<K: Kind>(at: At<K>) {
+    let functions = at.functions();
+    // Whoever looks holds it as well.
+    at.count().set(1);
+    let held = Held::<K> {
+        at,
+        own: PhantomData,
+    };
+    let all_in = held
+        .try_borrow()
+        .is_ok_and(|part| crate::holds::are_all_in(&part.row, Held::address(&held), functions));
+    if all_in {
+        // Nobody sees what is in there any more, so each goes from where it lies.
+        for value in held.borrow_mut().beside_and_values().1 {
+            if matches!(value, Value::Func(_)) {
+                drop(std::mem::replace(value, Value::Null));
+            }
+        }
+    } else {
+        at.count().set(1 + functions);
+        at.captured().set(AMONG_OTHERS);
     }
 }
 

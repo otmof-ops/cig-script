@@ -18,9 +18,11 @@ import hashlib
 import http.server
 import io
 import itertools
+import glob
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -358,6 +360,19 @@ class HoldOut(Case):
     def held(self, path):
         with open(path, "rb") as f:
             return [d["held"] for d in field.tomllib.load(f)["draw"]]
+
+    def test_what_was_seen_cannot_be_held_out(self):
+        path = os.path.join(self.folder("h"), "holdout.toml")
+        fresh, seen = self.suite([f"p{i}" for i in range(8)]), self.suite(["q1", "q2"])
+        seen.name, seen.seen = "u", "looked into the same day"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(field.holdout(path, {"t": fresh, "u": seen}, draw=True, seed=7))
+            self.assertTrue(field.holdout(path, {"t": fresh, "u": seen}), "nothing of it waits for a draw")
+            with open(path, encoding="utf-8") as f:
+                self.assertNotIn("u/", f.read())
+            fresh.seen = "somebody worked on it, and nobody said so in holdout.toml"
+            with self.assertRaisesRegex(field.Refuse, "they were seen"):
+                field.holdout(path, {"t": fresh, "u": seen})
 
     def test_a_quarter_is_drawn_and_a_later_program_moves_no_other(self):
         path = os.path.join(self.folder("h"), "holdout.toml")
@@ -1073,6 +1088,34 @@ class Runner(Case):
         return ["--field", root, "--versions", versions, "--ours", ours, "--ours-toml", ours_toml, "--programs", suite], root, holdout
 
     @unittest.skipUnless(shutil.which("cc") or shutil.which("gcc"), "the launcher needs a C compiler")
+    def test_a_side_that_is_not_what_its_table_says_is_not_measured(self):
+        base, root, _ = self.a_field_of_shell_scripts()
+        with open(base[3], "a", encoding="utf-8") as f:
+            f.write('asked = ["/bin/sh", "-c", "echo $HOME; echo jit: off"]\nanswers = "jit: off$"\n'
+                    '[[shell.mode]]\nname = "jit"\nrun = ["/bin/sh", "{program}"]\n'
+                    'asked = ["/bin/sh", "-c", "echo jit: off >&2"]\nanswers = "jit: on$"\n')
+        status, said = run_field(*base, "check", "shell", "--only", "made/good", "--machine", "test machine", "--session", "asked")
+        self.assertEqual(status, 1, said)
+        self.assertIn("check: made/good shell default at small: ok", said)
+        self.assertIn("check: made/good shell jit at small: FAILED: it isn't what its table says: asked, it answers 'jit: off', and not 'jit: on$'", said)
+        with open(os.path.join(root, "run", "rows", "asked.jsonl"), encoding="utf-8") as f:
+            rows = list(map(json.loads, f))
+        asked = [r for r in rows if r["part"] == "asked"]
+        self.assertEqual([(r["mode"], r["status"]) for r in asked], [("default", "ok"), ("jit", "failed")], "each once, however many programs")
+        self.assertIn("shell-default", asked[0]["answer"], "in a home of its own")
+        absent = next(r["absent"] for r in rows if r["part"] == "conditions")
+        self.assertEqual([(table, name) for table, name, _ in absent if table == "shell"], [("shell", "Shell jit")], "the board says who isn't on it")
+
+    def test_every_side_with_a_jit_or_a_choice_of_engines_is_asked(self):
+        f = field.Field(self.folder("f"), os.path.join(HERE, "versions.toml"), None, os.path.join(HERE, "ours.toml"))
+        silent = {(n, m["name"]) for n, t in f.tables.items() for m in t.get("mode", []) if "asked" not in m and "{exe}" not in m["run"]}
+        # Two interpreters with no choice; .NET and cigar have nothing to say, and that is written down where they are.
+        self.assertEqual(silent, {("lua", "default"), ("lua54", "default"), ("csharp", "release"), ("cigar", "run")})
+        for n, t in f.tables.items():
+            for m in t.get("mode", []):
+                self.assertEqual("asked" in m, "answers" in m, (n, m["name"]))
+
+    @unittest.skipUnless(shutil.which("cc") or shutil.which("gcc"), "the launcher needs a C compiler")
     def test_one_whole_session_of_a_field_of_shell_scripts(self):
         base, root, holdout = self.a_field_of_shell_scripts()
         only = ["--only", "made/good,made/bad"]
@@ -1142,6 +1185,48 @@ class Runner(Case):
                               "--holdout", holdout, "--against", out], capture_output=True, text=True)
         self.assertEqual(got.returncode, 1)
         self.assertIn("BOARD.md is not what the rows give", got.stdout)
+
+    def a_suite_that_touches_files(self, program):
+        base, root, _ = self.a_field_of_shell_scripts()
+        suite = base[-1]
+        self.write(os.path.join(suite, "sh", "good.sh"), program)
+        self.write(os.path.join(suite, "make.py"),
+                   "import json, os, sys\nat = sys.argv[1]\nos.makedirs(at + '/expect')\n"
+                   "open(at + '/lines', 'w').write('a\\nb\\nc\\n')\nopen(at + '/expect/said', 'w').write('3 lines\\n')\n"
+                   "json.dump([1, {'x': 5.0}], open(at + '/expect/made.json', 'w'))\n")
+        self.write(os.path.join(suite, "suite.toml"),
+                   'name = "made"\nkind = "whole"\nmade = "make.py"\nseen = "a test"\n[[program]]\nname = "good"\nsmall = ["good", "1"]\nfull = ["good", "1"]\n'
+                   'args = ["{files}"]\ngiven = "lines"\nexpect_file = "said"\nwrites = { "made.json" = "made.json" }\n'
+                   '[program.where]\nshell = "ours:sh/good.sh"\n[side.shell.tells]\ngood = "wrote [0-9]+ bytes\\\\n"\n')
+        base += ["check", "shell", "--only", "made/good", "--machine", "test machine", "--session", "touched"]
+        status, said = run_field(*base)
+        with open(os.path.join(root, "run", "rows", "touched.jsonl"), encoding="utf-8") as f:
+            return status, said, [json.loads(line) for line in f]
+
+    @unittest.skipUnless(shutil.which("cc") or shutil.which("gcc"), "the launcher needs a C compiler")
+    def test_a_program_gets_its_files_and_its_input_and_is_held_to_what_it_writes(self):
+        good = 'n=0; while read -r _; do n=$((n + 1)); done\n[ -z "$(ls "$1/out")" ] || exit 7\n%s\necho "$n lines"\n'
+        writes = 'echo \'[1, {"x": 5}]\' > "$1/out/made.json"; echo "wrote 14 bytes" >&2'
+        status, said, rows = self.a_suite_that_touches_files(good % writes)
+        self.assertEqual(status, 0, said)
+        files = [r for r in rows if r["part"] == "files"]
+        self.assertEqual([(r["suite"], r["count"], r["bytes"]) for r in files], [("made", 3, 6 + 8 + 15)], "made once")
+        self.assertEqual(len(files[0]["sha256"]), 64)
+        for wrong, why in ((writes.replace("5}", "6}"), "made.json says something else than made.json"),
+                           (writes.replace("{", ""), "made.json can't be read"), (":", "it wrote no made.json"),
+                           (writes.replace("wrote 14 bytes", "a warning"), "standard error is not empty"),
+                           (writes + "; n=4", "printed '4 lines"), (writes + '; mkdir "$1/out/more"', None)):
+            status, said, _ = self.a_suite_that_touches_files(good % wrong)
+            self.assertEqual(status, 0 if why is None else 1, said)
+            if why:
+                self.assertIn(why, said)
+        self.assertFalse(glob.glob("/dev/shm/field-*"), "nothing stays behind")
+
+    def test_a_suite_of_an_unknown_kind_is_refused(self):
+        folder = self.folder("suite")
+        self.write(os.path.join(folder, "suite.toml"), 'name = "made"\nkind = "hole"\n')
+        with self.assertRaisesRegex(field.Refuse, "`hole` is no kind of suite"):
+            field.Suite(folder)
 
     @unittest.skipUnless(shutil.which("cc") or shutil.which("gcc"), "the launcher needs a C compiler")
     def test_a_side_that_needs_more_than_the_limit_does_not_run(self):

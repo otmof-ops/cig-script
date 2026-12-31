@@ -339,7 +339,7 @@ class Board:
         asked = side.get("judged")
         if RULE[dim] == "builds" and side["machine"] not in self.alike:
             return False
-        if RULE[dim] == "shown" or (RULE[dim] == "startup" and kind != "startup"):
+        if RULE[dim] == "shown" or (RULE[dim] == "startup" and kind not in ("startup", "whole")):
             return False
         return asked == "all" or (isinstance(asked, list) and dim in asked)
 
@@ -748,7 +748,7 @@ class Board:
             lines.append("Every start settled.")
         lines += ["", "## Not read yet", "",
                   "Allocations and garbage collection, and the compiling a JIT does inside a run, have no reading "
-                  "(`SPEC.md`, A5). Start-up is read once a suite of kind `startup` is there."]
+                  "(`SPEC.md`, A5). The second run is judged in suites of whole runs alone (`startup` and `whole`)."]
         return "\n".join(lines) + "\n"
 
 

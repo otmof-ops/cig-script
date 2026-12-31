@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
-//! A plain `cig run` line, read by hand (#306).
+//! A plain `cig run` line, read by hand (#306), and the line that a run
+//! asks a compiler with (#388).
 //!
 //! clap makes every command of cig, with its flags and their help, before
 //! it looks at the line: a fifth of what a one-line script's whole run
@@ -17,6 +18,7 @@
 //! `a_line_read_by_hand_is_what_the_declarations_read` holds the two
 //! readers to one answer.
 
+use super::cherry::CherryCommand;
 use super::run::EngineArg;
 use super::{Cli, Command, RunArgs};
 use std::ffi::OsString;
@@ -99,6 +101,60 @@ pub(super) fn plain_run(line: &[OsString]) -> Option<Cli> {
     Some(cli)
 }
 
+/// The question that `line` puts for a run, as a run writes it
+/// ([`super::run::warm_command`]), or `None` where the declarations are to
+/// read it. The run waits for what comes of it, and clap's part was a fifth
+/// of all that is done before the compiler is started.
+pub(super) fn a_question(line: &[OsString]) -> Option<Cli> {
+    let mut words = line.get(1..)?.iter();
+    if words.next()? != "cherry" || words.next()? != "__warm" {
+        return None;
+    }
+    let (mut background, mut again) = (false, false);
+    let (mut running, mut tries) = (None, None);
+    loop {
+        let mut value = || words.next()?.to_str();
+        let flag = match value()? {
+            "--" => break,
+            "--background" => &mut background,
+            "--again" => &mut again,
+            "--running" => {
+                let each = value()?.split(',').map(|one| one.parse().ok());
+                given_once(&mut running, each.collect::<Option<Vec<u32>>>()?)?;
+                continue;
+            }
+            "--try" => {
+                given_once(&mut tries, value()?.parse().ok()?)?;
+                continue;
+            }
+            _ => return None,
+        };
+        if std::mem::replace(flag, true) {
+            return None;
+        }
+    }
+    let file = words.next().filter(|file| !file.is_empty())?;
+    if words.next().is_some() {
+        return None;
+    }
+    Some(Cli {
+        json: false,
+        no_color: false,
+        no_doctor: false,
+        plain: false,
+        seal_key_fd: None,
+        command: Command::Cherry {
+            command: CherryCommand::InternalWarm {
+                file: PathBuf::from(file),
+                background,
+                running: running.unwrap_or_default(),
+                again,
+                tries,
+            },
+        },
+    })
+}
+
 /// The value `flag` is given at `word`, as `flag value` or `flag=value`:
 /// `None` where `word` is not that flag, and `Some(None)` where it is and
 /// no text follows.
@@ -130,7 +186,7 @@ fn engine_named(name: &str) -> Option<EngineArg> {
 #[cfg(test)]
 mod tests {
     use super::super::{Cli, Command, RunArgs};
-    use super::plain_run;
+    use super::{a_question, plain_run, CherryCommand};
     use clap::Parser as _;
     use std::ffi::OsString;
 
@@ -295,6 +351,116 @@ mod tests {
             &["run", "--no-trial", "/a path/s.cig", "--"],
         ] {
             assert!(held(words), "cig {words:?} was left to the declarations");
+        }
+    }
+
+    /// Everything a read question says, each field by its name.
+    fn asked(cli: Cli) -> String {
+        let Cli {
+            json,
+            no_color,
+            no_doctor,
+            plain,
+            seal_key_fd,
+            command: Command::Cherry { command },
+        } = cli
+        else {
+            panic!("a question is another command's");
+        };
+        let CherryCommand::InternalWarm {
+            file,
+            background,
+            running,
+            again,
+            tries,
+        } = command
+        else {
+            panic!("a question is another of cherry's commands");
+        };
+        format!(
+            "{json} {no_color} {no_doctor} {plain} {seal_key_fd:?} | {file:?} {background} \
+             {running:?} {again} {tries:?}"
+        )
+    }
+
+    /// Reads a question both ways, and says whether it was read by hand.
+    fn is_a_question(words: &[&str]) -> bool {
+        let Some(by_hand) = a_question(&line(words)) else {
+            return false;
+        };
+        match Cli::try_parse_from(line(words)) {
+            Ok(declared) => assert_eq!(asked(by_hand), asked(declared), "cig {words:?}"),
+            Err(refused) => panic!("cig {words:?} is refused, and was read by hand: {refused}"),
+        }
+        true
+    }
+
+    #[test]
+    fn a_question_read_by_hand_is_what_the_declarations_read() {
+        const PARTS: [&str; 24] = [
+            "--background",
+            "--running",
+            "--running=1",
+            "--again",
+            "--try",
+            "--try=1",
+            "0",
+            "0,3,12",
+            "0,,3",
+            "4294967295",
+            "4294967296",
+            "+7",
+            "007",
+            "-1",
+            "s.cig",
+            "a b.cig",
+            "é.cig",
+            "--verbose",
+            "--json",
+            "--help",
+            "warm",
+            "",
+            "-",
+            "--",
+        ];
+        let mut by_hand = 0;
+        let mut holds = |words: &[&str]| {
+            let all = [&["cherry", "__warm"][..], words].concat();
+            by_hand += usize::from(is_a_question(&all));
+        };
+        // Every line of up to three words, with a script behind it and
+        // without.
+        for a in PARTS {
+            holds(&[a]);
+            holds(&[a, "--", "s.cig"]);
+            for b in PARTS {
+                holds(&[a, b]);
+                holds(&[a, b, "--", "-s.cig"]);
+                for c in PARTS {
+                    holds(&[a, b, c]);
+                    holds(&["--background", a, b, c, "--", "s.cig"]);
+                }
+            }
+        }
+        assert!(by_hand > 50, "only {by_hand} lines were read by hand");
+        assert!(!is_a_question(&["cherry", "warm", "--", "s.cig"]));
+        assert!(!is_a_question(&["run", "__warm", "--", "s.cig"]));
+    }
+
+    /// The lines are the ones a run writes, whatever it says: a flag that
+    /// is new there is one to read here.
+    #[test]
+    fn a_runs_own_questions_are_read_by_hand() {
+        for all in 0..16 {
+            let is = |bit: u32| all & bit != 0;
+            let running: &[u32] = if is(1) { &[0, 12] } else { &[] };
+            let script = std::path::Path::new("-s.cig");
+            let asks = super::super::run::warm_command;
+            let asks = asks(script, is(2), running, is(4), is(8).then_some(3));
+            let asks = asks.expect("this program has a name");
+            let words = asks.get_args().map(|word| word.to_str().expect("text"));
+            let words: Vec<&str> = words.collect();
+            assert!(is_a_question(&words), "{words:?}");
         }
     }
 

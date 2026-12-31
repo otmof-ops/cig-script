@@ -310,7 +310,7 @@ def cells_of(data, least, beside=False):
                 mine = data["got"][spot].get((language, mode), {}).get(dim, [])
                 best = lowest(data, spot, dim, tier)
                 asked = side.get("judged")
-                judged = rule != "shown" and not (rule == "startup" and data["kind"].get(spot) != "startup") \
+                judged = rule != "shown" and not (rule == "startup" and data["kind"].get(spot) not in ("startup", "whole")) \
                     and (asked == "all" or (isinstance(asked, list) and dim in asked)) \
                     and not (rule == "builds" and machine not in data["single"])
                 if beside and not judged:
@@ -738,7 +738,7 @@ def gaps_text(data, cells, other, held, notes):
         out.append("Every start settled.")
     out += ["", "## Not read yet", "",
             "Allocations and garbage collection, and the compiling a JIT does inside a run, have no reading "
-            "(`SPEC.md`, A5). Start-up is read once a suite of kind `startup` is there."]
+            "(`SPEC.md`, A5). The second run is judged in suites of whole runs alone (`startup` and `whole`)."]
     return "\n".join(out) + "\n"
 
 

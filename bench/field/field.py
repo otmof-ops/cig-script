@@ -923,13 +923,18 @@ def listing(field, names):
 
 # ---- suites ------------------------------------------------------------------
 
+KINDS = ("same-code", "best-each", "startup", "whole")
+WHOLE = ("startup", "whole")            # judged on whole runs, the first and the second: no rounds inside a process
+
+
 class Suite:
     """One suite.toml, with the programs and sides that further folders (--programs) add to it.
     A program's `where` holds, by source language, (kind, path, folder): "ours" lies in the folder
     it was named in, "fetched" in the suite's fetched source."""
 
     def __init__(self, folder):
-        self.name, self.kind, self.source, self.folder = None, None, None, folder
+        self.name, self.kind, self.source, self.folder, self.seen = None, None, None, folder, None
+        self.made = None
         self.programs, self.sides = {}, {}
         self.add(folder, extra=False)
 
@@ -942,6 +947,10 @@ class Suite:
             raise Refuse(f"{path}: {e}")
         if self.name is None:
             self.name, self.kind, self.source = doc["name"], doc.get("kind", "same-code"), doc.get("source")
+            self.seen = doc.get("seen")         # why none of its programs can be held out (SPEC.md B7)
+            self.made = doc.get("made")         # the script that makes the files its programs read (SPEC.md A2)
+            if self.kind not in KINDS:
+                raise Refuse(f"{path}: `{self.kind}` is no kind of suite (there are: {', '.join(KINDS)})")
         elif doc.get("source") and self.source and doc["source"] != self.source:
             raise Refuse(f"{path} names another source than the suite `{self.name}` it joins")
         for source, side in doc.get("side", {}).items():
@@ -957,9 +966,13 @@ class Suite:
                     raise Refuse(f"{path}: `{place}` is neither ours:PATH nor fetched:PATH")
                 mine["where"].setdefault(source, (kind, rel, folder))
 
-    def expect(self, prog, size):
-        """The whole standard output of a right run."""
+    def expect(self, prog, size, files=None):
+        """The whole standard output of a right run. A program whose output is the job has it in a file, among
+        those that were made for the session (`files`)."""
         p = self.programs[prog]
+        if "expect_file" in p:
+            with open(os.path.join(files, "expect", p["expect_file"]), encoding="utf-8", newline="") as f:
+                return f.read()
         if f"expect_{size}" in p:
             return p[f"expect_{size}"]
         return p.get("expect", "{} {}: ok\n".format(*p[size][:2]))
@@ -1030,7 +1043,7 @@ def suite_source(field, suite, fetch=True):
     return folder
 
 
-def side_commands(field, suite, prog, name, mode, size, rounds=None, at=None, source_at=None):
+def side_commands(field, suite, prog, name, mode, size, rounds=None, at=None, source_at=None, files=None):
     """One side's commands for one program of a suite, or None where the side's language has no such
     program: {"program", "build", "run", "env", "places", "args"}. For a fetched program the suite's
     wrapper of that language is what is started (`[side.SOURCE]`), with {src} and {suite} as places."""
@@ -1047,7 +1060,10 @@ def side_commands(field, suite, prog, name, mode, size, rounds=None, at=None, so
         program = os.path.join(side["folder"], side["wrapper"])
     else:
         program = os.path.join(suite.src(field), rel)
-    args = [*suite.programs[prog][size], *([str(rounds)] if rounds else [])]
+    # `args` is said by a program that isn't started as NAME SIZE: {files} is where the session's files lie.
+    said = suite.programs[prog].get("args")
+    args = [fill(w, {"files": files or "{files}"}) for w in said] if said else [*suite.programs[prog][size]]
+    args += [str(rounds)] if rounds else []
     # A further folder's own program may have the name of one of the suite's (a harness of all its
     # programs), so what is built of it lies apart, and {suite} is the folder it lies in.
     apart = "+" if kind == "ours" and folder != suite.folder else ""
@@ -1121,7 +1137,9 @@ def holdout(path, suites, draw=False, seed=None, spent=None):
             f.write(f"\n[[spent]]\nafter = {len(draws)}\ndate = {datetime.date.today().isoformat()}\nwhy = {json.dumps(spent)}\n")
         say(f"holdout: spent: {', '.join(held)} are in the tuning set from now on")
         held = []
-    every = sorted(f"{s}/{p}" for s in suites for p in suites[s].programs)
+    every = sorted(f"{s}/{p}" for s in suites if not suites[s].seen for p in suites[s].programs)
+    for suite in sorted(s for s in suites if suites[s].seen and any(n.startswith(s + "/") for n in drawn)):
+        raise Refuse(f"{path}: programs of `{suite}` are in a draw, and its suite.toml says they were seen: {suites[suite].seen}")
     new = [name for name in every if name not in drawn]
     if draw and new:
         number = len(draws) + 1

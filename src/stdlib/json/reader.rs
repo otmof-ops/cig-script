@@ -741,7 +741,8 @@ impl Reader {
                 self.ask(like, way);
             }
         }
-        let keys: &DataKeys = self.ways.data(way, like.is_some())?;
+        let is_asked = like.is_some() || self.ways.were_asked(way);
+        let keys: &DataKeys = self.ways.data(way, is_asked)?;
         Some(Value::record(Entries::came_with(keys, values)))
     }
 

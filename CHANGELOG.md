@@ -33,6 +33,33 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A large compiled program starts sooner** (#388, decision 0051). It read all of its machine
+  code at each start, 6.5 MB for the 599 functions of cig-orchestrator, whose `help` runs four of them. Now a
+  function's code is read, checked and mapped when the function is first called, on Linux.
+  @CHANGE@ A program carries a small section more for that, `pieces`, with a hash for each
+  16 KB of its code.
+- **A run has its machine code as soon as the compiler has written it** (#388, decision 0015,
+  amended). It waited until the compiler had given its memory back and the process that asked
+  it was over, too. Now the answer is checked and kept as soon as it's whole, and the run
+  takes it there and then: 1.1 milliseconds behind the last byte, and not 3.1. And the
+  compiler starts 0.6 milliseconds sooner: the process that asks it no longer reads its line
+  with clap, parses the script or looks at the memory twice.
+- **Machine code has a function made with no frame** (#388, decision 0048, section 7): it hands
+  over what the function captures, and the runtime makes it from that
+  (`cig_native::Helpers::new_function`, interface 19). Compiled programs that make many functions
+  gain by it. In a build that counts its values (`bench-stats`, which no release has)
+  `CIG_LOOKS=always` has the search for rings look at everything it remembers each time.
+- **An object goes with its last holder, and its functions with it** (#388, decision 0027,
+  section 7). `self.get = pack() => self.n` makes a ring: the object has the function, and the
+  function has the object. cig found such rings by searching for them now and then, and with an
+  object of two functions that was half of all the work. Now a map knows how many functions
+  captured it, so it sees at once when nobody else has it. Making an object with two functions,
+  calling both and letting it go takes 0.72 of the time on the VM and 0.60 compiled. An
+  object is gone at that moment and not some time later.
+- **A function over a list or a map costs less to make** (#388, decision 0027, section 5), like
+  the one in `rows.filter(pack(r) => r.id == wanted.id)`. cig wrote down each of them for the
+  search. Now a new one has a place of its own, and strikes itself out when it goes. Made,
+  handed to one call and gone it takes 0.97 of the time on the VM and 0.98 compiled.
 - **An internal error always ends with cig's report.** A panic that came while a value of some
   tens of thousands of levels went took the whole process with it: a segmentation fault, and
   no report. What a deep value leaves to be dropped later was dropped at the thread's end with
@@ -45,6 +72,15 @@ the release does not publish without one (`tests/release_corpus.rs`,
   all. Now the map gets its shape there and then. In a script that goes over 500 parsed lines
   again and again, the function that does it runs all of its steps in machine code from the
   second run on, where it ran none. What it printed was right. No release has this.
+- **A record that's like another has its shape from the start** (#388, decision 0031, section 1).
+  The parser of JSON remembers the keys of the objects it has read. Once a script has read a field
+  of one by its name, the next with these keys has its shape when it's made. In a script that
+  parses its lines one by one each object had to ask before. It takes 0.87 of the cycles.
+- **A merged record stays a record** (#388, decision 0031, section 1). `defaults.merge(options)`
+  lost its shape where the options had a key more, and never got one again. So each read of a
+  field looked through the keys, and machine code had the runtime do it. It gets its shape now
+  like a map from data. A function that takes options over its defaults and reads them in a loop
+  takes 0.29 of its cycles with machine code, and 0.88 on the interpreter.
 - **A loop that catches errors keeps nothing of the calls they came from** (#388, decision
   0029). Where a script called a function that it was handed, or gave one to `map`, and what
   that called raised an error, the function stayed in memory with all that it had captured,
