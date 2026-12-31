@@ -1390,6 +1390,10 @@ const FLOAT: usize = 32;
 /// sees the first one's.
 #[inline]
 fn plain_float(f: f64, to: &mut [u8; FLOAT]) -> Option<&[u8]> {
+    if let Some(all) = thousandths(f) {
+        let many = in_thousandths(all, f.is_sign_negative(), to.first_chunk_mut()?);
+        return to.get(..many);
+    }
     if f != 0.0 && !(1e-4..1e16).contains(&f.abs()) {
         return None;
     }
@@ -1398,6 +1402,94 @@ fn plain_float(f: f64, to: &mut [u8; FLOAT]) -> Option<&[u8]> {
     let left = rest.len();
     let text = to.get(..FLOAT - left)?;
     (!is_halfway(f, text)).then_some(text)
+}
+
+/// How many thousandths `f` is without its sign, if it's a whole number of them and no more than
+/// twelve digits stand in front of its point. A price, a share, a sum of either, a whole number:
+/// most floats that a script writes are such ones.
+///
+/// So many thousandths are the shortest number that reads back as `f`, which is what everybody
+/// writes for it. They give `f` when they are divided by a thousand, so they do read back as it.
+/// And they have fifteen digits at the most, and two numbers of so few digits never read back as
+/// the same float, so there is no other one that is as short.
+#[inline(always)]
+fn thousandths(f: f64) -> Option<u64> {
+    let size = f.abs();
+    // (What is no number is zero thousandths here, and zero gives no such thing.)
+    let all = (size * 1000.0 + 0.5) as i64;
+    let is_it = all as f64 / 1000.0 == size && all < 1_000_000_000_000_000;
+    is_it.then_some(all.unsigned_abs())
+}
+
+/// So many thousandths ([`thousandths`]) at the beginning of `to`, as a float is written: with
+/// one to three digits behind the point. So many bytes it takes.
+///
+/// Below ten thousand all of it is one word. The digits in front of the point and those behind it
+/// are taken apart at once, four and four, and the first one of the second four is always a zero:
+/// there comes the point.
+#[inline(never)]
+fn in_thousandths(all: u64, is_negative: bool, to: &mut [u8; 24]) -> usize {
+    const ZEROS: u64 = 0x3030_3030_3030_3030;
+    let mut put = |at: usize, word: u64| {
+        if let Some(to) = to.get_mut(at..).and_then(|to| to.first_chunk_mut()) {
+            *to = word.to_le_bytes();
+        }
+    };
+    // Zeros in front of the first digit, of so many.
+    let gone = |digits: u64, most: u32| (digits.trailing_zeros() / 8).min(most);
+    put(0, u64::from(b'-'));
+    let mut at = usize::from(is_negative);
+    let (whole, part) = (all / 1000, all % 1000);
+    if whole < 10_000 {
+        let digits = taken_apart(whole, part);
+        let gone = gone(digits, 3);
+        let empty = (digits.leading_zeros() / 8).min(2);
+        put(at, (digits | 0x3030_302e_3030_3030) >> (8 * gone));
+        return at + (8 - gone - empty) as usize;
+    }
+    let (front, back) = (whole / 100_000_000, whole % 100_000_000);
+    let digits = taken_apart(back / 10_000, back % 10_000);
+    if front == 0 {
+        let gone = gone(digits, 7);
+        put(at, (digits | ZEROS) >> (8 * gone));
+        at += (8 - gone) as usize;
+    } else {
+        let front = taken_apart(front, 0);
+        let gone = gone(front, 3);
+        put(at, (front | ZEROS) >> (8 * gone));
+        at += (4 - gone) as usize;
+        put(at, digits | ZEROS);
+        at += 8;
+    }
+    // Four digits again, of which the first one is always a zero: there comes the point.
+    let digits = taken_apart(part, 0) as u32;
+    let empty = (digits.leading_zeros() / 8).min(2);
+    put(at, u64::from(digits | 0x3030_302e));
+    at + (4 - empty) as usize
+}
+
+/// `f` at the beginning of `to`, if it's a whole number of [`thousandths`]: so many bytes it
+/// takes.
+///
+/// (A call wherever it's asked for. In place in a loop over values of any kind, its constants
+/// would be loaded each time that the loop begins, whether a float comes or not.)
+#[inline(never)]
+pub(crate) fn short_float(f: f64, to: &mut [u8; 24]) -> Option<usize> {
+    Some(in_thousandths(thousandths(f)?, f.is_sign_negative(), to))
+}
+
+/// The four digits of `a` and behind them those of `b`, each in a byte, the first one in the
+/// lowest. Both are less than ten thousand.
+///
+/// Both are divided at once, in one word: by a hundred, and then each of the pairs by ten. For
+/// numbers so small the products say exactly what a division would.
+#[inline(always)]
+pub(crate) fn taken_apart(a: u64, b: u64) -> u64 {
+    let fours = a | (b << 32);
+    let hundreds = ((fours * 5_243) >> 19) & 0x0000_007f_0000_007f;
+    let pairs = hundreds | ((fours - hundreds * 100) << 16);
+    let tens = ((pairs * 103) >> 10) & 0x000f_000f_000f_000f;
+    tens | ((pairs - tens * 10) << 8)
 }
 
 /// Whether `f` lies in the middle between two numbers that have as many digits behind the point
@@ -1931,6 +2023,55 @@ mod writer_tests {
         assert_eq!(word(&"x".repeat(SCRATCH_KEEP)).len(), SCRATCH_KEEP + 2);
         assert_eq!(word("").len(), 2);
         assert!(Text::from_bytes(b"\xc3").is_err());
+    }
+
+    /// A float with up to three digits behind the point and up to twelve in front of it goes the
+    /// short way, and no other one does. It gets the text that it has anywhere.
+    #[test]
+    fn a_float_of_few_digits_goes_the_short_way() {
+        let short = |f: f64| {
+            let mut to = [b'?'; 24];
+            let many = short_float(f, &mut to)?;
+            let want = serde_json::to_string(&f).expect("a number");
+            assert_eq!(&to[..many], want.as_bytes(), "{want}");
+            Some(want)
+        };
+        let mut all: Vec<u64> = (0..20_000).chain((10..11_000).map(|n| n * 997)).collect();
+        // Each length, from its first number to its last, and any between.
+        let mut any = 1_u64;
+        for digits in 1..=15 {
+            let ten = 10_u64.pow(digits);
+            all.extend([ten / 10, ten / 10 + 1]);
+            all.extend([1, 10, 100, 1000].map(|less| ten.saturating_sub(less)));
+            for _ in 0..500 {
+                any = any.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                all.extend([any % ten, any % ten / 10 * 10, any % ten / 1000 * 1000]);
+            }
+        }
+        for thousandths in all {
+            let f = thousandths as f64 / 1000.0;
+            assert!(short(f).is_some() && short(-f).is_some(), "{f}");
+            // The ones beside it have more digits.
+            let beside = [f.to_bits() + 1, f.to_bits().saturating_sub(1)].map(f64::from_bits);
+            for other in beside.into_iter().filter(|other| *other != f) {
+                assert_eq!(short(other), None, "{other}");
+            }
+        }
+        let others = [
+            1e12,
+            1_234_567_890_123.5,
+            0.0001,
+            0.3333,
+            1.0 / 3.0,
+            1e300,
+            5e-324,
+        ];
+        for f in others
+            .into_iter()
+            .chain([f64::NAN, f64::INFINITY, f64::NEG_INFINITY])
+        {
+            assert_eq!(short_float(f, &mut [0; 24]), None, "{f}");
+        }
     }
 
     /// The standard library's way is the measure: `{}` gives the fewest digits that read back,

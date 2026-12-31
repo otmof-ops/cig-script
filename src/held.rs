@@ -1348,6 +1348,12 @@ impl<K: Kind> Held<K> {
         Some(unsafe { &mut *this.at.part() })
     }
 
+    /// Whether somebody reads or changes it just now.
+    #[inline(always)]
+    pub fn is_open(&self) -> bool {
+        self.at.busy().get() != 0
+    }
+
     /// To read it. Any number may at once.
     ///
     /// # Panics

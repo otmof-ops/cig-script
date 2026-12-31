@@ -1989,6 +1989,12 @@ impl Entries {
         }
     }
 
+    /// The keys of a row ([`Entries::row_keys`]), and the value under each.
+    #[inline]
+    pub(crate) fn as_row(&self) -> Option<(&[Key], &[Value])> {
+        Some((self.row_keys()?, self.row()))
+    }
+
     /// Every key, first to last.
     #[inline]
     pub fn keys(&self) -> Keys<'_> {
