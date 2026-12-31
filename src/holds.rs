@@ -51,6 +51,9 @@
 //! whatever else is alive just then. So it earns by what it holds when its first
 //! while is over and it is still there. And if a glance says that somebody has it
 //! then, a call that runs for longer than that, it isn't looked at yet either.
+//! Until its first while is over it has a place among the young ([`Clock`]), and it
+//! leaves that when it goes. So one that is made, called and gone by then is written
+//! down once and struck out once, and nothing of it waits.
 //!
 //! # Why nothing is missed
 //!
@@ -63,14 +66,24 @@
 //! On the VM it goes through a cell, and that is remembered the same two ways,
 //! or else through a list or a map that a closure captured, and that closure
 //! is remembered when it is made.
+//!
+//! # An object and its functions
+//!
+//! That is the ring that most programs make, and none of this is needed to find it. A
+//! map counts the functions that captured it by themselves, so it knows when nobody else
+//! holds it (`held.rs`, `only_functions_hold`). If those functions are all in the map, and
+//! nobody has one of them, it all goes at that moment. The functions were remembered when
+//! they were made all the same, for the longer ways. They are gone when their turn comes,
+//! which takes no look.
 
 use crate::interp::env::{Env, NameHasher, Scope};
 use crate::value::{FnBody, Function, List, Map, Value};
-use crate::vm::{captures_of, Capture, Cell, Shared};
+use crate::vm::{captures_of, place_of, Capture, Cell, Shared};
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::hash::BuildHasherDefault;
+use std::mem::ManuallyDrop;
 use std::rc::{Rc, Weak};
 
 /// The most values one search looks at when a call, a block or a turn of a
@@ -371,18 +384,50 @@ pub(crate) fn later(thing: Thing, values: usize) {
         return;
     };
     let age = age_of(values);
-    look_if(|later| {
-        let looks = later.earn(values) && later.due <= later.clock;
-        later.take_in(known, age);
-        looks
+    let looks = by_the_clock(false, |clock| clock.earn(values) && clock.is_due());
+    with_later((), |later| later.take_in(known, age));
+    look_if(looks);
+}
+
+/// [`later`] for a closure over a list or a map, made just now over so many `values`. Most are
+/// gone before anybody looks, and cost no more than this and [`leaves`].
+#[inline(always)]
+pub(crate) fn is_made(f: &Rc<Function>, values: usize) {
+    look_if(by_the_clock(false, |clock| {
+        let now = clock.goes_on(values);
+        clock.takes_in(f, now + A_WHILE);
+        (clock.gets(EARNED) && clock.is_due()) || clock.may_have_grown_up(now)
+    }));
+}
+
+/// The closure goes that has this `place` among the young ([`place_of`]), if it has one still.
+#[inline(always)]
+pub(crate) fn leaves(place: u16) {
+    by_the_clock((), |clock| {
+        drop(clock.takes_out(usize::from(place).wrapping_sub(1)))
     });
 }
 
-/// [`later`] for a closure over a list or a map, made just now. Most are gone
-/// before anybody looks, and cost no more than this.
-pub(crate) fn is_made(f: &Rc<Function>) {
-    let (known, values) = (Rc::downgrade(f), values_captured(f));
-    look_if(|later| later.comes(known, values));
+/// Whether the functions that captured the map at `address` are all among `values`, which are the
+/// map's own, and nobody else has any of them. There are so many `functions`. The first that
+/// somebody else has says no for all of them.
+pub(crate) fn are_all_in(values: &[Value], address: usize, functions: usize) -> bool {
+    let is_it = |c: &&Capture| match c {
+        Capture::Value(Value::Map(map)) => Map::address(map) == address,
+        _ => false,
+    };
+    let mut own = 0;
+    for value in values {
+        let Value::Func(f) = value else {
+            continue;
+        };
+        let captured = captures_of(f).iter().filter(is_it).count();
+        if captured > 0 && Rc::strong_count(f) > 1 {
+            return false;
+        }
+        own += captured;
+    }
+    own == functions
 }
 
 /// How many values of a list or a map a glance goes through.
@@ -417,11 +462,26 @@ fn is_held_elsewhere(f: &Rc<Function>) -> bool {
     1 + found.sum::<usize>() < Rc::strong_count(f)
 }
 
-fn look_if(there_is_something: impl FnOnce(&mut Later) -> bool) {
-    // Most often there is nothing to look at, and this is all.
-    let looks = with_later(false, there_is_something);
+/// Whether all that is remembered is looked at wherever something could be, and not a little of
+/// it now and then. The tests say so, and in a build that counts its values (`bench-stats`, which
+/// no release has) `CIG_LOOKS=always` does. If the search ever lets go of something that somebody
+/// still has, any program finds it that way, on a heap with a fence above all.
+#[cfg(any(test, feature = "bench-stats"))]
+fn looks_always() -> bool {
     #[cfg(test)]
-    let looks = looks || tests::EAGER.get();
+    return tests::EAGER.get();
+    #[cfg(not(test))]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("CIG_LOOKS").is_ok_and(|v| v == "always"))
+    }
+}
+
+#[inline(always)]
+fn look_if(looks: bool) {
+    // Most often there is nothing to look at, and this is all.
+    #[cfg(any(test, feature = "bench-stats"))]
+    let looks = looks || looks_always();
     if looks {
         look_again();
     }
@@ -730,7 +790,7 @@ impl Known {
 /// Something that waits to be looked at again.
 struct Waits {
     known: Known,
-    /// What [`Later::clock`] says when its turn has come.
+    /// What [`Clock::earned`] says when its turn has come.
     due: u64,
 }
 
@@ -743,67 +803,168 @@ impl Waits {
     }
 }
 
-struct Later {
-    /// Closures since they were made, each with what [`Later::moment`] says when
-    /// its first while is over: the same length for all, so the first that came is
-    /// the first to go on.
-    new: VecDeque<(Weak<Function>, u64)>,
-    /// The clock, if new closures earned by what they are over as well. Nobody but
+/// What was earned, and the closures over a list or a map that were made last.
+///
+/// Whoever makes such a closure reads and writes most of this, and has nothing to do with
+/// [`Later`] in nearly every case.
+struct Clock {
+    /// All that was earned so far, whatever became of it.
+    earned: Moment,
+    /// The same, if new closures earned by what they are over as well. Nobody but
     /// they goes by it.
-    moment: u64,
+    moment: Moment,
+    /// Nothing in [`Later::rows`] is due before this.
+    due: Moment,
+    /// What searches that find nothing may still cost.
+    credit: std::cell::Cell<i32>,
+    /// The young: closures since they were made, each with what [`Clock::moment`] says when its
+    /// first while is over. That is the same length for all. So the first that came is the first
+    /// to go on, and they have the places one after the other, round and round.
+    young: [(Place, Moment); YOUNG],
+    /// Nobody's first while is over before this: when the first one's is that was there when
+    /// somebody looked.
+    until: Moment,
+    /// Which of the places are taken, and how many were given out so far. Each closure knows its
+    /// own and leaves it when it goes ([`leaves`]), so its block is free at once.
+    taken: std::cell::Cell<u32>,
+    given: std::cell::Cell<u32>,
+}
+
+type Moment = std::cell::Cell<u64>;
+
+/// (There is nothing to do for it when a thread ends, so the clock is there until the thread is
+/// gone. Whoever goes by then leaves its place as ever.)
+type Place = std::cell::Cell<Option<ManuallyDrop<Weak<Function>>>>;
+
+/// Twice as many as can come in one while, since each earns something.
+const YOUNG: usize = 2 * (A_WHILE / EARNED as u64) as usize;
+const _: () = assert!(YOUNG == u32::BITS as usize);
+
+/// The place of a closure that is among the young no more, or not yet. Theirs are 1 to [`YOUNG`].
+pub(crate) const GROWN_UP: u16 = YOUNG as u16 + 1;
+
+impl Clock {
+    /// Something with `values` in it has ended, or is remembered. Whether a
+    /// search may be begun.
+    fn earn(&self, values: usize) -> bool {
+        self.goes_on(values);
+        self.gets(EARNED + by_values(values))
+    }
+
+    /// As much later as something with `values` in it brings. When it is by then.
+    #[inline(always)]
+    fn goes_on(&self, values: usize) -> u64 {
+        const EACH: u64 = EARNED as u64;
+        let more = EARNED_A_VALUE as u64 * values.min(CREDIT as usize) as u64;
+        self.moment.set(self.moment.get() + EACH + more);
+        self.moment.get()
+    }
+
+    #[inline(always)]
+    fn gets(&self, earned: i32) -> bool {
+        self.earned
+            .set(self.earned.get() + u64::from(earned.unsigned_abs()));
+        self.credit.set((self.credit.get() + earned).min(CREDIT));
+        self.credit.get() > 0
+    }
+
+    /// Whether something in the rows may be due.
+    #[inline(always)]
+    fn is_due(&self) -> bool {
+        self.due.get() <= self.earned.get()
+    }
+
+    /// `f` was made just now, and has the next place. Its first while is over at `until`.
+    #[inline(always)]
+    fn takes_in(&self, f: &Rc<Function>, until: u64) {
+        let (at, taken) = (self.given.get() as usize % YOUNG, self.taken.get());
+        debug_assert!(taken >> at & 1 == 0, "the first of so many is still young");
+        let (place, its_until) = &self.young[at];
+        place.set(Some(ManuallyDrop::new(Rc::downgrade(f))));
+        its_until.set(until);
+        if taken == 0 {
+            self.until.set(until);
+        }
+        self.taken.set(taken | 1 << at);
+        self.given.set(self.given.get().wrapping_add(1));
+        if let Some(its) = place_of(f) {
+            its.set(at as u16 + 1);
+        }
+    }
+
+    /// Who is `at` this place, if somebody is. It's free from now on.
+    #[inline(always)]
+    fn takes_out(&self, at: usize) -> Option<Weak<Function>> {
+        let (place, _) = self.young.get(at)?;
+        self.taken.set(self.taken.get() & !(1 << at));
+        place.take().map(ManuallyDrop::into_inner)
+    }
+
+    /// Whether the first while of a closure is over that is still there, now that it is `now`.
+    #[inline(always)]
+    fn may_have_grown_up(&self, now: u64) -> bool {
+        self.until.get() <= now && self.has_grown_up()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn has_grown_up(&self) -> bool {
+        let first = self.the_first().map(|at| self.young[at].1.get());
+        self.until.set(first.unwrap_or(u64::MAX));
+        self.until.get() <= self.moment.get()
+    }
+
+    fn is_over(&self, at: usize) -> bool {
+        self.young[at].1.get() <= self.moment.get()
+    }
+
+    /// Where the first one is that came and is still there.
+    fn the_first(&self) -> Option<usize> {
+        let next = self.given.get() % u32::BITS;
+        let first = self.taken.get().rotate_right(next).trailing_zeros();
+        (first < u32::BITS).then_some((next + first) as usize % YOUNG)
+    }
+
+    /// The first one that `may` go on now, and is young no more.
+    fn grows_up(&self, may: impl Fn(usize) -> bool) -> Option<Rc<Function>> {
+        let at = self.the_first().filter(|at| may(*at))?;
+        let f = self.takes_out(at)?.upgrade()?;
+        place_of(&f)?.set(GROWN_UP);
+        Some(f)
+    }
+}
+
+thread_local! {
+    static CLOCK: Clock = const {
+        Clock {
+            earned: Moment::new(0),
+            moment: Moment::new(0),
+            due: Moment::new(u64::MAX),
+            credit: std::cell::Cell::new(0),
+            young: [const { (Place::new(None), Moment::new(0)) }; YOUNG],
+            until: Moment::new(u64::MAX),
+            taken: std::cell::Cell::new(0),
+            given: std::cell::Cell::new(0),
+        }
+    };
+}
+
+#[inline(always)]
+fn by_the_clock<T>(or: T, f: impl FnOnce(&Clock) -> T) -> T {
+    // (Where a target keeps it behind a key, that may be gone at a thread's end. Nothing is
+    // looked at any more then.)
+    CLOCK.try_with(f).unwrap_or(or)
+}
+
+struct Later {
     /// What is to be looked at again ([`ROWS`]). All of one row wait equally
     /// long, so the one that came first is due first.
     rows: [VecDeque<Waits>; ROWS],
     /// How many looks there were: which row is next.
     turn: u32,
-    /// All that was earned so far, whatever became of it.
-    clock: u64,
-    /// Nothing in the rows is due before this.
-    due: u64,
-    /// What searches that find nothing may still cost.
-    credit: i32,
 }
 
 impl Later {
-    /// Something with `values` in it has ended, or is remembered. Whether a
-    /// search may be begun.
-    fn earn(&mut self, values: usize) -> bool {
-        let earned = EARNED + by_values(values);
-        self.moment += u64::from(earned.unsigned_abs());
-        self.gets(earned)
-    }
-
-    fn gets(&mut self, earned: i32) -> bool {
-        self.clock += u64::from(earned.unsigned_abs());
-        self.credit = (self.credit + earned).min(CREDIT);
-        self.credit > 0
-    }
-
-    /// `f` was made just now, over so many `values`. Whether there is something to
-    /// look at.
-    fn comes(&mut self, f: Weak<Function>, values: usize) -> bool {
-        self.moment += u64::from((EARNED + by_values(values)).unsigned_abs());
-        self.new.push_back((f, self.moment + A_WHILE));
-        let may = self.gets(EARNED);
-        self.forget_new() || may && self.due <= self.clock
-    }
-
-    /// Forget the closures whose first while is over and that are gone. Whether the
-    /// next one whose while is over is still there.
-    #[inline]
-    fn forget_new(&mut self) -> bool {
-        while let Some((f, until)) = self.new.front() {
-            if *until > self.moment {
-                break;
-            }
-            if f.strong_count() > 0 {
-                return true;
-            }
-            self.new.pop_front();
-        }
-        false
-    }
-
     /// What the next look is at. First a closure whose first while is over, which
     /// earns by what it holds now, unless a glance says that somebody has it
     /// ([`is_held_elsewhere`]). Then those whose turn has come: in the first row
@@ -811,52 +972,49 @@ impl Later {
     /// has nothing to look at leaves its turn to one before it. What is gone by
     /// itself is forgotten on the way. With the row it was in.
     fn next(&mut self) -> Option<(Thing, usize)> {
-        while self.forget_new() {
-            let f = self.new.pop_front().and_then(|(f, _)| f.upgrade())?;
+        while let Some(f) = by_the_clock(None, |clock| clock.grows_up(|at| clock.is_over(at))) {
             let values = values_captured(&f);
             let age = age_of(values);
-            if !is_held_elsewhere(&f) && self.gets(by_values(values)) {
+            let gets = |clock: &Clock| clock.gets(by_values(values));
+            if !is_held_elsewhere(&f) && by_the_clock(false, gets) {
                 return Some((Thing::Func(f), age));
             }
             self.take_in(Known::Func(Rc::downgrade(&f)), age);
         }
-        if self.clock < self.due || self.credit <= 0 {
-            return None;
-        }
+        let may = |clock: &Clock| clock.is_due() && clock.credit.get() > 0;
+        let now = by_the_clock(None, |clock| may(clock).then_some(clock.earned.get()))?;
         self.turn = self.turn.wrapping_add(1);
         let first = (self.turn.trailing_zeros() as usize).min(ROWS - 1);
         for n in (0..=first).rev().chain(first + 1..ROWS) {
             let row = &mut self.rows[n];
-            while row.front().is_some_and(|waits| waits.due <= self.clock) {
+            while row.front().is_some_and(|waits| waits.due <= now) {
                 if let Some(thing) = row.pop_front()?.known.still() {
                     return Some((thing, n));
                 }
             }
         }
         let fronts = self.rows.iter().filter_map(VecDeque::front);
-        self.due = fronts.map(|waits| waits.due).min().unwrap_or(u64::MAX);
+        let due = fronts.map(|waits| waits.due).min().unwrap_or(u64::MAX);
+        by_the_clock((), |clock| clock.due.set(due));
         None
     }
 
     /// `known` waits in `row` from now on. It is due when some time has gone by,
     /// so whoever looks just now is not at it again.
     fn take_in(&mut self, known: Known, row: usize) {
-        let waits = Waits::new(known, row, self.clock);
-        self.due = self.due.min(waits.due);
-        self.rows[row].push_back(waits);
+        by_the_clock((), |clock| {
+            let waits = Waits::new(known, row, clock.earned.get());
+            clock.due.set(clock.due.get().min(waits.due));
+            self.rows[row].push_back(waits);
+        });
     }
 }
 
 thread_local! {
     static LATER: RefCell<Later> = const {
         RefCell::new(Later {
-            new: VecDeque::new(),
-            moment: 0,
             rows: [const { VecDeque::new() }; ROWS],
             turn: 0,
-            clock: 0,
-            due: u64::MAX,
-            credit: 0,
         })
     };
 }
@@ -873,16 +1031,17 @@ fn by_values(values: usize) -> i32 {
     EARNED_A_VALUE * values
 }
 
-/// [`Later::earn`].
+/// [`Clock::earn`].
 fn earn(values: usize) -> bool {
-    with_later(false, |later| later.earn(values))
+    by_the_clock(false, |clock| clock.earn(values))
 }
 
 /// A search looked at `values` and found nothing.
 fn charge(values: usize) {
     let values = i32::try_from(values).unwrap_or(CREDIT);
-    with_later((), |later| {
-        later.credit = later.credit.saturating_sub(A_SEARCH + values);
+    by_the_clock((), |clock| {
+        let left = clock.credit.get().saturating_sub(A_SEARCH + values);
+        clock.credit.set(left);
     });
 }
 
@@ -904,8 +1063,8 @@ fn remember(thing: Thing, age: usize) {
 /// credit. There is never much more here that nobody can ask for than what
 /// somebody can: only looks at the latter are charged.
 fn look_again() {
-    #[cfg(test)]
-    if tests::EAGER.get() {
+    #[cfg(any(test, feature = "bench-stats"))]
+    if looks_always() {
         look_at_all();
         return;
     }
@@ -923,7 +1082,8 @@ fn look_at_all() -> bool {
     let all: Vec<(usize, Known)> = with_later(Vec::new(), |later| {
         let rows = later.rows.iter_mut().enumerate();
         let old = rows.flat_map(|(n, row)| row.drain(..).map(move |waits| (n, waits.known)));
-        let new = later.new.drain(..).map(|(f, _)| (0, Known::Func(f)));
+        let young = || by_the_clock(None, |clock| clock.grows_up(|_| true));
+        let new = std::iter::from_fn(young).map(|f| (0, Known::Func(Rc::downgrade(&f))));
         old.chain(new).collect()
     });
     let mut any = false;
@@ -944,7 +1104,7 @@ pub(crate) fn end_of_a_run(things: impl Iterator<Item = Thing>) {
     let end = Look::Later(AT_THE_END);
     search(things, end, |thing| remember(thing, 0));
     // The next run doesn't pay for this one's end.
-    with_later((), |later| later.credit = 0);
+    by_the_clock((), |clock| clock.credit.set(0));
 }
 
 /// Look at `thing`, whose turn had come in `row`, through as many as `most`

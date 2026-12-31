@@ -24,6 +24,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 import board
@@ -262,6 +263,8 @@ class Session:
         self.busy = None
         self.built = {}          # (table, mode, program file) -> why it failed, or None
         self.checked = {}        # (table, mode, suite, program) -> True where it may be measured
+        self.said = {}           # (table, mode) -> why it isn't what its table says, or None
+        self.files = {}          # suite -> the folder with the files that its programs read
         self.versions = {}       # (table, mode, program file) -> [(sum, a copy)] of its builds that differ
         self.floor_kb = None
         self.rng = random.Random(str(a.seed))
@@ -366,11 +369,11 @@ class Session:
             tools[name] = exe
         return tools
 
-    def launch(self, cmd, env, tag, seconds, count=1, cwd=None, memory=True, limit=None):
+    def launch(self, cmd, env, tag, seconds, count=1, cwd=None, memory=True, limit=None, given=None):
         """`cmd` through the ceiling (CIG_FIELD_UNDER) and the launcher. Returns (reports, out, err, why):
         one report a run, the files' text, and why there is no report where there is none. Without `memory` nobody
         looks at what the processes of a run hold together: a start whose memory isn't read runs undisturbed.
-        `limit` is the megabytes that the launcher and all of the run get together."""
+        `limit` is the megabytes that the launcher and all of the run get together, `given` a file for standard input."""
         base = os.path.join(self.runs, tag)
         out, err, report = base + ".out", base + ".err", base + ".report"
         for path in (out, err, report):
@@ -378,6 +381,8 @@ class Session:
                 os.remove(path)
         argv = [*F.under(), *limited(limit), self.tools["launch"], "-c", cpu_text(self.cores), "-o", out, "-e", err, "-r", report,
                 "-n", str(count), "-t", str(seconds), "-w", str(LEFT_MOST), "-p", *(["-m"] if memory else [])]
+        if given:
+            argv += ["-i", given]
         if self.energy:
             argv += ["-j", RAPL]
         for key, value in env.items():
@@ -525,7 +530,55 @@ class Session:
     # ---- build and check
 
     def commands(self, suite, prog, name, mode, rounds=None, at=None, source_at=None):
-        return F.side_commands(self.field, self.suites[suite], prog, name, mode, self.a.size, rounds, at, source_at)
+        return F.side_commands(self.field, self.suites[suite], prog, name, mode, self.a.size, rounds, at, source_at, self.files_of(suite))
+
+    # ---- files that programs read and write (SPEC.md A2)
+
+    def files_of(self, suite):
+        """The folder with a suite's files, or None where its programs read none. They're made once a session by the
+        suite's own script, from a fixed seed, and lie in memory where the machine has a folder for that: what a disk
+        does is no language's."""
+        s = self.suites[suite]
+        if s.made and suite not in self.files:
+            in_memory = os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK)
+            folder = tempfile.mkdtemp(prefix="field-", dir="/dev/shm" if in_memory else os.path.join(self.field.root, "run"))
+            self.files[suite] = folder
+            made = subprocess.run([sys.executable, os.path.join(s.folder, s.made), folder], capture_output=True, text=True)
+            if made.returncode:
+                raise F.Refuse(f"{suite}/{s.made} made no files: {made.stderr.strip()[-300:]}")
+            every = sorted(os.path.join(at, leaf) for at, _, leaves in os.walk(folder) for leaf in leaves)
+            whole = hashlib.sha256()
+            for path in every:
+                whole.update(f"{os.path.relpath(path, folder)} {sha256(path)}\n".encode())
+            self.row("files", suite=suite, count=len(every), bytes=sum(os.path.getsize(p) for p in every),
+                     sha256=whole.hexdigest(), place="memory" if in_memory else "disk")
+        return self.files.get(suite)
+
+    def start(self, suite, prog, c, tag, seconds, **more):
+        """One start of a program, as `launch` has it: its folder for what it writes is there and empty, and its
+        standard input is the file it's given."""
+        files, given = self.files_of(suite), self.suites[suite].programs[prog].get("given")
+        if files:
+            shutil.rmtree(os.path.join(files, "out"), ignore_errors=True)
+            os.makedirs(os.path.join(files, "out"))
+            # A fresh home was made and an old one removed just now. Whoever asks the disk to confirm a write would
+            # wait for all of that as well, and only a side that promises something asks.
+            os.sync()
+        return self.launch(c["run"], c["env"], tag, seconds, cwd=c["places"]["home"],
+                           given=os.path.join(files, given) if given else None, **more)
+
+    def no_right_run(self, suite, prog, name, status, out, err, rounds=None):
+        """Why a start is not a right run of the program, or None: what it printed, and what it wrote."""
+        source = self.field.tables[name].get("source", name)
+        s, files = self.suites[suite], self.files_of(suite)
+        # What a side tells its user beside the output, where the suite knows it: cig says what a run burned.
+        told = s.sides.get(source, {}).get("tells", {}).get(prog)
+        if told and re.fullmatch(told, err):
+            err = ""
+        why = wrong(status, out, err, s.expect(prog, self.a.size, files), rounds)
+        for name, like in s.programs[prog].get("writes", {}).items():
+            why = why or wrote(os.path.join(files, "out", name), os.path.join(files, "expect", like))
+        return why
 
     def copied(self, c):
         """A copy of the program's folder, for a build that can be edited: (the program in it, the file an edit goes to)."""
@@ -591,19 +644,43 @@ class Session:
                 self.row("build", **about, reading="again", status="ok" if why is None else "failed", why=why, **values)
         return self.built[key] is None
 
+    def is_not(self, name, mode):
+        """Why a side isn't what its table says it is, or None (SPEC.md A6). It's asked for once a session, on the session's own
+        processors and in a home that has seen nothing: a JIT that is off, or that has no processor to compile on, gives the
+        right output all the same, and nobody would know."""
+        key = (name, mode["name"])
+        if key not in self.said:
+            self.said[key] = None
+            if "asked" in mode:
+                places = dict(self.field.places(name, mode["name"]), asks=os.path.join(HERE, "asks"))
+                env = self.field.child_env(name, places, mode.get("env"))
+                cmd = [F.fill(word, places) for word in mode["asked"]]
+                # A side that compiles while it runs may be done before its compiler is, where the machine is busy.
+                for times in range(1, 4):
+                    self.field.home(name, places, fresh=True)
+                    reports, out, err, why = self.launch(cmd, env, "asked", self.a.seconds, cwd=places["home"])
+                    answer = (out + err).strip()
+                    if why is None and not re.search(mode["answers"], answer):
+                        why = f"it isn't what its table says: asked, it answers {answer[-300:]!r}, and not {mode['answers']!r}"
+                    if why is None:
+                        break
+                self.said[key] = why
+                self.row("asked", language=name, mode=mode["name"], version=self.field.version(name), command=mode["asked"],
+                         wanted=mode["answers"], answer=answer[-2000:], times=times, status="ok" if why is None else "failed", why=why)
+        return self.said[key]
+
     def check(self, suite, prog, name, mode):
         """One start at the measured size, one with two rounds: only a pair that passes both is measured."""
         key = (name, mode["name"], suite, prog)
-        why = None if self.build(suite, prog, name, mode) else "its build failed"
-        expect = self.suites[suite].expect(prog, self.a.size)
+        why = self.is_not(name, mode) or (None if self.build(suite, prog, name, mode) else "its build failed")
         for rounds in (None, 2):
-            if why or (rounds and self.suites[suite].kind == "startup"):   # a start-up program has no rounds
+            if why or (rounds and self.suites[suite].kind in F.WHOLE):   # such a program has no rounds
                 break
             c = self.commands(suite, prog, name, mode, rounds)
             self.field.home(name, c["places"], fresh=True)
-            reports, out, err, why = self.launch(c["run"], c["env"], "check", self.a.seconds, cwd=c["places"]["home"])
+            reports, out, err, why = self.start(suite, prog, c, "check", self.a.seconds)
             if why is None:
-                why = wrong(reports[0]["status"], out, err, expect, rounds)
+                why = self.no_right_run(suite, prog, name, reports[0]["status"], out, err, rounds)
         self.checked[key] = why is None
         self.row("check", **self.unit(suite, prog, name, mode), status="ok" if why is None else "failed", why=why)
         return why
@@ -638,16 +715,15 @@ class Session:
         self.number = number
         first = self.commands(suite, prog, name, mode)
         at = self.place(first, pad, self.versions.get((name, mode["name"], first["places"]["exe"]), ()))
-        expect = s.expect(prog, self.a.size)
         common = dict(self.unit(suite, prog, name, mode), **{"pass": number}, order=order, pad=pad)
-        # The second run is shown and not judged, but in a start-up suite: the look reads it often enough.
-        outside = [r for r in ("first", "second") if "first" in starts and (r == "first" or look or s.kind == "startup")]
+        # The second run is shown and not judged, but in a suite of whole runs: the look reads it often enough.
+        outside = [r for r in ("first", "second") if "first" in starts and (r == "first" or look or s.kind in F.WHOLE)]
         for reading in outside:
             c = self.commands(suite, prog, name, mode, at=at)
             self.field.home(name, c["places"], fresh=reading == "first")
-            reports, out, err, why = self.launch(c["run"], c["env"], "time", self.a.seconds, cwd=c["places"]["home"])
+            reports, out, err, why = self.start(suite, prog, c, "time", self.a.seconds)
             if why is None:
-                why = wrong(reports[0]["status"], out, err, expect, None)
+                why = self.no_right_run(suite, prog, name, reports[0]["status"], out, err)
             values = {k: v for k, v in (reports[0] if reports else {}).items() if k != "status"}
             if reading == "second":
                 values["home_bytes"] = weigh(c["places"]["home"])
@@ -656,7 +732,7 @@ class Session:
             if why:
                 return False
             self.keep(row)
-        if s.kind == "startup" or "rounds" not in starts:
+        if s.kind in F.WHOLE or "rounds" not in starts:
             return True
         firsts = self.got[(suite, prog, name, second_name(mode))]["first"]
         first_ns = firsts[number] if number in firsts else board.median(list(firsts.values()))
@@ -669,12 +745,12 @@ class Session:
             attempt += 1
             c = self.commands(suite, prog, name, mode, rounds=asked, at=at)
             self.field.home(name, c["places"], fresh=True)
-            reports, out, err, why = self.launch(c["run"], c["env"], "time", self.a.seconds, cwd=c["places"]["home"], memory=False)
+            reports, out, err, why = self.start(suite, prog, c, "time", self.a.seconds, memory=False)
             rounds = None
             if why is None:
                 rounds, why = parse_rounds(err, asked)
             if why is None:
-                why = wrong(reports[0]["status"], out, "", expect, None)
+                why = self.no_right_run(suite, prog, name, reports[0]["status"], out, "")
             values = {k: v for k, v in (reports[0] if reports else {}).items() if k != "status"}
             cls = board.settle(rounds)[0] if rounds else None
             row = self.row("time", **common, reading="rounds", attempt=attempt, rounds_asked=asked, rounds_ns=rounds,
@@ -740,9 +816,9 @@ class Session:
             self.quiet()
             c = self.commands(s, p, n, m)
             self.field.home(n, c["places"], fresh=True)
-            reports, out, err, why = self.launch(c["run"], c["env"], "limit", seconds, cwd=c["places"]["home"], limit=mb)
+            reports, out, err, why = self.start(s, p, c, "limit", seconds, limit=mb)
             if why is None:
-                why = wrong(reports[0]["status"], out, err, self.suites[s].expect(p, self.a.size), None)
+                why = self.no_right_run(s, p, n, reports[0]["status"], out, err)
             values = {k: v for k, v in (reports[0] if reports else {}).items() if k != "status"}
             self.row("limit", **self.unit(s, p, n, m), **about, attempt=attempt, limit_mb=mb,
                      status="ok" if why is None else "failed", why=why, **values)
@@ -801,6 +877,10 @@ class Session:
             F.say("measure: DRY RUN, times mean nothing: every row is marked, and so is a board made from them")
         self.quiet()
         self.floor()
+        for n, m in self.sides:             # before the conditions are written: the board names from them who isn't on it
+            why = self.is_not(n, m)
+            if why:
+                self.absent = [*self.absent, [n, f"{self.field.tables[n].get('name', n)} {m['name']}", why]]
         self.conditions(parts)
         units = [(s, p, n, m) for s, p in self.programs for n, m in self.sides
                  if self.commands(s, p, n, m) is not None]
@@ -890,12 +970,27 @@ def wrong(status, out, err, expect, rounds):
     if status != 0:
         return f"status {status}, printed {out[-200:]!r} {err.strip()[-300:]}"
     if out != expect:
-        return f"printed {out[-200:]!r}, not {expect!r}"
+        at = next((n for n, (a, b) in enumerate(zip(out, expect)) if a != b), min(len(out), len(expect)))
+        return (f"printed {out[-200:]!r}, not {expect!r}" if len(expect) < 400 else
+                f"printed {out[at:at + 80]!r} at character {at}, not {expect[at:at + 80]!r}")
     if rounds:
         return parse_rounds(err, rounds)[1]
     if err:
         return f"standard error is not empty: {err.strip()[-300:]!r}"
     return None
+
+
+def wrote(path, like):
+    """Why the file at `path` isn't what the one at `like` is, or None. JSON is held to its value: how it's spelled, and
+    whether 5 is written 5.0, is each language's own."""
+    if not os.path.exists(path):
+        return f"it wrote no {os.path.basename(path)}"
+    try:
+        with open(path, encoding="utf-8") as mine, open(like, encoding="utf-8") as theirs:
+            same = json.load(mine) == json.load(theirs) if like.endswith(".json") else mine.read() == theirs.read()
+    except ValueError as e:
+        return f"{os.path.basename(path)} can't be read: {str(e)[:200]}"
+    return None if same else f"{os.path.basename(path)} says something else than {os.path.basename(like)}"
 
 
 def run(field, suites, a, parts):
@@ -937,4 +1032,6 @@ def run(field, suites, a, parts):
         return e.status
     finally:
         session.rows.close()
+        for folder in session.files.values():
+            shutil.rmtree(folder, ignore_errors=True)
         os.sched_setaffinity(0, session.before)
