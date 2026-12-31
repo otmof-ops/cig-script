@@ -33,6 +33,23 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A run has its machine code as soon as the compiler has written it** (#388, decision 0015,
+  amended). It waited until the compiler had given its memory back and the process that asked
+  it was over, too. That was 2.8 milliseconds behind the last byte, and a short script is over
+  in fifteen. Now the answer is checked and kept as soon as it's whole, and the run takes it
+  there and then. And the compiler starts two thirds of a millisecond sooner: the process that
+  asks it no longer reads its line with clap, parses the script or looks at the memory twice.
+- **An object goes with its last holder, and its functions with it** (#388, decision 0027,
+  section 7). `self.get = pack() => self.n` makes a ring: the object has the function, and the
+  function has the object. cig found such rings by searching for them now and then, and with an
+  object of two functions that was half of all the work. Now a map knows how many functions
+  captured it, so it sees at once when nobody else has it. Making an object with two functions,
+  calling both and letting it go takes 0.72 of the time on the VM and 0.60 compiled. An
+  object is gone at that moment and not some time later.
+- **A function over a list or a map costs less to make** (#388, decision 0027, section 5), like
+  the one in `rows.filter(pack(r) => r.id == wanted.id)`. cig wrote down each of them for the
+  search. Now a new one has a place of its own, and strikes itself out when it goes. Made,
+  handed to one call and gone it takes 0.97 of the time on the VM and 0.98 compiled.
 - **An internal error always ends with cig's report.** A panic that came while a value of some
   tens of thousands of levels went took the whole process with it: a segmentation fault, and
   no report. What a deep value leaves to be dropped later was dropped at the thread's end with
