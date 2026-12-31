@@ -1,0 +1,70 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# A web server's log is read line by line: what was asked for, how often it failed, how long it took. Some lines are broken.
+stick rounds = int(args.get(0, "40"))
+roll seed = 7
+
+pull random(limit) {
+  seed = seed * 16807 % 2147483647
+  snuff seed % limit
+}
+
+stick PATHS = ["/", "/about", "/shop", "/shop/42", "/cart", "/login", "/img/logo.svg"]
+stick lines = []
+for i in 0..1200 {
+  if random(40) == 0 {
+    lines.push("-- rotated --")
+  } else {
+    stick status = if_failed(random(25))
+    lines.push("10.0.${random(4)}.${random(200)} GET ${PATHS[random(7)]} ${status} ${random(90000)}us")
+  }
+}
+
+pull if_failed(n) {
+  if n == 0 { snuff 500 }
+  if n < 3 { snuff 404 }
+  snuff 200
+}
+
+pull parse(line) {
+  stick parts = line.split(" ")
+  if parts.len() != 5 {
+    cough "not a request: ${line}"
+  }
+  snuff {from: parts[0], path: parts[2], status: int(parts[3]), us: int(parts[4].slice(0, parts[4].len() - 2))}
+}
+
+roll last = ""
+for round in 0..rounds {
+  stick by_path = {}
+  roll broken = 0
+  roll slowest = 0
+  for line in lines {
+    try {
+      stick r = parse(line)
+      roll seen = by_path.get(r.path)
+      if seen == null {
+        seen = {n: 0, failed: 0, us: 0}
+        by_path[r.path] = seen
+      }
+      seen.n += 1
+      seen.us += r.us
+      if r.status >= 400 {
+        seen.failed += 1
+      }
+      if r.us > slowest {
+        slowest = r.us
+      }
+    } ashtray e {
+      broken += 1
+    }
+  }
+  roll out = []
+  for path in by_path.keys() {
+    stick s = by_path[path]
+    out.push("${path}: ${s.n} requests, ${s.failed} failed, ${math.floor(s.us / s.n)} us")
+  }
+  last = "${out.join("; ")}; ${broken} broken, slowest ${slowest} us"
+}
+exhale last
