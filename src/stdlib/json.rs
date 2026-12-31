@@ -833,16 +833,18 @@ mod tests {
         assert_ne!(made[0], NONE);
         assert_eq!(made, [made[0]; 3]);
         assert_eq!(crate::shape::keys(made[0]).len(), 2);
-        // One by itself has none till it is read by a name, and each one after
-        // another has its own: with a key less or more, or in another order.
-        let one = shapes_in(&read("[{\"id\": 1, \"n\": 2}]").expect("json"));
-        assert_eq!(one, [NONE]);
+        // One by itself has none till it is read by a name, or another one with its keys has
+        // had to ask. Each one after another has its own: with a key less or more, or in
+        // another order.
+        let one = |text: &str| shapes_in(&read(text).expect("json"));
+        assert_eq!(one("[{\"id\": 1, \"m\": 2}]"), [NONE]);
+        assert_eq!(one("[{\"id\": 1, \"n\": 2}]"), [made[0]]);
         for (text, keys) in [
-            ("[{\"id\": 1, \"n\": 2}, {\"id\": 3}]", vec!["id"]),
-            ("[{\"id\": 1}, {\"id\": 3, \"n\": 2}]", vec!["id", "n"]),
+            ("[{\"a\": 1, \"b\": 2}, {\"a\": 3}]", vec!["a"]),
+            ("[{\"c\": 1}, {\"c\": 3, \"d\": 2}]", vec!["c", "d"]),
             (
-                "[{\"id\": 1, \"n\": 2}, {\"n\": 3, \"id\": 4}]",
-                vec!["n", "id"],
+                "[{\"e\": 1, \"f\": 2}, {\"f\": 3, \"e\": 4}]",
+                vec!["f", "e"],
             ),
         ] {
             let each = shapes_in(&read(text).expect("json"));

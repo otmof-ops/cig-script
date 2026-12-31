@@ -947,8 +947,9 @@ fn by_the_declarations(args: Vec<std::ffi::OsString>) -> Result<Cli, clap::Error
 }
 
 /// A command line, read: `first` is the line, and `again` gives it once
-/// more. A plain `cig run` is read by hand ([`line::plain_run`]), and any
-/// other line by the declarations.
+/// more. A plain `cig run` is read by hand ([`line::plain_run`]), a run's
+/// question too ([`line::a_question`]), and any other line by the
+/// declarations.
 ///
 /// `cig run --explain-tiers` is not an argument clap is told of. An
 /// argument costs every `cig run` its building, its default and its
@@ -966,7 +967,7 @@ fn read_line(
     first: Vec<std::ffi::OsString>,
     again: impl Fn() -> Vec<std::ffi::OsString>,
 ) -> Result<Cli, clap::Error> {
-    if let Some(cli) = line::plain_run(&first) {
+    if let Some(cli) = line::plain_run(&first).or_else(|| line::a_question(&first)) {
         return Ok(cli);
     }
     let refused = match by_the_declarations(first) {

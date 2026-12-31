@@ -106,7 +106,26 @@ Whole first runs with six fast processors, in homes that know their compiler and
 
 ### 3. The run never waits
 
-It gathers what it saw and starts a thread, which takes 0.2 ms, once a question. The thread writes the profile, starts the process, waits for it, and finds, reads and checks the entry it left. At each of its samples, 16,381 steps apart, the run looks whether the thread has something for it. It takes the entry's tables at once, and the code of each function when a frame of that function first needs it.
+It gathers what it saw and starts a thread, which takes 0.2 ms, once a question. The thread writes the profile, starts the process, waits until that says that the entry is there, and finds, reads and checks it. At each of its samples, 16,381 steps apart, the run looks whether the thread has something for it. It takes the entry's tables at once, and the code of each function when a frame of that function first needs it.
+
+**It has the answer as soon as that is whole** (added on 31 December 2026). The thread waited until the process was over, and that one until the compiler was. A compiler that has written its last byte has its memory to give back, which is half a millisecond of the kernel's work. Then the process kept the entry, read it back, judged the profile and ended. The run had its machine code 3.1 ms behind the last byte, and hardly any of that is anything to it. Now it's 1.1 ms. (The mean of seven everyday scripts at size 10, each by the lower quarter of eleven runs, with builds as they ship and other work on the machine.)
+
+- **An answer says itself whether it's whole.** A section ends with a footer that counts all its parts. An answer that ends with one that adds up to the bytes that came is whole, and no beginning of one is. So a compiler that is ended in the middle of its writing has given none, as before.
+- **No script can have its answer end early.** A script's own numbers stand in its machine code, so a long answer could hold bytes that look like a footer. But a footer names the module by the hash of all that's in it, those numbers among them, and an answer whose footer names another module isn't taken.
+- **It's checked and kept at once,** and nothing is left out of that: its tables, the module it names, and whether the compiler's file is still the one that was started. With cig's seal on it it lies in the tin, and the process says so with one byte, through a pipe that is only for that. The byte is no authority. The thread finds the entry, reads it and checks its seal, as any run does.
+- **How the compiler ended is looked at behind that.** One that fails after a whole answer has failed: `cig doctor` says so, and the profile is judged. The entry stays, since the run has it and it was right.
+- **The next question waits for the process that gave the last answer,** where that is at its end still. One at a time asks in a home, and another would find it at work and give up. So it's told to wait for it, like the one that a run leaves at its end (section 5).
+- **Only where a run goes on.** `cig cherry warm`, and the process that a run leaves at its end, wait until the compiler is over.
+
+**The compiler is started sooner** (added on 31 December 2026). From the process's start to the compiler's 1.8 ms went by, and the run waits for those, too. Now it's 1.2. A third of it went into three things that said nothing new:
+
+- **Its own line** was read by clap, which makes all commands of cig first: 0.4 ms. It's read by hand now, as a plain `cig run` is. A test holds both readers to one answer, for each line that a run writes.
+- **The script** was parsed and checked: 0.25 ms for one of 1,400 bytes. But its module is found by its text, and a module is kept only for a text that this very cig has checked.
+- **The memory that's left** was looked at twice within a millisecond.
+
+The process takes no word of the run's for any of it. Everything else is found out anew, as before.
+
+From the question to the machine code these scripts take 19.5 ms where they took 22.0, and 15.4 of that is the compile.
 
 **On one processor the process shares it** (added on 30 December 2026). The process gives way to everything (decision 0009): it runs where nobody else wants the processor. With one processor and a script that computes that is never, so the code came when the run was over, and a first run was as slow as with no compiler at all. A container with one processor, a small virtual machine and a benchmark that pins its programs to a core all had that cig.
 
