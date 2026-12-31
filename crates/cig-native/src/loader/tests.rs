@@ -2520,6 +2520,10 @@ pub(crate) mod on_linux {
             assert_ne!(room, 5, "a list blew up");
             0x4000 + u64::from(room)
         }
+        fn make_room(list: &Held) -> u64 {
+            asked_for("room", list.word << 8 | u64::from(list.tag));
+            0x6000 + list.word
+        }
         fn repeated(value: &mut Held, times: i64) -> bool {
             asked_for("repeated", value.word << 8 | times as u64);
             let is_list = value.tag == 6;
@@ -2743,6 +2747,13 @@ pub(crate) mod on_linux {
         let (asked, gave) = making(&through_whole(new_list as u8));
         assert_eq!(asked, [("list", 3), ("stand", 0)]);
         assert_eq!(gave.ok().flatten(), Some(Stop::At(0x4003)));
+        // A list gets room for one item more. The host is lent it, and nothing is dropped. What
+        // comes back is where its items lie.
+        let make_room = layout::HELPERS_MAKE_ROOM as u8;
+        let (asked, gave) = making(&through_with_an_address(make_room, false, 0x44));
+        assert_eq!(asked, [("room", 0x4405), ("stand", 0)]);
+        let where_it_lies = Stop::from_bits(0x6044).expect("a stop");
+        assert_eq!(gave.ok().flatten(), Some(where_it_lies));
         // The first three of four values are let go of: two of them own memory, and
         // null lies where they were.
         let held = |tag, word| Held { tag, word };
