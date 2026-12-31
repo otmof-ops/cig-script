@@ -1,8 +1,8 @@
 [
     {
-        "name": "s20-again",
+        "name": "s20-again2",
         "repository": "cig-compile",
-        "commit": "5534a3e757d1bcd1ff791e4e08537ac72ecbc635",
+        "commit": "1c52f3afbcbb5bfe1238eefea9cb005a6244c80f",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
