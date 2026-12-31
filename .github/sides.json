@@ -1,9 +1,23 @@
 [
-    {
-        "name": "s42-made",
-        "repository": "cig-compile",
-        "commit": "9df146fc679be2832dafe0ebcf152bb14f2b8e1b",
-        "bins": "cigcompile cig-runtime cig-cherry",
-        "trained": false
-    }
+  {
+    "name": "st-base",
+    "repository": "cig-script",
+    "commit": "61ab9ae135b07c3f2ff1b56a60eace0d2c205128",
+    "bins": "cig",
+    "trained": false
+  },
+  {
+    "name": "st-whole",
+    "repository": "cig-script",
+    "commit": "198e008bc1f5c662334d28190f2e8134d33d5cb9",
+    "bins": "cig",
+    "trained": false
+  },
+  {
+    "name": "st-front",
+    "repository": "cig-script",
+    "commit": "11055723387aad23e1745119f36d4dc777c38965",
+    "bins": "cig",
+    "trained": false
+  }
 ]
