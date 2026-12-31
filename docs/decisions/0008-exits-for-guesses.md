@@ -23,7 +23,7 @@ Measured:
 What the code holds, checked against it:
 
 - **A body comes back with one of three stops** (`Stop` in `crates/cig-native/src/loader.rs`): `At(pc)`, the bytecode goes on at this pc with the frame whole; `Raised(pc)`; and `Defect(pc)`, a register was not of its proven type. `Stop::from_bits` refuses any other kind.
-- **The VM takes a stop in `enter_body_at`** (`src/vm/mod.rs`). It counts the steps the body took, sets the frame's loop nesting from the context, writes the frame's pc and hands the driver `BodyFlow::At`. The driver (`run_frame_code`) runs the bytecode from there, that instruction first, and enters the body again at the next resume point it reaches.
+- **The VM takes a stop in `enter_body_at`** (`src/vm/mod.rs`). It counts the steps the body took, sets the frame's loop nesting from the pc ([0018](0018-a-call-in-place-has-a-frame-when-somebody-looks.md), section 2), writes the frame's pc and hands the driver `BodyFlow::At`. The driver (`run_frame_code`) runs the bytecode from there, that instruction first, and enters the body again at the next resume point it reaches.
 - **A failed operand test is not a stop.** Where the function has no captured cell, the instruction is one `quick` runs and the form's types are not proven, the body asks `quick` first, which runs the one instruction where the frame stands and is not counted. Otherwise, and where `quick` declines, the body asks `again`, which counts the failure through `BodyEntry::missed` and runs the one instruction. The body then goes on. It returns only where the instruction raised or the runtime took the frame back.
 - **The give-up rule** (`src/vm/native.rs`). `counted` adds the steps a body's machine code counted to the body's own count. `missed(at)` looks at every 64th failure (`MISS_WINDOW`) and closes the resume point the body was entered at when the body counted under 1,024 steps of its own since the last look (64 times `STEPS_A_MISS`, which is 16). A section built with a body for every function (`Rule::Every`, a build for tests) is entered whatever its guesses do, and skips the count.
 - **A stop `At` that did not come through `again` is counted where it carries the mark of a guess's leave** (section 5), and nowhere else. `enter_body_at` reads the mark and counts the leave through `BodyEntry::left`, which is `missed(at)`.
@@ -50,7 +50,7 @@ A held guess that fails returns `Stop::At(pc)`: the way out every body already h
 
 - **The registers** are in the frame. The body wrote back the ones whose current value it held in a machine register. It did not write the one that failed its guard, whose place keeps what the instruction left there (`otmof-ops/cig-compile`'s decision 0010, section 4).
 - **The steps.** The body wrote its count to the context's `steps_left`. `enter_body_at` takes the difference from what it last gave, once, into the run's count and into the body's own (`counted`).
-- **The loop nesting** is set from the context's `nest`.
+- **The loop nesting** is what the bytecode has at the stop's pc.
 - **The pc** is the stop's, written to the frame.
 - **The open tries, the burns and the journal** never left the VM. Their instructions are the VM's, run through the one kernel (`otmof-ops/cig-compile`'s decision 0008, sections 3 and 8).
 
