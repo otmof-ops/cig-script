@@ -39,6 +39,11 @@ the release does not publish without one (`tests/release_corpus.rs`,
   that, and no memory for them. Under `ulimit -v` it's 16 MiB, or a 64th of the limit if that is
   more, and a program that needs all of its limit but for that much may be refused memory now that
   it got before.
+- **The board can be objected to, and says what it can't read** (#388). `bench/field/objections.toml`
+  has everything that was ever said against it, a cell has a `?` until that's settled, and
+  `field.py again SIDE PROGRAM` measures a cell once more and says whether it agrees. Of energy,
+  which GitHub's machines don't tell, the head of a board says that it's measured privately.
+  (Internal.)
 - **The first run on a machine has its machine code sooner** (#388, decision 0015, section 3). Where
   no compiler is known yet, a run waited until the compiler had hashed its own file to say which one
   it is, while `cig` hashed the same file beside it. Now the compiler is told which file was
