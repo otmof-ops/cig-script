@@ -33,6 +33,21 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A loop that catches errors keeps nothing of the calls they came from** (#388, decision
+  0029). Where a script called a function that it was handed, or gave one to `map`, and what
+  that called raised an error, the function stayed in memory with all that it had captured,
+  one for each error, until the function around the loop ended. A loop of 900 turns had 2,709
+  lists, maps and scopes at a time, and needs 12. The same came of a function that machine
+  code had guessed wrong about. What the script printed was right. No release has this.
+- **What a function had goes soon after it returned** (#388, decision 0037, section 4). On the
+  VM its lists and texts stayed until another call used the same registers. So a script that
+  read all its data in one function and went on in a loop had both in memory, to its end. Now
+  the VM lets go of them at its next sample, within a millisecond or so. Two lists of a million
+  texts one after the other take 69 MB at the peak where they took 99.
+- **A compiled program can have `map` and `filter` in place** (#388, decision 0047,
+  amended). Machine code has the walk over the list, the function and the list that is made,
+  and calls no builtin. Where it stops in the middle the function goes on by the bytecode,
+  and the builtin makes the calls that are left.
 - **A move to another disk that fails no longer destroys the original** (decision 0049). cig
   can't rename across disks, so `fs.mv` copies and removes. When the other disk filled up on
   the way, the script ended with an error, and the rollback took the original away to move
@@ -67,6 +82,64 @@ the release does not publish without one (`tests/release_corpus.rs`,
   empty journal a power cut took.
 - **An error from a disk that is full says so.** The hint behind `E508` looked for the path,
   didn't find what the full disk had cut off, and said that the path doesn't exist.
+- **A `for` that writes to another list copies its own no more** (#388, decision 0039,
+  amended). A loop that writes to any list had a copy of the one it walks: `for x in xs {
+  ys.push(x) }`, or one that calls `push(heap, x)`. Now it looks once, where it begins,
+  whether that's the same list, by the registers that it writes through or gives to a
+  function that does. Where nobody can tell, it copies as before: a write to a list out of a
+  list or a field, a method of a map, a function that is a value.
+- **A file and standard input are read straight into their text** (#388, decision 0045,
+  amended). `fs.read_text`, `fs.read_lines` and `stdin()` had the library read into a buffer
+  of its own, and copied that into a text. Now the system writes to where the text stays.
+  `stdin()` of 6.6 MB takes 0.73 of the cycles it took, those of the system among them, and
+  `stdin().lines()` 0.72. A filter that prints one of ten of 100,000 lines takes 19.8 ms
+  from its start to its end, where it took 24.3. Lines are found 32 bytes at a time.
+- **What turns warm late in a script's first run is compiled for the second** (#388, decision
+  0015, amended). A run asks for native code while it runs. What it found after its last
+  question waited until two runs agreed, and a script with many short functions got the rest
+  of its code after up to nine runs. Now the run asks once more at its end. Nobody waits for
+  that, and a script that was cut short asks nothing. `cig run --explain-tiers` says so
+  (`asked-again`).
+- **A script's first run asks for machine code sooner** (#388, decision 0015, amended): after
+  225,000 steps of its bytecode, some three milliseconds, where it was 590,000. It knows more
+  by then, too, since its first samples lie eight times as close together. Whole first runs of
+  37 programs take 0.96 of the time, `spectral` 0.75 and the longer ones of five everyday
+  scripts 0.85 to 0.97. One that ends just after it asked takes up to 18% longer, once.
+  Where the compiler finds nothing worth its while yet, the run asks again when it has done
+  twice as much as when it asked, and not as when it was answered.
+- **cig's check of its machine code isn't fooled by a sort** (#388, decision 0012, amended). A
+  run times a few thousand steps without its machine code now and then. It held the middle of
+  that to what all of its steps had taken, every sort and every search in them. So a script
+  with much of its time in builtins looked quicker on its bytecode than it is, and had whole
+  runs there. Now the same number of steps with machine code is timed right in front. Of 640
+  runs of ten everyday scripts 20 were on the bytecode to compare, where it was 44.
+- **A key is found with one look** (#388, decision 0044, amended). A map of more than a few keys
+  hashed the key, went to its table's walk, and compared the key by its length, its last byte
+  and its two halves. A key of 4 to 16 bytes is read once now, as two words, which are hashed
+  and compared. And the first bucket is looked at before anything is called: it says of most
+  keys where they are, or that they're nowhere. In compiled programs `counts.inc(word)` takes
+  0.81 of the cycles, a read 0.91, and one of a key that isn't there 0.89.
+- **A sort key, and what `map` and the like are given, become machine code in `cig run`** (#388,
+  decision 0004, amended). `people.sort_by(pack(p) => [p.city, p.name])` calls a function that
+  counts no step, so cig never found out that it's hot. Now a builtin's calls count. A script
+  that sorts records takes 0.92 of the time from its third run on.
+- **So does a loop that only calls what is hot** (#388, decision 0004, amended). `for i in
+  0..20000 { advance(0.01) }` stayed bytecode, and each turn went into machine code from there,
+  for some 850 instructions. Now cig counts that, and the next build has the loop. `nbody` of
+  the compute programs takes 0.75 of the time, and is no slower than compiled.
+- **In how many loops a frame is, its place in the code says** (#388, decision 0018,
+  amended). Machine code wrote that down at each loop and before each call, and only an error
+  that ends a script's steps asked for it. Now a function with a loop can be in place of its
+  call in machine code: its frame is made from the bytecode alone, as any other's. So can one
+  with a `try`, since an error finds that by where it was raised (decision 0038).
+- **No run is slow only to find out what is faster** (#388, decisions 0012 and 0017, amended).
+  cig times a script's runs to know whether its native code pays. A script whose first run
+  lasts gets that code while it runs, and then there was no run on the bytecode to compare
+  with. So one of the next ones was all on the bytecode: twice as long as the others or
+  longer in 16 of 47 programs, and 33 times in Queens of Are We Fast Yet. Now each of the
+  timed runs has its native code off now and then, for a fiftieth of its time at the most,
+  and that says it. Whole runs are compared only where the bytecode takes no more than a
+  sixth longer. `cig run --explain-tiers --json` says what the runs were held to (`held_to`).
 - **A builtin makes its calls of a function in one go** (#388, decision 0047). `xs.map(f)`,
   `filter`, `each`, `any`, `all`, `find`, `reduce` and `sort_by` had the VM set up for each
   call of `f`, and once more for each item. Now that's done once for all of them. An item
@@ -96,6 +169,17 @@ the release does not publish without one (`tests/release_corpus.rs`,
   9223372036854775807, 2)` has one number. Both went on without an end in every release and
   took memory until the process was ended: the first one's size was reckoned in ints that
   don't hold it, and the second one looked for the number behind the last.
+- **Machine code calls most builtins without a frame** (#388, decision 0048). 109 of the 178
+  builtins and methods are given their arguments and nothing else, and their type says so now.
+  A body calls one with up to three values in the machine's registers, and an error gets its
+  line when the VM has the frame. A text in quotes with up to three parts that aren't
+  constants is put together the same way, and one that grows, `page += "<${x}>"`, gets its
+  parts straight behind it. And a body asks once where the value under a
+  key of a map lies, for `m[k]`, `m[k] = v`, `m.has(k)`, `m.get(k)` and `m.inc(k)`.
+  It gives a list room for an item, and the body puts the item there.
+  Nothing in cig asks for any of this yet; the next CigCompile does.
+  `cig-native`'s interface is 18, so machine code that was made for an older one is made
+  again.
 - **`json.stringify` writes texts by the word** (#388). Each key and each text was looked
   at byte by byte for what JSON writes another way, and copied by a call. Now that goes
   eight bytes at a time, and a short one is written where it belongs in two moves. Long
@@ -149,6 +233,29 @@ the release does not publish without one (`tests/release_corpus.rs`,
   quarter of the time and one that does half, a script that makes a page from a template
   0.70, and one that counts words 0.59. A script that makes its patterns while it runs no
   longer keeps all of them: there are 256 at the most.
+- **`replace` writes its text once, and small numbers have their texts ready** (#388, decision
+  0045, amended). A `replace` that finds something wrote its text into a buffer and copied it
+  from there. Now the places it found say how long the text gets, and it's written where it
+  stays: 0.79 of the cycles for a word with one such character. `text.contains` looks
+  the way `find` does and takes 0.46 in a text of 500 characters. `str(n)` from 0 to 255
+  gives the thread's own text for that number, in 0.40.
+- **An object from data has room for the key that a script adds** (#388, decision 0031,
+  amended). `person.visits = 0` for each of the people that `json.parse` read moved all of a
+  person's values to a block of their own. Now the shape remembers that, and the objects of
+  the next text have the room from the start. A script that reads 300 people, adds a key to
+  each and writes them takes 0.96 of the cycles. Reading 200,000 objects and adding a key to
+  each takes 67 MB at the peak where it took 89.
+- **A new field goes straight behind the last one** (#388, decision 0032, section 3).
+  Where an instruction writes `o.x`, its cell keeps the shape that a map has with the field
+  and now the one that it had before, too. So a map that lacks the field gets it by one
+  compare. The interpreter takes 0.89 of the cycles for an object of eight fields, and
+  machine code needs no request to the runtime for it. A place that several kinds of objects
+  come to by turns knows them all.
+- **A float becomes a text in half of the time** (#388, decision 0045, amended). `str(x)`,
+  `"${x}"` and `exhale x` of a float went through the standard library's formatting. Now they
+  take the algorithm that `json.stringify` has used all along. Where the two would write
+  something else the old one still does it: a float with an exponent, and one that lies in the
+  middle between two texts of the same length. So a script prints what it printed.
 - **A word is found in a large map in two thirds of the time** (#388, decision 0044). Nearly
   half of a lookup was the library's SipHash. A key's hash is two multiplications now, with a
   secret that each thread draws at random, so that nobody can choose keys that pile up. If
@@ -1971,6 +2078,13 @@ the release does not publish without one (`tests/release_corpus.rs`,
   allows, the roads not taken, and what to write in place. Each cites its
   systems by file at a pinned commit, and the README says what cig measured
   first, which papers were read, and what became of every recommendation.
+- **A script isn't compiled anew for what seldom comes** (#388; decision 0008, amended). Where
+  native code went back to the bytecode 64 times in a run at one place, the profile said so,
+  and the next build asked there in every turn. Now it takes one in ten thousand of the run's
+  steps as well.
+- **`cig cherry why` says which values a function's native code is for** (#388): for the kinds
+  that its runs met, at so many places, or for any kind, since it has lost before. A `cig-cherry`
+  that doesn't tell says nothing of it.
 
 ## 1.26.0 — 2026-12-23
 
