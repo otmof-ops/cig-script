@@ -1,8 +1,8 @@
 [
     {
-        "name": "s27-writer",
+        "name": "s27-both",
         "repository": "cig-compile",
-        "commit": "7017629ed5e83c5617ea5c2f44079b5aa32abc0c",
+        "commit": "2abeb981f1686bcf00bbe6732ac21a706deeb5fe",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
