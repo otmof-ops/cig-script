@@ -1,12 +1,9 @@
 [
-  {
-    "name": "s50-cig",
-    "repository": "cig-script",
-    "commit": "ec4465b37f5b2bd91507affedc89a34ae8a2add6",
-    "bins": "cig",
-    "trained": true,
-    "layouts": {
-      "plain": []
+    {
+        "name": "s51-pair",
+        "repository": "cig-compile",
+        "commit": "3a5117ffc8c6ef57409a6c78ff41797deedb034a",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
     }
-  }
 ]
