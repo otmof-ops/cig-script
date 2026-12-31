@@ -1,50 +1,10 @@
 [
   {
-    "name": "arm-steps",
+    "name": "chain",
     "repository": "cig-compile",
-    "commit": "0f6f68bb342ef5f691510482f14187ca74301c3c",
-    "os": "ubuntu-24.04-arm",
-    "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; cargo test --release --no-fail-fast --test steps"
-  },
-  {
-    "name": "arm-package",
-    "repository": "cig-compile",
-    "commit": "0f6f68bb342ef5f691510482f14187ca74301c3c",
-    "os": "ubuntu-24.04-arm",
-    "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; cargo test --release --no-fail-fast --test marks --test learns --test determinism --test cli --test cherry_bin"
-  },
-  {
-    "name": "arm-families",
-    "repository": "cig-compile",
-    "commit": "0f6f68bb342ef5f691510482f14187ca74301c3c",
-    "os": "ubuntu-24.04-arm",
-    "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; DIFF_BODIES=every DIFF_WARMED=0 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=random/ DIFF_BUILTINS_RANDOM=67840000:120 DIFF_RANDOM=67840000:40 DIFF_TYPED_RANDOM=67840000:40 DIFF_NESTED_RANDOM=67840000:40 DIFF_CALLED_RANDOM=67840000:40 DIFF_PLACED_RANDOM=67840000:40 DIFF_THROUGH_RANDOM=67840000:40 DIFF_SHARED_RANDOM=67840000:40 DIFF_OBJECTS_RANDOM=67840000:40 DIFF_FIELDS_RANDOM=67840000:40 DIFF_HELD_RANDOM=67840000:40 DIFF_MIXED_RANDOM=67840000:40 DIFF_LENDERS_RANDOM=67840000:40 DIFF_WRAPPED_RANDOM=67840000:40 DIFF_OUTLIVES_RANDOM=67840000:40 DIFF_GRIDS_RANDOM=67840000:40 DIFF_MOVED_RANDOM=67840000:40 cargo test --release --test differential"
-  },
-  {
-    "name": "arm-families-again",
-    "repository": "cig-compile",
-    "commit": "0f6f68bb342ef5f691510482f14187ca74301c3c",
-    "os": "ubuntu-24.04-arm",
-    "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; DIFF_BODIES=every DIFF_WARMED=0 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=random/ DIFF_RANDOM=15840000:40 DIFF_TYPED_RANDOM=15840000:40 DIFF_NESTED_RANDOM=15840000:40 DIFF_CALLED_RANDOM=15840000:40 DIFF_PLACED_RANDOM=15840000:40 DIFF_THROUGH_RANDOM=15840000:40 DIFF_SHARED_RANDOM=15840000:40 DIFF_OBJECTS_RANDOM=15840000:40 DIFF_FIELDS_RANDOM=15840000:40 DIFF_HELD_RANDOM=15840000:40 DIFF_MIXED_RANDOM=15840000:40 DIFF_LENDERS_RANDOM=15840000:40 DIFF_WRAPPED_RANDOM=15840000:40 DIFF_OUTLIVES_RANDOM=15840000:40 DIFF_GRIDS_RANDOM=15840000:40 DIFF_MOVED_RANDOM=15840000:40 cargo test --release --test differential"
-  },
-  {
-    "name": "arm-walk",
-    "repository": "cig-compile",
-    "commit": "0f6f68bb342ef5f691510482f14187ca74301c3c",
-    "os": "ubuntu-24.04-arm",
-    "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; DIFF_AUDIT=1 DIFF_BODIES=loops,every DIFF_PROFILE=seen DIFF_WARMED=0 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=corpus/walk cargo test --release --features count-values --test differential"
-  },
-  {
-    "name": "arm-generator",
-    "repository": "cig-compile",
-    "commit": "0f6f68bb342ef5f691510482f14187ca74301c3c",
-    "os": "ubuntu-24.04-arm",
-    "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; cargo test --release --no-fail-fast -p cig-codegen"
+    "commit": "1eb9135324caafb890e55698ea1e8b284bcdcd07",
+    "os": "ubuntu-latest",
+    "minutes": 60,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; sudo apt-get install -y -q strace > /dev/null; mkdir -p sides/now sides/told; cargo build --release --bin cig-cherry --bin cig-runtime 2>&1 | tail -1; cp target/release/cig-cherry sides/told/; cp target/release/cig-runtime sides/told/cig; git fetch -q https://github.com/otmof-ops/cig-compile probe/r32 && git worktree add -q ../now FETCH_HEAD; (cd ../now && cargo build --release --bin cig-cherry --bin cig-runtime --target-dir $OLDPWD/target/now 2>&1 | tail -1); cp target/now/release/cig-cherry sides/now/; cp target/now/release/cig-runtime sides/now/cig; ls -la sides/*; echo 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 | python3 -c 'import sys,base64,zlib;sys.stdout.buffer.write(zlib.decompress(base64.b64decode(sys.stdin.read())))' > first.py; lscpu | grep -E \"Model name|^CPU\\(s\\)|Thread\"; python3 first.py $CIGSCRIPT_SRC/bench/field/programs/awfy/cig 14 now=$PWD/sides/now told=$PWD/sides/told"
   }
 ]
