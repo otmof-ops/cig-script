@@ -454,6 +454,15 @@ pub(crate) fn same_marks(had: &Function, has: &Function) -> bool {
     had.closed == has.closed && had.lost == has.lost && left(had) == left(has)
 }
 
+/// A function is warm in `now` that was not in `was`, or calls machine code from its bytecode
+/// all the time, which it has a place for and no sample: a compiler that knew only `was` left
+/// it out, or could not tell what it does.
+pub(crate) fn has_more(was: &Profile, now: &Profile) -> bool {
+    let is_hot = |f: &Function| f.bucket > Bucket::Reached || !f.loops.is_empty();
+    let had = |index: u32| was.functions.iter().any(|f| f.index == index && is_hot(f));
+    { now.functions.iter() }.any(|f| is_hot(f) && !had(f.index))
+}
+
 /// What a run's findings come to, held against the profile it read.
 pub(crate) struct Outcome {
     /// Keeping them would change the file: what [`keep`] would make of the
@@ -513,7 +522,7 @@ const RUNS: u64 = 16;
 /// `bytes` worth asking a compiler about, as the bucket a profile keeps
 /// them in.
 ///
-/// Two to that many samples are as many quanta of steps, and a run cannot
+/// Two to that many counts are as many quanta of steps, and a run cannot
 /// save more than [`SAVED_A_STEP`] of each. The floor is where [`RUNS`]
 /// runs of that pay for the question: below it the answer is no whatever
 /// the compiler finds, and the question alone would cost more than the
@@ -525,7 +534,7 @@ pub(crate) fn ask_bucket(bytes: usize) -> u8 {
         .saturating_mul(bytes)
         .saturating_add(QUESTION);
     let a_sample = RUNS * feedback::QUANTUM * SAVED_A_STEP;
-    let least = u64::from(feedback::WARM).ilog2() as u8;
+    let least = u64::from(feedback::KEPT).ilog2() as u8;
     let mut bucket = least;
     while bucket < 63 && a_sample.saturating_mul(1 << bucket) < question {
         bucket += 1;
@@ -546,6 +555,14 @@ const ASKING_A_BYTE: u64 = 1_500;
 /// What a step of bytecode takes, in cycles: 41 over the 25 benchmark programs
 /// all together, 61 in the median one.
 const A_STEP: u64 = 50;
+
+/// What the steps of one count of a sample take, by a run's own clock
+/// ([`paces::worked`](super::paces::worked)): nanoseconds of a processor at 4.3 GHz, and on
+/// Windows cycles.
+pub(crate) const A_COUNT: u64 = match cfg!(windows) {
+    true => feedback::QUANTUM * A_STEP,
+    false => feedback::QUANTUM * A_STEP * 10 / 43,
+};
 
 /// The samples of its bytecode a run takes before it asks a compiler while it
 /// still runs (decision 0015), for a script of `bytes`.
@@ -1694,6 +1711,40 @@ pub(crate) mod tests {
     /// read, where what it found changes nothing of that profile but
     /// which functions are settled.
     #[test]
+    fn a_profile_has_more_than_another_where_a_function_turned_warm() {
+        let of = |functions: &[(u32, Bucket)]| {
+            let functions = functions.iter();
+            found(
+                functions
+                    .map(|(index, bucket)| Function::new(*index, *bucket))
+                    .collect(),
+            )
+        };
+        let (cold, warm, hot) = (Bucket::Reached, Bucket::Samples(2), Bucket::Samples(9));
+        let was = of(&[(1, warm), (2, cold)]);
+        // Hotter is no more, nor is one that was only reached.
+        assert!(!has_more(&was, &was));
+        assert!(!has_more(&was, &of(&[(1, hot), (2, cold), (3, cold)])));
+        assert!(has_more(&was, &of(&[(1, warm), (2, warm)])));
+        assert!(has_more(&was, &of(&[(1, warm), (4, warm)])));
+        assert!(!has_more(&of(&[(1, warm), (4, hot)]), &was));
+        // One that calls machine code all the time has a place for that and no sample. In a warm
+        // function a place is no more: that one was asked about.
+        let calling = |index: u32| {
+            let mut now = was.clone();
+            now.functions.retain(|f| f.index != index);
+            let mut f = Function::new(index, if index == 1 { warm } else { cold });
+            f.loops.push(Loop { pc: 7, bucket: 13 });
+            now.functions.push(f);
+            now
+        };
+        assert!(has_more(&was, &calling(2)));
+        assert!(has_more(&was, &calling(3)));
+        assert!(!has_more(&was, &calling(1)));
+        assert!(!has_more(&calling(2), &calling(2)));
+    }
+
+    #[test]
     fn a_run_that_agrees_with_its_kept_profile_is_told_so() {
         let ask = 4;
         let agreed = |kept: &Profile, found: &Profile| outcome(Some(kept), found, ask).agreed;
@@ -1751,11 +1802,11 @@ pub(crate) mod tests {
     /// they do not.
     #[test]
     fn a_longer_script_asks_only_about_a_hotter_function() {
-        assert_eq!(1 << ask_bucket(0), feedback::WARM, "as warm as a kept one");
-        assert_eq!(ask_bucket(4 << 10), 2);
-        assert_eq!(ask_bucket(75_000), 2);
-        assert_eq!(ask_bucket(80_000), 3);
-        assert_eq!(ask_bucket(1_000_000), 6);
+        assert_eq!(1 << ask_bucket(0), feedback::KEPT, "as warm as a kept one");
+        assert_eq!(ask_bucket(4 << 10), 5);
+        assert_eq!(ask_bucket(74_000), 5);
+        assert_eq!(ask_bucket(80_000), 6);
+        assert_eq!(ask_bucket(1_000_000), 9);
         // Past any script: no overflow, and no function so hot.
         assert!(ask_bucket(usize::MAX) > 30);
         let mut last = 0;
@@ -1766,7 +1817,7 @@ pub(crate) mod tests {
             let question = QUESTION + QUESTION_A_BYTE * bytes as u64;
             let saved = |bucket: u8| (RUNS * feedback::QUANTUM * SAVED_A_STEP) << bucket;
             assert!(saved(ask) >= question, "{bytes}");
-            assert!(ask == 2 || saved(ask - 1) < question, "{bytes}");
+            assert!(ask == 5 || saved(ask - 1) < question, "{bytes}");
         }
     }
 
@@ -1774,20 +1825,20 @@ pub(crate) mod tests {
     /// will: a longer script later, and never before a function can be warm.
     #[test]
     fn a_run_asks_once_it_has_taken_as_long_as_the_question_will() {
-        assert_eq!(asks_after(0), 36);
-        assert_eq!(asks_after(2_000), 40);
-        assert_eq!(asks_after(1_000_000), 1_868);
+        assert_eq!(asks_after(0), 294);
+        assert_eq!(asks_after(2_000), 323);
+        assert_eq!(asks_after(1_000_000), 15_007);
         assert!(asks_after(usize::MAX) > 1 << 40);
         // On one processor by what there is to compile: 23 instructions are fewer samples than
         // the least for any script, 200 are some 45 milliseconds, and nothing is no wait.
-        assert_eq!([0, 23, 200].map(asks_alone_after), [0, 28, 244]);
+        assert_eq!([0, 23, 200].map(asks_alone_after), [0, 225, 1_961]);
         assert!(asks_alone_after(u64::MAX) > 1 << 40);
         let mut last = u64::from(feedback::WARM);
         for bytes in (0..2_000_000).step_by(997) {
             let after = asks_after(bytes);
             assert!(after >= last, "{bytes}");
             last = after;
-            let ran = |samples: u64| samples * feedback::QUANTUM * A_STEP;
+            let ran = |counts: u64| counts * feedback::QUANTUM * A_STEP;
             let takes = ASKING + ASKING_A_BYTE * bytes as u64;
             assert!(ran(after) <= takes && ran(after + 1) > takes, "{bytes}");
         }
