@@ -104,7 +104,8 @@ A runtime whose JIT is off, or has no processor to compile on, prints the right 
 | allocations and garbage collection | no reading: each runtime counts its own way, in a start of its own. The board says `no reading` |
 | compiling, for a JIT (cig-cherry inside `cig run`, V8, YJIT) | no reading from outside; the first run carries its cost. Ahead-of-time compilers are timed (B3) |
 | start-up | read as the first and second run of a suite of the kind `startup` (A2) |
-| energy, hardware counters | read where the machine allows (B2), `not readable` where it does not |
+| hardware counters | read where the machine allows (B2), `not readable` where it does not |
+| energy | the same (B2). GitHub's machines don't say it, so the head of their board says that it's measured privately: on a machine of our own, with a method for it. No cell and no board waits for it |
 | compiling, against Java and C# | read, and in no cell: one build of theirs holds every program (B1) |
 
 ## Part B. The numbers
@@ -166,7 +167,7 @@ Every measured program is started by `launch` (`launch.c`, built once by the mac
 | `rounds_ns` | ns | the program's own clock, inside the process (B4) | nothing |
 | `home_bytes`, `bytes` | bytes | the sum of `st_size` of every file, a file linked twice counted once | nothing |
 
-Where the kernel does not let a normal user read counters (`perf_event_paranoid` above 2, a virtual machine without them) or RAPL (root only, or none), the row holds `null` and `"counters": "not readable"` or `"energy": "not readable"`, and the board prints `not readable`. Nothing is run as root.
+Where the kernel does not let a normal user read counters (`perf_event_paranoid` above 2, a virtual machine without them) or RAPL (root only, or none), the row holds `null` and `"counters": "not readable"` or `"energy": "not readable"`, and the board prints `not readable`; of energy its head says that it's measured privately (A5). Nothing is run as root.
 
 **The floor.** A child's peak memory is at least what its parent held when it forked, so the launcher is small and static. `floor` rows are a program that only exits: its `wall_ns` and `peak_kb` are the launcher's share of every reading. They are printed under the board and subtracted from nothing.
 
@@ -222,7 +223,7 @@ Warm-up does not end after a fixed number of rounds, and some programs never rea
 
 A start that never settles is started again with twice the rounds (`--rounds-most`, default four times `--rounds`). If the longest start never settles either, its value stands, the cell is judged on it, and the board marks the cell `~` and lists it in `GAPS.md`: hiding it would hide a loss or a win. A slowdown is judged at its settled speed and marked `v`.
 
-Barrett and others find the changes with a changepoint analysis over 2,000 rounds of 30 processes. This rule is cut to what a board of this size can run (tens of rounds, 11 or more processes): it keeps their three points, that the end of warm-up is found and not assumed, that every start is classed and the classes published, and that a value comes from many processes.
+Barrett and others find the changes with a changepoint analysis over 2,000 rounds of 30 processes (section 3). This rule is cut to what a board of this size can run (tens of rounds, 11 or more processes): it keeps their three points, that the end of warm-up is found and not assumed, that every start is classed and the classes published, and that a value comes from many processes.
 
 The clocks inside: JavaScript `process.hrtime.bigint`, Python `time.perf_counter_ns`, Ruby `Process.clock_gettime(CLOCK_MONOTONIC)`, LuaJIT `clock_gettime(CLOCK_MONOTONIC)` through its `ffi`, Java `System.nanoTime`, C# `Stopwatch`, C++ `steady_clock`, Go `time.Now` (its monotonic part), Zig's and Rust's `Instant`, PHP `hrtime`, Julia `time_ns`, CigScript and CigarScript `time.mono_ns`. One is not a monotonic wall clock: **Lua 5.4 and 5.5** have only `os.clock` (the process's processor time, in microseconds), so what another process takes from them isn't in their rounds.
 
@@ -313,6 +314,10 @@ Two tables there judge nothing and are for whoever reads the board:
 
 `GAPS.md`: every cell that is behind, the largest ratio first; then every loss to a side beside the bar; then every other open cell, with its reason, its ratio and its interval; then every cell with a start that never settled. `gaps.toml`, kept by hand, gives a cell its note and its `at the edge` mark (the six tests of the issue).
 
+**An objection** is a table of `objections.toml`: whom it's `about` (`node`, `node jit`, `node jit/awfy` or `node jit/awfy/Bounce`), the `dimension` if it's about one, `by` whom, `on` which day, what he `says`, and `where` it's talked about. Until it has a day on which it was `settled`, with its `outcome`, there's a `?` behind each cell that it's about: those of that side, and those in which that side is the one that another is held against. `BOARD.md` lists all of them at its end, settled ones too, and says at its beginning when some are open. An objection changes no number and no verdict, and it's on every board made of these rows, whoever the board is about.
+
+**`field.py again PROGRAM SIDE SIDE...`** measures one program of the named sides anew, by all the rules above but one: nobody is out after the first passes. It says, for each dimension, the first side's ratio over each other one with its interval, beside the same from a board's rows, and names the readings whose intervals don't touch. Its rows go to `<field>/run/again/`, and no board is made of them.
+
 When several sessions of one machine class are given, each program is taken whole from the newest session that timed it (a session's age is its first row's time), builds and all, so a cell never holds one session against another. The sizes without a program are the newest measuring session's.
 
 ### B9. The same memory for everybody
@@ -331,7 +336,7 @@ None of it is judged, and it's in no tally of the board.
 
 ### B10. How long is warming up?
 
-B4 looks for the end of warming up in 30 rounds, and in 120 at the most. It can't see what comes later: [Traini and others](https://arxiv.org/pdf/2209.15369) found Java benchmarks still getting quicker after 300, and a runtime whose best code comes in round 400 is called flat in round 120. That would help cig, wherever a rival is the late one.
+B4 looks for the end of warming up in 30 rounds, and in 120 at the most. It can't see what comes later: in the Java benchmarks of [Traini and others](https://arxiv.org/pdf/2209.15369) (p. 32) the starts that never settle came nearer to their level for 300 rounds, and a runtime whose best code comes in round 400 is called flat in round 120. That would help cig, wherever a rival is the late one.
 
 So once a version of a side there are long starts: `field.py measure --rounds 2000 --rounds-most 2000 --budget 600 --look 0 --passes 3 --dry`. `settled.py` works out of each what a board would have read off its first rounds, and holds that against the level that the whole start comes to (B4 on all of it). Its page names every side that a board has slower or quicker than it gets by more than 1%, with the rounds it would need: 30 doubled as often as it takes for the value to stay within 1% from there on. And for each program it says how many rounds a session needs, by the sides that come within a tenth of the best of their tier.
 

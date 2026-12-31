@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
 """check_board.py: the board made a second time, without a line of board.py.
 
-    check_board.py --rows FILE_OR_FOLDER... --out DIR [--holdout FILE] [--gaps FILE] [--least N]
+    check_board.py --rows FILE_OR_FOLDER... --out DIR [--holdout FILE] [--gaps FILE] [--objections FILE] [--least N]
     check_board.py --rows ... --against DIR      (exit 1 where DIR's three files are not these bytes)
 
 It reads the same rows and writes the same three files (data/field/board.csv, docs/field/BOARD.md,
@@ -19,6 +19,7 @@ import glob
 import itertools
 import json
 import os
+import re
 import shlex
 import statistics
 import sys
@@ -406,6 +407,37 @@ def marks(data, spot, language, mode, dim):
     return " ~" * ("never settled" in starts) + " v" * ("slowdown" in starts)
 
 
+def asked(data, spot, language, mode, dim, best):
+    """The mark of a cell that somebody objects to: to its own side, or to the best one it is measured by."""
+    names = {language, f"{language} {mode}"}
+    if best:
+        names |= {best[1], f"{best[1]} {best[2]}"}
+    for about, only in data["open"]:
+        whom, suite, program = (about.split("/") + [None, None])[:3]
+        if whom in names and suite in (None, spot[1]) and program in (None, spot[2]) and only in (None, dim):
+            return " ?"
+    return ""
+
+
+def objected_text(listed):
+    """The list of all objections, in the file's order: open ones say so."""
+    out = ["", "## Objections", "", "Whoever finds something wrong here can say so: `field/README.md` says how. An objection stays "
+           "in this list when it's settled.", ""]
+    if not listed:
+        return out + ["Nobody has objected to anything yet."]
+    plain = lambda text: re.sub(r"\s+", " ", str(text)).strip().replace("|", r"\|")
+    out += ["| # | day | about | by | what's wrong | settled | what came of it |", "|---|---|---|---|---|---|---|"]
+    for number, it in enumerate(listed, 1):
+        columns = [str(number), str(it["on"]), plain(it["about"]), plain(it["by"]), plain(it["says"]), str(it.get("settled") or "open"),
+                   plain(it.get("outcome") or "")]
+        if it.get("dimension"):
+            columns[2] += ", " + title_of(it["dimension"])
+        if it.get("where"):
+            columns[4] += f" ([more]({it['where']}))"
+        out.append("| " + " | ".join(columns) + " |")
+    return out
+
+
 def top_lines(data, title):
     lines = []
     if data["dry"]:
@@ -460,7 +492,7 @@ def tier_text(data, cells, held, machine, spots, mine):
             if cell["best"]:
                 words += [cell["best"][1], cell["best"][2]]
             words.append("**behind**" if cell["verdict"] == "behind" else cell["verdict"])
-            texts.append(" ".join(words) + marks(data, spot, language, mode, dim))
+            texts.append(" ".join(words) + marks(data, spot, language, mode, dim) + asked(data, spot, language, mode, dim, cell["best"]))
         out.append(f"| {label(data, held, spot)} | " + " | ".join(texts) + " |")
     out.append("")
     for word, name in (("Tuning set", "tuning"), ("Hold-out set", "holdout")):
@@ -611,10 +643,13 @@ def board_text(data, cells, other, held, least, spent=()):
     out.append("Each cell is the median of the side in its column over that of the best other side of its tier, the interval that "
                "ratio lies in, the other side, and the verdict (`SPEC.md`, B5). Under 1.000 its own is the smaller. A cell is `ahead`, `level` or "
                "`behind` only where the whole interval says so; `not decided` is open. `(h)` is the hold-out set, `+` a program "
-               "that is not in the repository, `~` a start that never settled, `v` one that slowed down. "
+               "that is not in the repository, `~` a start that never settled, `v` one that slowed down, `?` a cell that somebody objects to. "
                "Every number of every side is in `data/field/board.csv`.")
     out.append("")
     out += spent
+    if data["open"]:
+        many = len(data["open"])
+        out += [f"**Somebody objects.** {many} of the objections at the end of this page {'are' if many > 1 else 'is'} not settled.", ""]
     machines = sorted({spot[0] for spot in data["got"]})
     for machine in machines:
         out += [f"## {machine}", ""]
@@ -641,7 +676,8 @@ def board_text(data, cells, other, held, least, spent=()):
                     f"Power profile: {', '.join(profiles)}; load average from {loads[0]:.2f} to {loads[-1]:.2f}; "
                     f"network: {c['network']}; clock source: {c['clocksource']}; addresses randomized: "
                     + ("yes" if c.get("aslr") == "2" else f"no ({c.get('aslr')})") + ". "
-                    f"Hardware counters: {unread('counters')}; energy: {unread('energy')}.")
+                    f"Hardware counters: {unread('counters')}; energy: "
+                    + ("measured privately, on a machine that lets us read it" if unread("energy") == "not readable" else "read") + ".")
             floors = data["floor"].get(c["session"], [])
             if floors:
                 text += (" The launcher's own share, in every reading and subtracted from none: "
@@ -688,7 +724,8 @@ def board_text(data, cells, other, held, least, spent=()):
                 cell = cells[(spot, language, mode, dim)]
                 values = data["got"][spot].get((language, mode), {}).get(dim, [])
                 best = f"{cell['best'][1]} {cell['best'][2]}: {cell['best'][0]}" if cell["best"] else ""
-                out.append(f"| {language} {mode} | {title_of(dim)} | {mid(values) if values else ''} | {best} | {cell['ratio']} | {cell['verdict']} |")
+                out.append(f"| {language} {mode} | {title_of(dim)} | {mid(values) if values else ''} | {best} | {cell['ratio']} | "
+                           f"{cell['verdict']}{asked(data, spot, language, mode, dim, cell['best'])} |")
             out.append("")
         shown = sorted((k for k, cell in cells.items() if k[0][0] == machine and k[0][1] != "-" and cell["verdict"] == "shown"
                         and TABLE[KEYS.index(k[3])][2] != "count"), key=lambda k: (k[0], k[1], k[2], KEYS.index(k[3])))
@@ -699,7 +736,8 @@ def board_text(data, cells, other, held, least, spent=()):
                 cell = cells[(spot, language, mode, dim)]
                 values = data["got"][spot][(language, mode)][dim]
                 best = f"{cell['best'][1]} {cell['best'][2]}: {cell['best'][0]}" if cell["best"] else ""
-                out.append(f"| {label(data, held, spot)} | {language} {mode} | {title_of(dim)}{marks(data, spot, language, mode, dim)} | "
+                mark = marks(data, spot, language, mode, dim) + asked(data, spot, language, mode, dim, cell["best"])
+                out.append(f"| {label(data, held, spot)} | {language} {mode} | {title_of(dim)}{mark} | "
                            f"{mid(values)} | {high(values)} | {best} | {cell['ratio']} |")
             out.append("")
     out += ["## Every machine", "", "A cell is closed only where it is level or ahead on every machine.", "",
@@ -710,7 +748,7 @@ def board_text(data, cells, other, held, least, spent=()):
         name = "-" if suite == "-" else f"{suite}/{program}" + (" (h)" if f"{suite}/{program}" in held else "")
         closed = "yes" if set(verdicts) <= {"level", "ahead"} else "no"
         out.append(f"| {language} {mode} | {name} | {title_of(dim)} | " + " | ".join(verdicts) + f" | {closed} |")
-    return "\n".join(out) + "\n"
+    return "\n".join(out + objected_text(data["objected"])) + "\n"
 
 
 def behind_text(data, cells, held, notes):
@@ -727,7 +765,8 @@ def behind_text(data, cells, held, notes):
         gap = notes.get(f"{language} {mode}/{spot[1]}/{spot[2]}/{dim}", {})
         note = (("**at the edge** " if gap.get("edge") else "") + gap.get("note", "")).strip()
         named = "-" if spot[1] == "-" else label(data, held, spot)
-        out.append(f"| {number} | {spot[0]} | {language} {mode} | {named} | {title_of(dim)}{marks(data, spot, language, mode, dim)} | "
+        out.append(f"| {number} | {spot[0]} | {language} {mode} | {named} | "
+                   f"{title_of(dim)}{marks(data, spot, language, mode, dim)}{asked(data, spot, language, mode, dim, cell['best'])} | "
                    f"{cell['ratio']} | {within(cell)} | {cell['best'][1]} {cell['best'][2]} | {note} |")
     return out
 
@@ -735,7 +774,7 @@ def behind_text(data, cells, held, notes):
 def gaps_text(data, cells, other, held, notes):
     out = top_lines(data, "The gaps")
     out += ["Every cell of the board that is behind, the largest first; then every other cell that is open; "
-            "then every start that never settled. Made from the same rows as `BOARD.md`; the notes are `gaps.toml`'s.",
+            "then every start that never settled. Made from the same rows as `BOARD.md`, with its marks; the notes are `gaps.toml`'s.",
             "", "## Behind", ""]
     named = lambda spot: "-" if spot[1] == "-" else label(data, held, spot)
     out += behind_text(data, cells, held, notes) or ["No cell is behind."]
@@ -748,7 +787,8 @@ def gaps_text(data, cells, other, held, notes):
         out += ["| machine | side | program | dimension | why | ratio | interval |", "|---|---|---|---|---|---|---|"]
         for spot, language, mode, dim in sorted(waiting, key=lambda k: (k[0][0], k[1], k[2], k[0][1], k[0][2], KEYS.index(k[3]))):
             cell = cells[(spot, language, mode, dim)]
-            out.append(f"| {spot[0]} | {language} {mode} | {named(spot)} | {title_of(dim)} | {cell['verdict']} | {cell['ratio']} | {within(cell)} |")
+            out.append(f"| {spot[0]} | {language} {mode} | {named(spot)} | {title_of(dim)}{asked(data, spot, language, mode, dim, cell['best'])} | "
+                       f"{cell['verdict']} | {cell['ratio']} | {within(cell)} |")
     else:
         out.append("Every judged cell has a verdict.")
     out += ["", "## Never settled", ""]
@@ -765,7 +805,7 @@ def gaps_text(data, cells, other, held, notes):
     return "\n".join(out) + "\n"
 
 
-def three(paths, holdout, gaps, least, about=()):
+def three(paths, holdout, gaps, least, about=(), objected=None):
     """{relative path: text} of the three files."""
     rows = read_rows(paths)
     if not any(r["part"] == "time" for r in rows):
@@ -773,6 +813,8 @@ def three(paths, holdout, gaps, least, about=()):
     makers = {row.get("name") or row["language"] for row in rows if row.get("tier") == "ours"}
     data = gather(seen_from(rows, about) if about else rows)
     data["makers"] = sorted(makers)
+    data["objected"] = read_toml(objected, "objection")
+    data["open"] = [(it["about"], it.get("dimension")) for it in data["objected"] if not it.get("settled")]
     held = held_now(holdout)
     notes = {} if about else {gap["cell"]: gap for gap in read_toml(gaps, "gap")}
     least = least or (7 if data["dry"] else 11)
@@ -790,12 +832,13 @@ def main(argv=None):
     ap.add_argument("--against")
     ap.add_argument("--holdout", default=os.path.join(here, "holdout.toml"))
     ap.add_argument("--gaps", default=os.path.join(here, "gaps.toml"))
+    ap.add_argument("--objections", default=os.path.join(here, "objections.toml"))
     ap.add_argument("--least", type=int)
     ap.add_argument("--about", action="append", default=[])
     a = ap.parse_args(argv)
     if not a.out and not a.against:
         ap.error("--out DIR or --against DIR")
-    files = three(a.rows, a.holdout, a.gaps, a.least, a.about)
+    files = three(a.rows, a.holdout, a.gaps, a.least, a.about, a.objections)
     status = 0
     for rel, text in files.items():
         if a.out:

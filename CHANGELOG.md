@@ -39,6 +39,11 @@ the release does not publish without one (`tests/release_corpus.rs`,
   that, and no memory for them. Under `ulimit -v` it's 16 MiB, or a 64th of the limit if that is
   more, and a program that needs all of its limit but for that much may be refused memory now that
   it got before.
+- **The board can be objected to, and says what it can't read** (#388). `bench/field/objections.toml`
+  has everything that was ever said against it, a cell has a `?` until that's settled, and
+  `field.py again PROGRAM SIDE` measures a cell once more and says whether it agrees. Of energy,
+  which GitHub's machines don't tell, the head of a board says that it's measured privately.
+  (Internal.)
 - **A piece of a text is taken with fewer questions** (#388). `t.slice(i, j)` asked twice what kind of
   thing it was given and how the text counts its characters. Where both ends are whole numbers and
   the text is known to be one byte a character, it goes straight there: 170 instructions less of 520
