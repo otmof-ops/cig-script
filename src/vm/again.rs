@@ -425,7 +425,7 @@ impl Again<'_> {
     /// 240 before the first.
     fn is_soon_over(&self, many: usize) -> bool {
         let more = (2 * self.proto.code.len()).saturating_sub(3);
-        !self.proto.loops && many.saturating_mul(more) < 60
+        many.saturating_mul(more) < 60 && !self.proto.has_a_loop()
     }
 
     /// How many builds of native code the program had, and what the function has of it now.
@@ -719,7 +719,7 @@ impl InTurn<BodyHost<'_, '_, '_>> for InItsBody<'_, '_> {
             if host.number != 0 {
                 host.stand(ctx);
             }
-            host.is_in(0);
+            host.is_at(0);
             host.made = Some(self.made);
         }
         self.goes_on = self.walk.gave(v) && self.walk.next();
@@ -792,7 +792,8 @@ impl Machine<'_, Bodied> {
             native.opens(&program.functions, index, body);
         }
         self.begins(of);
-        let budget = body.given(native::budget_for(self.interp));
+        // All of the calls have one share of steps, and what they have the VM run takes from it.
+        let (budget, until) = body.share_of(self.interp);
         let left = self.interp.calls_left();
         let depth = i64::try_from(left).unwrap_or(i64::MAX);
         let most = (self.frames.len()).saturating_add(left.min(native::bodies_that_fit()));
@@ -809,8 +810,6 @@ impl Machine<'_, Bodied> {
         ctx.functions = program.functions.first();
         ctx.ways = program.ways.start();
         ctx.letters = program.letters.get();
-        // All of the calls have one share of steps, and what they have the VM run takes from it.
-        let until = { self.interp.steps() }.saturating_add(budget.max(0) as u64);
         let mut host = BodyHost {
             m: self,
             program,

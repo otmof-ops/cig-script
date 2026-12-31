@@ -168,6 +168,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// The folder under the tin that holds the entries.
 pub const DIR: &str = "native";
@@ -175,6 +176,9 @@ const SHELF: Shelf = Shelf(DIR);
 /// The file in that folder the one process that warms unasked holds
 /// locked while it works ([`warming`]). It holds nothing.
 pub const WARMING_LOCK: &str = "warming.lock";
+/// How long another process waits for that one to end ([`wait_until_free`]): as long as a
+/// compiler may take for its answer, and a little.
+const WAITS_TO_WARM: Duration = Duration::from_secs(75);
 /// The file in that folder that says what the last such process failed
 /// on, for `cig doctor` ([`note_failure`]).
 pub const LAST_FAILURE: &str = "last-failure";
@@ -1196,6 +1200,20 @@ pub fn warming() -> io::Result<Option<fs::File>> {
         .create(super::tin::dir())?;
     modcache::own_dir(&root())?;
     super::lock::try_lock_file(&root().join(WARMING_LOCK))
+}
+
+/// Wait until nobody holds [`warming`]: for the process that a run leaves at its end while the
+/// one that it asked with is at work. `false` where that takes too long. Nobody is told whose
+/// turn it is, so this looks again and again, some forty times for a compile of a second.
+pub fn wait_until_free() -> bool {
+    let began = Instant::now();
+    while matches!(warming(), Ok(None)) {
+        if began.elapsed() > WAITS_TO_WARM {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    true
 }
 
 /// What the note for `cig doctor` says where a process set out the last
@@ -5457,6 +5475,22 @@ mod tests {
         assert_eq!(stats(), Stats::default());
         assert_eq!(sweep(), Stats::default());
         assert!(root().join(WARMING_LOCK).is_file());
+    }
+
+    #[test]
+    fn a_process_waits_until_the_one_at_work_has_ended() {
+        let _home = Home::new();
+        let began = Instant::now();
+        assert!(wait_until_free(), "nobody is at work");
+        let works = warming().unwrap().expect("free");
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(works);
+        });
+        assert!(wait_until_free());
+        assert!(began.elapsed() >= Duration::from_millis(200));
+        ends.join().unwrap();
+        assert!(warming().unwrap().is_some(), "it holds nothing itself");
     }
 
     #[test]
