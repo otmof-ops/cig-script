@@ -122,7 +122,7 @@ function it calls is where the call was, and no frame is made for it.
 | offset | size | field |
 |---:|---:|---|
 | 0 | 4 | `within`: the call it is inside of, by its place among the body's calls counted from 1; 0 in the body's own function |
-| 4 | 4 | `pc`: the `callf` or the `call` in that function |
+| 4 | 4 | `pc`: the `callf`, the `call` or the `callm` in that function |
 | 8 | 4 | `func`: the function it calls, by its index in the module |
 | 12 | 4 | zero |
 
@@ -131,6 +131,22 @@ A row is inside of a call that comes before it or of none, and the
 points do. That there is such a call at that pc, and that a frame of the
 function is its registers and nothing beside them, is `cig`'s to check: only
 the module knows.
+
+**At a `callm` it is a builtin that calls.** The row says that the body has the walk of a
+list's `map` or `filter` in place, and the function that the builtin would call for each item.
+Where a `closure` stands in front of the call, with nothing but other `mov`s between them, it's
+the one that this makes, and the body makes no value of it. Else it's one that the call's
+argument may be: the body has asked whether it is, and the register keeps it.
+
+The walk has four registers of its own, behind all those of the function that has the
+`callm`, and the called function's own begin behind those (`layout::WALK_LIST` and what
+follows it): the list that is walked, as it was when the walk began; which item comes next;
+the item that is in hand; and the list that is made, whose one holder this is. A body stops
+in such a walk only inside of the function. The runtime makes a frame of that then, as of any
+call in place, with the function that the register has or a value that it makes now, from the
+registers around. When the function returns, the builtin goes on: what it gave goes where
+`map` or `filter` puts it, the rest of the items get their calls, and the four registers are
+empty.
 
 **There is one encoding of a section.** The writer and the reader apply
 the same rules. What `Section::to_bytes` writes, `Section::parse` reads
@@ -315,7 +331,7 @@ bits are a pc and whose bits 32 and up say what happened.
 | 64 | 4 | `nest`: for a body, the frame's loop nesting, as the last `steps` instruction set it |
 | 68 | 4 | `within`: for a body, the call in place it is in when it asks a helper that ends in `_in`, or returns: the call's place among the body's calls counted from 1, and 0 in the body's own function |
 | 72 | 8 | `ways`: for a body, the address of a table of 1,024 rows (`layout::WAYS`) with what site cells held before they were written over. A row is 16 bytes: the address of the cell it is of (`layout::WAY_SITE`), and what that cell would hold for the shape in it (`layout::WAY_CELL`). `layout::way_at` chooses one for a cell and a shape. Never null in a body. Only the runtime writes the rows, and it may put another table here when a helper runs |
-| 80 | 8 | `functions`: for a body, the address of a row for each function of the program, by its number (`frames::Functions`): where its body is, for a body that calls the function by itself, its typed entry (`layout::FUNCTION_ENTRY`), and where its site cells are (`layout::FUNCTION_SITES`). A site cell is eight bytes, one for each pc of the function's code: what a field instruction at that pc last found in a map that has a shape: the shape in the last four bytes (`layout::FIELD_SHAPE`), how many bytes the field's value lies from the map's first in the two before them (`layout::FIELD_OFFSET`), and in the first two the field's place, which is the runtime's own. Zero until the runtime found one there. The cell of a map's literal has the shape of its maps in the first four. Native code reads the cells; only the runtime writes them |
+| 80 | 8 | `functions`: for a body, the address of a row for each function of the program, by its number (`frames::Functions`): where its body is, for a body that calls the function by itself, its typed entry (`layout::FUNCTION_ENTRY`), and where its site cells are (`layout::FUNCTION_SITES`). A site cell is eight bytes, one for each pc of the function's code: what a field instruction at that pc last found in a map that has a shape: the shape in the last four bytes (`layout::FIELD_SHAPE`), how many bytes the field's value lies from the map's first in the two before them (`layout::FIELD_OFFSET`), and in the first two, where the instruction writes the field and it is the shape's last key, the shape before a map got it (`layout::FIELD_FROM`). Zero until the runtime found one there. The cell of a map's literal has the shape of its maps in the first four. Native code reads the cells; only the runtime writes them |
 | 88 | 8 | `top`: for a body, the record of the innermost call (`Frame`), which is the one the running body is on. A body that calls a function by itself moves it on to the record behind that, and that function's body moves it back when it returns |
 | 96 | 8 | `top_end`: for a body, a call can be made where its record would lie below this address |
 | 104 | 8 | `regs_end`: for a body, where the register stack ends: a call can be made where the function's last register ends here or before |

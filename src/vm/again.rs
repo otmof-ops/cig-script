@@ -25,7 +25,13 @@
 //!
 //! Native code may come while a call runs. So behind each one it is asked whether what the
 //! next is made with is still what the program has.
+//!
+//! **A body may have the whole of it in place** ([`cig_native::Placed`]): the walk over the
+//! list, and the function where the call of it was. Then nothing here runs, unless the body
+//! stops inside that function. The function goes on in a frame then that has [`TO_WALK`], and
+//! what it gives comes to [`Machine::walks_on`], which has the builtin do the rest.
 
+use super::feedback;
 use super::native::{self, has_body_room, Has};
 use super::{
     broken, captures_of, fast_run, frame_r0, held_for_a_frame, overwrite, release, Bodied,
@@ -37,7 +43,7 @@ use crate::held::New;
 use crate::interp::Interp;
 use crate::syntax::span::Span;
 use crate::value::{AList, Function, Value};
-use cig_bytecode::Op;
+use cig_bytecode::{DecodedInstr, Op};
 use cig_native::frames::{Frame, HERE, NO_UPVALUES};
 use cig_native::{block, layout, Context as NativeCtx, Host, InTurn, Stop as NativeStop};
 use std::rc::Rc;
@@ -184,6 +190,13 @@ impl<'a> Walk<'a> {
         true
     }
 
+    /// The first call was made elsewhere, for `item`, and it gave `v`.
+    fn began_with(&mut self, item: Value, v: Value) {
+        let [first, ..] = &mut self.args;
+        overwrite(first, item);
+        self.gave(v);
+    }
+
     /// The loan is over, though the call isn't.
     fn lent_no_more(&mut self) {
         for arg in self.args.iter_mut().skip(usize::from(self.keeps)) {
@@ -270,6 +283,12 @@ thread_local! {
     pub(super) static WAYS: std::cell::Cell<[u64; 3]> = const { std::cell::Cell::new([0; 3]) };
     /// How often the program had another build behind a call in a body than in front of it.
     pub(super) static ANOTHER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many walks that a body had in place the builtin went on with.
+    pub(super) static WALKED_ON: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// A call goes that `way`.
@@ -398,7 +417,8 @@ impl Again<'_> {
             if self.is_the_loops(interp, walk) {
                 if let Some(regs) = interp.vm_windows.take() {
                     begun = match self.on_the_loop(interp, regs, walk) {
-                        Ok(()) => return Ok(()),
+                        Ok(Went::All) => return Ok(()),
+                        Ok(Went::Elsewhere) => continue,
                         Err(begun) => Some(begun),
                     };
                 }
@@ -413,6 +433,49 @@ impl Again<'_> {
         }
     }
 
+    /// How many calls the bytecode makes until a sample falls in the function: one that counts
+    /// no step, in a run that takes samples of its program. One at the least.
+    #[inline(always)]
+    fn calls_to_a_sample(&self, interp: &Interp) -> u32 {
+        if !self.proto.uncounted {
+            return u32::MAX;
+        }
+        let quantum = interp.samples_of(Rc::as_ptr(self.program) as usize);
+        let quantum = quantum.map_or(u32::MAX, |n| u32::try_from(n).unwrap_or(u32::MAX));
+        let since = self.proto.since_sampled.get();
+        quantum.saturating_sub(since).max(1)
+    }
+
+    /// The bytecode made `many` calls more.
+    fn count(&self, many: u32) {
+        for calls in [&self.proto.called_back, &self.proto.since_sampled] {
+            calls.set(calls.get().saturating_add(many));
+        }
+    }
+
+    /// The bytecode made `many` calls more, and the sample is taken that is due with them.
+    /// Native code may come here.
+    fn have_run(&self, interp: &mut Interp, many: u32) {
+        let quantum = interp.samples_of(Rc::as_ptr(self.program) as usize);
+        let Some(quantum) = quantum.filter(|_| self.proto.uncounted) else {
+            return;
+        };
+        self.count(many);
+        let since = &self.proto.since_sampled;
+        let Some(rest) = u64::from(since.get()).checked_sub(quantum) else {
+            return;
+        };
+        since.set(u32::try_from(rest).unwrap_or(0));
+        feedback::sample_of_calls(interp, self.program, self.index);
+    }
+
+    /// A recording is on, and the calls are to be carried through it: no `steps` in the
+    /// function would find it.
+    #[inline(always)]
+    fn is_recorded(&self, interp: &Interp) -> bool {
+        self.proto.uncounted && feedback::live(interp)
+    }
+
     /// Native code of the function's own can be entered.
     #[inline(always)]
     pub(super) fn has_a_body(&self) -> bool {
@@ -425,7 +488,7 @@ impl Again<'_> {
     /// 240 before the first.
     fn is_soon_over(&self, many: usize) -> bool {
         let more = (2 * self.proto.code.len()).saturating_sub(3);
-        !self.proto.loops && many.saturating_mul(more) < 60
+        many.saturating_mul(more) < 60 && !self.proto.has_a_loop()
     }
 
     /// How many builds of native code the program had, and what the function has of it now.
@@ -442,26 +505,27 @@ impl Again<'_> {
         let proto = self.proto;
         let quick = proto.plain && proto.reg_count <= REG_WINDOW && proto.strays.get() < STRAYS;
         let quick = quick && (!self.has_a_body() || self.is_soon_over(walk.len() + 1));
+        let quick = quick && !self.is_recorded(interp);
         #[cfg(test)]
         let quick = quick && !super::QUICK_OFF.with(std::cell::Cell::get);
         #[cfg(test)]
-        let quick = quick && !super::feedback::wants_a_driver(interp);
-        #[cfg(not(test))]
-        let _ = interp;
+        let quick = quick && !feedback::wants_a_driver(interp);
         quick
     }
 
     /// The calls on the fast loop, one after another in one frame, as far as each runs from
     /// the function's first instruction to a `ret` with nothing in between that isn't the
-    /// loop's. The one that doesn't has begun.
+    /// loop's, and up to the next sample. The one that doesn't has begun.
     #[inline(never)]
     fn on_the_loop(
         self,
         interp: &mut Interp,
         mut regs: Box<Window>,
         walk: &mut Walk<'_>,
-    ) -> Result<(), Begun> {
+    ) -> Result<Went, Begun> {
         let (proto, native) = (self.proto, self.proto.native.get());
+        let most = self.calls_to_a_sample(interp);
+        let is_sampled = most != u32::MAX;
         let captures: &[Capture] = self.closure.map_or(&[], |f| captures_of(f));
         let mut frame = Frame::new(self.index, 0, 0, NO_UPVALUES, 0, 0);
         let (used, mut done) = (proto.reg_count, 0u32);
@@ -486,6 +550,10 @@ impl Again<'_> {
                 let is_the_runs = raised.is_none() && op.is_some_and(|d| d.op == Op::STEPS);
                 let stray = if is_the_runs { 0 } else { A_STRAY };
                 proto.strays.set(marks(done) + stray);
+                // No sample is taken in the middle of a call: one that is due waits.
+                if is_sampled {
+                    self.count(done);
+                }
                 return Err(Begun {
                     regs,
                     nest: frame.nest,
@@ -506,12 +574,21 @@ impl Again<'_> {
                 proto.native.get() == native,
                 "a build came on the fast loop"
             );
-            if walk.gave(v) && walk.next_on(regs.get_mut(..used).unwrap_or_default()) {
+            let goes_on = walk.gave(v);
+            if goes_on && done < most && walk.next_on(regs.get_mut(..used).unwrap_or_default()) {
                 continue;
             }
             proto.strays.set(marks(done));
             interp.vm_windows.put(regs, used);
-            return Ok(());
+            if is_sampled {
+                self.have_run(interp, done);
+            }
+            // With a sample behind this one the next call is made with what there is then.
+            let is_due = done >= most;
+            return Ok(match is_due && goes_on && walk.next() {
+                true => Went::Elsewhere,
+                false => Went::All,
+            });
         }
     }
 
@@ -554,6 +631,7 @@ impl<T: Tier> Machine<'_, T> {
         }
         if let Some(begun) = begun {
             let v = self.goes_on_with(of, begun)?;
+            of.have_run(self.interp, 1);
             if !walk.gave(v) || !walk.next() {
                 return Ok(Went::All);
             }
@@ -563,6 +641,7 @@ impl<T: Tier> Machine<'_, T> {
             }
         }
         loop {
+            let is_recorded = of.is_recorded(self.interp);
             let v = match T::lends(self, of, walk) {
                 Lends::All => return Ok(Went::All),
                 Lends::Begun(from) => {
@@ -571,12 +650,18 @@ impl<T: Tier> Machine<'_, T> {
                     debug_assert!(lent.all(Value::is_null), "the call holds them itself now");
                     self.exec(program, from)?
                 }
-                Lends::Not => self.turn(of, walk)?,
+                Lends::Not => {
+                    let v = self.turn(of, walk)?;
+                    of.have_run(self.interp, 1);
+                    v
+                }
             };
             if !walk.gave(v) || !walk.next() {
                 return Ok(Went::All);
             }
-            if !T::BODIED && program.has_bodies.get() {
+            // The recording is over, and the rest may be the fast loop's.
+            let is_quick = is_recorded && of.is_the_loops(self.interp, walk);
+            if is_quick || (!T::BODIED && program.has_bodies.get()) {
                 return Ok(Went::Elsewhere);
             }
         }
@@ -613,11 +698,16 @@ impl<T: Tier> Machine<'_, T> {
             "the last call's cells"
         );
         self.begins(of);
+        if of.is_recorded(self.interp) {
+            self.recorded(of.program)?;
+            feedback::counts_a_call(self.interp);
+            return self.exec(of.program, Ok(None));
+        }
         // The driver may enter a body somewhere on the way, and looks after cells.
         let quick = proto.plain && !(T::BODIED && of.has_a_body());
         #[cfg(test)]
         let quick = quick
-            && !super::feedback::wants_a_driver(self.interp)
+            && !feedback::wants_a_driver(self.interp)
             && !super::QUICK_OFF.with(std::cell::Cell::get);
         if !quick {
             return self.exec(of.program, Ok(None));
@@ -692,6 +782,119 @@ impl<T: Tier> Machine<'_, T> {
     }
 }
 
+// ----- a walk that a body has in place ---------------------------------------------------
+
+/// In a frame's `extra`: its function was called by a builtin that a body has in place, and
+/// what it gives goes to the walk ([`Machine::walks_on`]).
+pub(super) const TO_WALK: u32 = 1 << 30;
+
+/// Whether the method call `d` of the function `of` may be one that a body has in place, with
+/// the function that it's given: the method is one of a list's that calls a function for each
+/// item and makes a list, and is given nothing else.
+pub(super) fn is_a_walk(of: &Proto, d: &DecodedInstr) -> bool {
+    let name = of.consts.get(d.b_u as usize);
+    let is_one = matches!(name, Some(Value::Str(s)) if ["map", "filter"].contains(&&**s));
+    d.op == Op::CALLM && d.c == 1 && is_one
+}
+
+/// The function that is written in such a call `d` of the function `of`, by its number. Any
+/// other is what the register behind `R(A)` holds.
+///
+/// Its `closure` stands in front of the call, and between the two other registers are copied,
+/// none of them to a variable that it captures. (A way that leads from elsewhere to a place
+/// between them brings another function. Whoever has the call in place has looked for one.)
+pub(super) fn written_in(of: &Proto, d: &DecodedInstr) -> Option<usize> {
+    if !is_a_walk(of, d) {
+        return None;
+    }
+    let before = of.code.get(..d.pc as usize)?.iter().rev().flatten();
+    let mut before = before.skip_while(|it| it.op == Op::MOV && it.a != d.a + 1);
+    let made = before.next()?;
+    let is_its = made.op == Op::CLOSURE && made.a == d.a + 1;
+    is_its.then(|| of.children.get(made.b_u as usize).copied())?
+}
+
+impl<T: Tier> Machine<'_, T> {
+    /// A value of function `func`, which is written in a call that the frame on top makes.
+    pub(super) fn written(&self, program: &Rc<Program>, func: usize) -> Option<Value> {
+        let (head, base) = (program.heads.get(func)?, self.frames.last()?.base);
+        let can = self.can_capture(base, &head.upvalues);
+        can.then(|| self.closure(program, func, head, base))
+    }
+
+    /// The function that the builtin is given in the call `d` of the frame on top, which is one
+    /// of `of`: a value that is made now, or the one that its register has.
+    pub(super) fn handed(
+        &self,
+        program: &Rc<Program>,
+        of: &Proto,
+        d: &DecodedInstr,
+    ) -> Option<Value> {
+        if let Some(func) = written_in(of, d) {
+            return self.written(program, func);
+        }
+        let at = self.frames.last()?.base.checked_add(d.a as usize + 1)?;
+        self.stack.get(at).cloned().filter(|_| is_a_walk(of, d))
+    }
+
+    /// The call is over that a builtin made of a function, and it gave `v`. A body had both
+    /// in place and stopped inside of the function, whose frame is gone now: the one on top
+    /// has the builtin's call, at its `site`. The builtin makes the rest of the calls, behind
+    /// that item, and the frame goes on behind the call. Its registers for the walk have
+    /// nothing any more ([`layout::WALK_LIST`]).
+    ///
+    /// An error in there is raised at the builtin's call, as any of its errors.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn walks_on(&mut self, program: &Rc<Program>, v: Value) -> Result<(), Fault> {
+        #[cfg(test)]
+        WALKED_ON.with(|n| n.set(n.get() + 1));
+        let caller = self.frames.last().copied().unwrap_or_default();
+        let of = program.funcs.get(caller.func as usize);
+        let of = of.ok_or_else(|| broken("no such function", Span::default()))?;
+        let span = super::span_at(of, caller.site);
+        let call = of.code.get(caller.site as usize).and_then(Option::as_ref);
+        let call = call.and_then(|d| Some((d, self.handed(program, of, d)?)));
+        let (d, f) = call.ok_or_else(|| broken("a walk that no builtin made", span))?;
+        let at = caller.base.saturating_add(d.a as usize);
+        let behind = caller.base.saturating_add(of.reg_count);
+        let mut takes = |n: u32| {
+            let slot = self.stack.get_mut(behind.saturating_add(n as usize));
+            slot.map_or(Value::Null, |slot| std::mem::replace(slot, Value::Null))
+        };
+        let (list, next) = (takes(layout::WALK_LIST), takes(layout::WALK_NEXT));
+        let (item, made) = (takes(layout::WALK_ITEM), takes(layout::WALK_MADE));
+        let (Value::List(list), Value::Int(next), Value::List(made)) = (list, next, made) else {
+            return Err(broken("registers that hold no walk", span).into());
+        };
+        let next = usize::try_from(next).unwrap_or(usize::MAX);
+        let rest: Vec<Value> = list.borrow().iter().skip(next).cloned().collect();
+        let so_far = made.borrow().to_vec();
+        drop((list, made));
+        let name = of.consts.get(d.b_u as usize);
+        let makes = match name {
+            Some(Value::Str(name)) if &**name == "filter" => Makes::Those(so_far),
+            _ => Makes::Keys(so_far),
+        };
+        let mut walk = Walk::new(Items::Copied(rest.into_iter()), makes);
+        walk.began_with(item, v);
+        // Where an error of the walk is offered to the tries.
+        if let Some(caller) = self.frames.last_mut() {
+            caller.pc = caller.site as usize;
+        }
+        let made = self.interp.walk(&f, walk, span);
+        let made = match made.map_err(|e| e.or_at(span))? {
+            Makes::Those(all) | Makes::Keys(all) => Value::list(all),
+            _ => Value::Null,
+        };
+        self.store(at, made);
+        if let Some(caller) = self.frames.last_mut() {
+            caller.pc = caller.site as usize + d.width as usize;
+        }
+        Ok(())
+    }
+}
+
 /// The calls of a walk while the function's body makes them ([`Machine::lends`]).
 struct InItsBody<'w, 'a> {
     walk: &'w mut Walk<'a>,
@@ -719,7 +922,7 @@ impl InTurn<BodyHost<'_, '_, '_>> for InItsBody<'_, '_> {
             if host.number != 0 {
                 host.stand(ctx);
             }
-            host.is_in(0);
+            host.is_at(0);
             host.made = Some(self.made);
         }
         self.goes_on = self.walk.gave(v) && self.walk.next();
@@ -759,7 +962,7 @@ impl Machine<'_, Bodied> {
             return Lends::Not;
         }
         #[cfg(test)]
-        if super::feedback::wants_a_driver(self.interp) {
+        if feedback::wants_a_driver(self.interp) {
             return Lends::Not;
         }
         let place = |rows: &[_]| program.calls_in_place(index, rows);
@@ -792,7 +995,8 @@ impl Machine<'_, Bodied> {
             native.opens(&program.functions, index, body);
         }
         self.begins(of);
-        let budget = body.given(native::budget_for(self.interp));
+        // All of the calls have one share of steps, and what they have the VM run takes from it.
+        let (budget, until) = body.share_of(self.interp);
         let left = self.interp.calls_left();
         let depth = i64::try_from(left).unwrap_or(i64::MAX);
         let most = (self.frames.len()).saturating_add(left.min(native::bodies_that_fit()));
@@ -809,8 +1013,6 @@ impl Machine<'_, Bodied> {
         ctx.functions = program.functions.first();
         ctx.ways = program.ways.start();
         ctx.letters = program.letters.get();
-        // All of the calls have one share of steps, and what they have the VM run takes from it.
-        let until = { self.interp.steps() }.saturating_add(budget.max(0) as u64);
         let mut host = BodyHost {
             m: self,
             program,

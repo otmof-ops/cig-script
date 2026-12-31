@@ -111,7 +111,7 @@ fn an_ordinary_run_keeps_what_it_found_and_a_script_run_again_settles_and_writes
     assert_eq!(kept.len(), 1, "{kept:?}");
     let first = place.printed();
     assert!(
-        first.contains(" quantum=16381 window=256 warm=4 "),
+        first.contains(" quantum=2039 window=256 warm=4 "),
         "{first}"
     );
     assert!(first.contains(" judged=- maker=- "), "{first}");
@@ -119,12 +119,12 @@ fn an_ordinary_run_keeps_what_it_found_and_a_script_run_again_settles_and_writes
         .lines()
         .find(|l| l.starts_with("fn0 "))
         .expect("the top level");
-    assert!(top.contains("samples=2^2"), "seven samples: {first}");
+    assert!(top.contains("samples=2^5"), "120,004 steps: {first}");
     assert!(
         !top.contains("settled"),
         "a first record is not settled: {first}"
     );
-    assert!(first.lines().any(|l| l.ends_with("loop 2^2")), "{first}");
+    assert!(first.lines().any(|l| l.ends_with("loop 2^5")), "{first}");
     assert!(first.lines().any(|l| l.contains(" operands ")), "{first}");
     // The second records once more, which adds nothing, and settles it.
     let (code, stdout, _) = place.run(&RUN, &[]);
@@ -165,13 +165,15 @@ fn an_ordinary_run_keeps_what_it_found_and_a_script_run_again_settles_and_writes
 
 #[test]
 fn a_script_cannot_tell_a_sampled_run_from_one_that_is_not() {
-    // No budget, one that ends before the script is warm, one after, and one
-    // a step short of the end; then the fourth sample's own step (four
-    // quanta of 16,381 are 65,524), the step on each side of it, the last
-    // step of the recording it asks for, and one inside that.
+    // No budget, some that end while the script runs, and one a step short of
+    // its end; then the first sample's own step, 16,381, the step on each side
+    // of it, one inside the recording it asks for, and the last ones of that;
+    // and the same at the sample that asks for the next one, eight times 2,039
+    // steps on.
     let place = Place::new();
     for budget in [
-        "0", "40000", "100000", "120003", "65523", "65524", "65525", "65700", "65780", "65781",
+        "0", "40000", "100000", "120003", "16380", "16381", "16382", "16500", "16637", "16638",
+        "32692", "32693", "32694", "32800", "32949", "32950",
     ] {
         let args = ["run", "--engine", "vm", "--max-steps", budget, "loop.cig"];
         let off = place.run(&args, &[("CIG_PROFILE", "off")]);
@@ -333,7 +335,7 @@ fn runs_at_once_leave_a_whole_profile() {
         let printed = place.printed();
         let top = printed.lines().find(|l| l.starts_with("fn0 "));
         assert!(
-            top.is_some_and(|l| l.contains("samples=2^2")),
+            top.is_some_and(|l| l.contains("samples=2^5")),
             "round {round}: {printed}"
         );
     }
