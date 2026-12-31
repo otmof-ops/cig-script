@@ -1124,11 +1124,11 @@ pub(crate) fn versions_from(text: &str) -> Result<(Versions, Vec<String>), Strin
 }
 
 /// The BLAKE3 of the bytes of the file `compiler` leads to, read through
-/// any link as starting it follows one.
+/// any link as starting it follows one. (In the small pieces that
+/// `std::io::copy` takes, half of the time was the system's.)
 fn hashed(compiler: &Path) -> std::io::Result<blake3::Hash> {
-    let mut file = std::fs::File::open(compiler)?;
     let mut hasher = blake3::Hasher::new();
-    std::io::copy(&mut file, &mut hasher)?;
+    hasher.update_reader(std::fs::File::open(compiler)?)?;
     Ok(hasher.finalize())
 }
 
@@ -1241,11 +1241,7 @@ fn another_cigs(theirs: &Versions, machines: &[String]) -> Option<String> {
 /// answer more, [`Unanswered::NoProfile`]: exit status 2, which from
 /// that command can only be the option.
 #[cfg(all(test, unix))]
-pub(crate) fn ask(
-    compiler: &Path,
-    what: Ask<'_>,
-    profile: Option<&[u8]>,
-) -> Result<(Vec<u8>, String), Unanswered> {
+pub(crate) fn ask(compiler: &Path, what: Ask<'_>, profile: Option<&[u8]>) -> Said {
     ask_as(compiler, what, profile, How::default())
 }
 
@@ -1301,12 +1297,7 @@ struct How<'a> {
 
 /// [`ask`], put some way. With none said the command line is, byte for
 /// byte, [`ask`]'s.
-fn ask_as(
-    compiler: &Path,
-    what: Ask<'_>,
-    profile: Option<&[u8]>,
-    how: How<'_>,
-) -> Result<(Vec<u8>, String), Unanswered> {
+fn ask_as(compiler: &Path, what: Ask<'_>, profile: Option<&[u8]>, how: How<'_>) -> Said {
     let How {
         auto,
         running,
@@ -2696,6 +2687,9 @@ fn known_unasked(compiler: &Unasked, script: &Path) -> Result<Known, Stopped> {
     )
 }
 
+/// What a compiler says to a question: a section of machine code and its report.
+type Said = Result<(Vec<u8>, String), Unanswered>;
+
 /// What an empty answer does to an entry that is there for the module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Earlier {
@@ -3136,7 +3130,16 @@ pub(crate) enum Looked {
 ///
 /// `running` is what the run that asked has a frame of, where it is not over
 /// ([`How::running`]).
-pub(crate) fn warm_unasked(script: &Path, running: &[u32]) -> Looked {
+///
+/// With `again` the run that starts it has ended and asked before, and the process of that
+/// question may be at work still. This one waits for it to end, and then looks at the profile
+/// as the run left it (decision 0015, section 5).
+pub(crate) fn warm_unasked(script: &Path, running: &[u32], again: bool) -> Looked {
+    if again && !nativecache::wait_until_free() {
+        return Looked::NotAsked("another is at work");
+    }
+    // What is left of the memory is looked at behind that: a compiler that ended gave its own
+    // back.
     warm_unasked_as(script, crate::program::privileged(), room(), running)
 }
 
@@ -3996,6 +3999,8 @@ pub struct WeighedFunction {
     /// least two to this power. `None` for a function no run sampled
     /// warm.
     pub bucket: Option<u8>,
+    /// What the runs counted of it that its samples don't say.
+    pub counted: Option<Counted>,
     /// What the compiler made of it.
     pub weighed: Verdict,
     /// How a trial of its native code stands, where the compiler's rule
@@ -4004,6 +4009,22 @@ pub struct WeighedFunction {
     pub tried: cig_native::profile::Tried,
     /// The native code that is kept holds its body to be tried.
     pub trying: bool,
+    /// At so many places the compiler takes the runs at their word: they met one kind of
+    /// thing there, and its native code goes back to the bytecode with any other.
+    pub lean: u32,
+    /// Native code of it has lost: the kept profile has a mark of this compiler's that says
+    /// where. The next one takes whatever comes.
+    pub lost: bool,
+}
+
+/// What a run counts of a function where its steps say nothing ([`cig_native::profile::Loop`]):
+/// the most in one run, at least so often.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Counted {
+    /// Builtins called it. It counts no step.
+    Called(u64),
+    /// Its bytecode made one of its calls, and went into machine code for it.
+    IntoCode(u64),
 }
 
 /// What the compiler made of one function.
@@ -4057,6 +4078,8 @@ pub(crate) struct Report {
     /// Function, saves, carries, and the reason it is left out.
     pub(crate) weighed: Vec<(u32, i64, u64, Option<String>)>,
     pub(crate) unplanned: Vec<(u32, String)>,
+    /// Function, and at how many places its body is lean.
+    pub(crate) lean: Vec<(u32, u32)>,
     pub(crate) script: Option<(i64, u64, u64, bool)>,
     pub(crate) notes: Vec<String>,
 }
@@ -4107,6 +4130,11 @@ pub(crate) fn report_of(text: &str) -> Report {
                 }
             } else if let Some(why) = rest.strip_prefix("none: ") {
                 report.unplanned.push((func, why.to_string()));
+            } else if rest.starts_with("body ") {
+                let clause =
+                    |of: &str| of.strip_prefix("lean at ")?.split(' ').next()?.parse().ok();
+                let lean = rest.split("; ").find_map(clause);
+                report.lean.extend(lean.map(|sites| (func, sites)));
             }
         }
     }
@@ -4117,16 +4145,43 @@ pub(crate) fn report_of(text: &str) -> Report {
 /// its indexes: its name (`None` for the top level and a lambda) and
 /// the line it starts at.
 fn functions_in(module: &cig_bytecode::Module) -> Vec<(Option<String>, u32)> {
-    fn walk(f: &cig_bytecode::Function, top: bool, out: &mut Vec<(Option<String>, u32)>) {
-        let named = !top && f.kind != cig_bytecode::FuncKind::Lambda && !f.name.is_empty();
-        out.push((named.then(|| f.name.clone()), f.span_base.line));
-        for child in &f.children {
-            walk(child, false, out);
-        }
+    let all = every_function(module).into_iter().enumerate();
+    all.map(|(index, f)| {
+        let is_named = index != 0 && f.kind != cig_bytecode::FuncKind::Lambda;
+        let named = is_named && !f.name.is_empty();
+        (named.then(|| f.name.clone()), f.span_base.line)
+    })
+    .collect()
+}
+
+/// The functions of `module`, each at its index.
+fn every_function(module: &cig_bytecode::Module) -> Vec<&cig_bytecode::Function> {
+    fn walk<'m>(f: &'m cig_bytecode::Function, out: &mut Vec<&'m cig_bytecode::Function>) {
+        out.push(f);
+        f.children.iter().for_each(|child| walk(child, out));
     }
     let mut out = Vec::new();
-    walk(&module.main, true, &mut out);
+    walk(&module.main, &mut out);
     out
+}
+
+/// What the runs counted of `function` where its steps say nothing: its places that are no
+/// `steps` in its code `instrs`.
+fn counted_in(
+    function: &cig_native::profile::Function,
+    instrs: &[cig_bytecode::Instr],
+) -> Option<Counted> {
+    let is_steps = |pc: u32| {
+        let d = cig_bytecode::decode(instrs, pc);
+        d.is_ok_and(|d| d.op == cig_bytecode::Op::STEPS)
+    };
+    let others = function.loops.iter().filter(|at| !is_steps(at.pc));
+    let others = others.map(|at| (at.pc, 1u64 << at.bucket.min(63)));
+    let first = others.clone().find(|(pc, _)| *pc == 0);
+    let most = others.map(|(_, times)| times).max();
+    first.map_or(most.map(Counted::IntoCode), |(_, times)| {
+        Some(Counted::Called(times))
+    })
 }
 
 /// Does the file at `path` end as a compiled program ends? Only its
@@ -4356,9 +4411,8 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
         }
     };
     let report = report_of(&report);
-    let heads = cig_bytecode::parse_module(&module)
-        .map(|module| functions_in(&module))
-        .map_err(|e| unreadable(e.to_string()))?;
+    let read = cig_bytecode::parse_module(&module).map_err(|e| unreadable(e.to_string()))?;
+    let heads = functions_in(&read);
     use cig_native::profile::Bucket;
     let sampled = |index: u32| {
         let function = kept.functions.iter().find(|f| f.index == index)?;
@@ -4367,12 +4421,23 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
             Bucket::Reached => None,
         }
     };
+    let all = every_function(&read);
+    let counted = |index: u32| {
+        let function = kept.functions.iter().find(|f| f.index == index)?;
+        counted_in(function, &all.get(index as usize)?.instrs)
+    };
     // A trial's mark is one compiler's, and so is the body an entry holds
     // to be tried.
     let tried = |index: u32| {
         let function = kept.functions.iter().find(|f| f.index == index);
         let own = function.filter(|_| kept.maker == known.maker);
         own.map_or(cig_native::profile::Tried::Never, |f| f.tried)
+    };
+    // And so is a mark that says where native code of it lost.
+    let lost = |index: u32| {
+        let function = kept.functions.iter().find(|f| f.index == index);
+        let own = function.filter(|_| kept.maker == known.maker);
+        own.is_some_and(|f| f.lost != 0 || !f.left.is_empty() || !f.closed.is_empty())
     };
     let trying = nativecache::find(&hash)
         .and_then(nativecache::Found::looked_at)
@@ -4398,6 +4463,7 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
                 name: head.and_then(|head| head.0.clone()),
                 line: head.map(|head| head.1),
                 bucket: sampled(index),
+                counted: counted(index),
                 weighed: match (weighed, unplanned) {
                     (Some((_, saves, carries, left_out)), _) => Verdict::Weighed {
                         saves: *saves,
@@ -4409,6 +4475,10 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
                 },
                 tried: tried(index),
                 trying: trying == Some(index),
+                lean: { report.lean.iter() }
+                    .find(|(func, _)| *func == index)
+                    .map_or(0, |(_, sites)| *sites),
+                lost: lost(index),
             }
         })
         .collect();
@@ -4463,7 +4533,9 @@ mod tests {
     fn a_report_is_read_line_by_line_and_what_is_not_its_own_is_passed_over() {
         let text = "fn0 none: the top level has no loop\n\
                     fn3 entry (int) -> int\n\
-                    fn3 body 412\n\
+                    fn3 body 412; 2 calls in place; lean at 7 sites\n\
+                    fn5 body 90; lean at 1 site; R1 is held on no guess: a guess left at pc 0\n\
+                    fn6 body 91; lean at some sites\n\
                     total entries 1 bodies 1 functions 4 bytes 412\n\
                     fn3 auto saves 12,300,000 carries 8,620: compiled\n\
                     fn5 auto saves -1,200 carries 0: left out, by the profile it would lose\n\
@@ -4494,6 +4566,7 @@ mod tests {
             report.unplanned,
             [(0, "the top level has no loop".to_string())]
         );
+        assert_eq!(report.lean, [(3, 7), (5, 1)]);
         assert_eq!(report.script, Some((12_300_000, 179_508, 24_976_088, true)));
         assert_eq!(report.notes, Vec::<String>::new());
         let not = report_of("auto saves 12 carries 179,508 costs 24,976,088: does not pay\n");
@@ -6187,7 +6260,7 @@ mod tests {
             )
         };
         let asked = || fs::read_to_string(&args).expect("it was started");
-        let failed = |answer: Result<(Vec<u8>, String), Unanswered>| match answer {
+        let failed = |answer: Said| match answer {
             Err(Unanswered::Failed { what, said }) => (what, said),
             other => panic!("a failure: {other:?}"),
         };
@@ -6274,7 +6347,7 @@ mod tests {
             )
         };
         let asked = || fs::read_to_string(&args).expect("it was started");
-        let failed = |answer: Result<(Vec<u8>, String), Unanswered>| match answer {
+        let failed = |answer: Said| match answer {
             Err(Unanswered::Failed { what, said }) => (what, said),
             other => panic!("a failure: {other:?}"),
         };

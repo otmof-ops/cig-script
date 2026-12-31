@@ -36,7 +36,7 @@ Machine code also writes which loops its frame is in, and nobody tells the inter
 ### 4. Three ways a call can end
 
 - **The function returned.** Nothing else happens.
-- **Its body stopped before that:** a guess failed, its steps ran out, an error was raised, or the runtime took the frame. The caller asks the runtime to run the function on to its return (`carry`), from exactly where it stopped, and goes on after the call or passes the error up.
+- **Its body stopped before that:** a guess failed, its steps ran out, an error was raised, or the runtime took the frame. The caller asks the runtime to run the function on to its return (`carry`), from exactly where it stopped, and goes on after the call or passes the error up. The calls in place that it was made in got a frame each for that, and maybe a closure to run. Those go again with it. (At first the closures stayed, one for each such call, with all that they had captured, until the frame around ended. No release had that.)
 - **It was never entered,** because there was no room or no machine code yet. The runtime makes the call as it always did.
 
 ### 5. One bound for three limits
@@ -45,7 +45,7 @@ A call needs room for its record, a place under the depth limit (E506), and room
 
 ### 6. Which functions machine code may call
 
-One whose frame is its registers and nothing else: no `try`, no open burn, no register that a closure shares. The runtime opens a function's row after it has entered its body once, and its typed entry's after it has called that once. It shuts both when the body is given up, when it's on trial, and when another build of the machine code arrives.
+One whose frame is its registers and nothing else: no `try` with a record ([0038](0038-a-try-is-found-when-something-is-raised.md)), no open burn, no register that a closure shares. The runtime opens a function's row after it has entered its body once, and its typed entry's after it has called that once. It shuts both when the body is given up, when it's on trial, and when another build of the machine code arrives.
 
 A build can arrive while the program runs, and a frame then goes on in the body it was in. So a row is only ever opened with a body of the newest build, and the host keeps the body the VM entered instead of looking it up again by its function.
 
