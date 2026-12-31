@@ -73,12 +73,16 @@ doc = "https://luajit.org/install.html"
 [[luajit.mode]]
 name = "jit"                 # the default: the JIT compiler is on, at -O3
 run = ["{prefix}/bin/luajit", "{program}"]
+asked = ["{prefix}/bin/luajit", "-e", "print((jit.status()))"]
+answers = "^true$"
 doc = "https://luajit.org/running.html"
 fastest = true
 
 [[luajit.mode]]
 name = "jit-off"             # its interpreter alone
 run = ["{prefix}/bin/luajit", "-joff", "{program}"]
+asked = ["{prefix}/bin/luajit", "-joff", "-e", "print((jit.status()))"]
+answers = "^false$"
 doc = "https://luajit.org/running.html"
 
 [lua]
@@ -163,6 +167,8 @@ doc = "https://docs.python.org/3.15/using/configure.html#performance-options"
 [[cpython.mode]]
 name = "default"             # the build its documents recommend for speed: profile-guided, link-time optimized
 run = ["{prefix}/bin/python3", "{program}"]
+asked = ["{prefix}/bin/python3", "-c", "import sys; print(sys._jit.is_enabled())"]
+answers = "^False$"
 doc = "https://docs.python.org/3.15/using/cmdline.html"
 fastest = true
 
@@ -195,6 +201,8 @@ doc = "https://docs.python.org/3.15/using/configure.html#cmdoption-enable-experi
 [[cpython-jit.mode]]
 name = "jit"
 run = ["{prefix}/bin/python3", "{program}"]
+asked = ["{prefix}/bin/python3", "-c", "import sys; print(sys._jit.is_enabled())"]
+answers = "^True$"
 doc = "https://docs.python.org/3.15/using/configure.html#cmdoption-enable-experimental-jit"
 
 [ruby]
@@ -220,17 +228,23 @@ doc = "https://docs.ruby-lang.org/en/4.1/contributing/building_ruby_md.html"
 [[ruby.mode]]
 name = "default"             # the interpreter: no JIT is on unless asked for
 run = ["{prefix}/bin/ruby", "{program}"]
+asked = ["{prefix}/bin/ruby", "-e", "print RubyVM::YJIT.enabled?, ' ', RubyVM::ZJIT.enabled?"]
+answers = "^false false$"
 doc = "https://docs.ruby-lang.org/en/4.1/jit/yjit_md.html"   # "--yjit" turns it on: it is off unless asked for
 
 [[ruby.mode]]
 name = "yjit"
 run = ["{prefix}/bin/ruby", "--yjit", "{program}"]
+asked = ["{prefix}/bin/ruby", "--yjit", "-e", "print RubyVM::YJIT.enabled?, ' ', RubyVM::ZJIT.enabled?"]
+answers = "^true false$"
 doc = "https://docs.ruby-lang.org/en/4.1/jit/yjit_md.html"
 fastest = true               # the notes of 4.1 (https://www.ruby-lang.org/en/news/2026/12/25/ruby-4-1-0-released/): try both JIT compilers, keep the faster
 
 [[ruby.mode]]
 name = "zjit"
 run = ["{prefix}/bin/ruby", "--zjit", "{program}"]
+asked = ["{prefix}/bin/ruby", "--zjit", "-e", "print RubyVM::YJIT.enabled?, ' ', RubyVM::ZJIT.enabled?"]
+answers = "^false true$"
 doc = "https://docs.ruby-lang.org/en/4.1/jit/zjit_md.html"
 fastest = true
 
@@ -257,22 +271,29 @@ fingerprint = "5CFF17B64DC1C244F5D0EAC3E43535E2EB19010E"   # Joe Ferguson, a rel
 [php.build]
 needs = ["gcc", "make"]
 # --disable-all: no extension that asks for a library (libxml2, sqlite). The opcache is always built in since 8.5; its JIT by name.
-steps = ["./configure --prefix={prefix} --disable-all --enable-cli --enable-opcache-jit", "make -j{jobs}", "make install"]
+# mbstring by name, as every distribution has it: without it PHP has no letters beyond ASCII. Its own regular expressions ask for a library.
+steps = ["./configure --prefix={prefix} --disable-all --enable-cli --enable-opcache-jit --enable-mbstring --disable-mbregex", "make -j{jobs}", "make install"]
 doc = "https://www.php.net/manual/en/install.unix.source.php"
 
 [[php.mode]]
 name = "default"             # the command line has the opcache off unless asked for
 run = ["{prefix}/bin/php", "{program}"]
+asked = ["{prefix}/bin/php", "-r", "var_dump(@opcache_get_status());"]
+answers = "false"
 doc = "https://www.php.net/manual/en/features.commandline.options.php"
 
 [[php.mode]]
 name = "opcache"
 run = ["{prefix}/bin/php", "-d", "opcache.enable_cli=1", "{program}"]
+asked = ["{prefix}/bin/php", "-d", "opcache.enable_cli=1", "-r", "var_dump(opcache_get_status()['opcache_enabled']);"]
+answers = "true"
 doc = "https://www.php.net/manual/en/opcache.configuration.php#ini.opcache.enable-cli"
 
 [[php.mode]]
 name = "jit"
 run = ["{prefix}/bin/php", "-d", "opcache.enable_cli=1", "-d", "opcache.jit=tracing", "-d", "opcache.jit_buffer_size=64M", "{program}"]
+asked = ["{prefix}/bin/php", "-d", "opcache.enable_cli=1", "-d", "opcache.jit=tracing", "-d", "opcache.jit_buffer_size=64M", "-r", "var_dump(opcache_get_status()['jit']['on']);"]
+answers = "true"
 doc = "https://www.php.net/manual/en/opcache.configuration.php#ini.opcache.jit"
 fastest = true
 
@@ -305,11 +326,15 @@ fingerprint = "890C08DB8579162FEE0DF9DB8BEAB4DFCF555EF4"   # Rafael Gonzaga, in 
 [[node.mode]]
 name = "default"
 run = ["{prefix}/bin/node", "{program}"]
+asked = ["{prefix}/bin/node", "--allow-natives-syntax", "-e", "function f(x) { return x + 1 } for (let i = 0; i < 3e5; i++) f(i); console.log(!!(%GetOptimizationStatus(f) & 16))"]   # 16: V8 has optimized it
+answers = "^true$"
 doc = "https://nodejs.org/docs/latest-v26.x/api/cli.html"
 
 [[node.mode]]
 name = "young-64"            # "Increasing the max size of a semi-space may improve throughput": a young generation of 64 MB halves
 run = ["{prefix}/bin/node", "--max-semi-space-size=64", "{program}"]
+asked = ["{prefix}/bin/node", "--max-semi-space-size=64", "--allow-natives-syntax", "-e", "function f(x) { return x + 1 } for (let i = 0; i < 3e5; i++) f(i); console.log(!!(%GetOptimizationStatus(f) & 16))"]
+answers = "^true$"
 doc = "https://nodejs.org/docs/latest-v26.x/api/cli.html#--max-semi-space-sizesize-in-mib"
 fastest = true
 
@@ -344,6 +369,8 @@ DO_NOT_TRACK = "1"           # no crash or usage report leaves the machine
 [[bun.mode]]
 name = "default"
 run = ["{prefix}/bun", "run", "{program}"]
+asked = ["{prefix}/bun", "-e", "import { numberOfDFGCompiles as n } from 'bun:jsc'; function f(x) { return x + 1 } for (let i = 0; i < 3e6; i++) f(i); console.log(n(f) > 0)"]
+answers = "^true$"
 doc = "https://bun.sh/docs/cli/run"
 fastest = true
 
@@ -368,6 +395,8 @@ sha256 = "f1841c126cc6c55eac52832c59c54afd62960f8672fc7a25b872ee1756fdf5d7"
 [[pypy.mode]]
 name = "default"
 run = ["{prefix}/bin/pypy3", "{program}"]
+asked = ["{prefix}/bin/pypy3", "-c", "import pypyjit\nt = 0\nfor i in range(200000): t += i\nprint(pypyjit.get_stats_snapshot().counters['TOTAL_COMPILED_LOOPS'] > 0)"]
+answers = "^True$"
 doc = "https://doc.pypy.org/en/latest/man/pypy3.1.html"
 fastest = true               # the JIT is on by default
 
@@ -397,11 +426,15 @@ fingerprint = "64B779A570972FFF7BFC2B54EAD471E1A1F2C10A"   # Julia Release Signi
 [[julia.mode]]
 name = "default"
 run = ["{prefix}/bin/julia", "{program}"]
+asked = ["{prefix}/bin/julia", "-e", "print(Base.JLOptions().opt_level)"]
+answers = "^2$"
 doc = "https://docs.julialang.org/en/v1/manual/command-line-interface/#command-line-interface"
 
 [[julia.mode]]
 name = "O3"
 run = ["{prefix}/bin/julia", "-O3", "{program}"]
+asked = ["{prefix}/bin/julia", "-O3", "-e", "print(Base.JLOptions().opt_level)"]
+answers = "^3$"
 doc = "https://docs.julialang.org/en/v1/manual/command-line-interface/#command-line-interface"
 fastest = true               # the manual's highest optimization level (the default is 2)
 
@@ -725,12 +758,16 @@ fingerprint = "3B04D753C9050D9A5D343F39843C48A565F8F04B"   # Adoptium GPG Key
 name = "default"
 build = ["{prefix}/bin/javac", "-d", "{exe}", "{program}"]
 run = ["{prefix}/bin/java", "-cp", "{exe}", "Main"]
+asked = ["{prefix}/bin/java", "-Xlog:gc", "-version"]        # which collector it takes goes by the processors and the memory it finds: the record keeps the answer
+answers = "Using (G1|Serial)(?s:.*)mixed mode"
 doc = "https://docs.oracle.com/en/java/javase/27/docs/specs/man/java.html"
 
 [[java.mode]]
 name = "parallel-gc"         # the collector its tuning guide names where throughput comes first and pauses don't matter
 build = ["{prefix}/bin/javac", "-d", "{exe}", "{program}"]
 run = ["{prefix}/bin/java", "-XX:+UseParallelGC", "-cp", "{exe}", "Main"]
+asked = ["{prefix}/bin/java", "-XX:+UseParallelGC", "-Xlog:gc", "-version"]
+answers = "Using Parallel(?s:.*)mixed mode"
 doc = "https://docs.oracle.com/en/java/javase/27/gctuning/available-collectors.html"
 fastest = true
 
