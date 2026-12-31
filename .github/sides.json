@@ -1,9 +1,12 @@
 [
-    {
-        "name": "s23-all",
-        "repository": "cig-compile",
-        "commit": "5c07e8c5a7837938db29f517157874080a5357c2",
-        "bins": "cigcompile cig-runtime cig-cherry",
-        "trained": false
+  {
+    "name": "s23-cig-all",
+    "repository": "cig-script",
+    "commit": "2ea25b74ad443d516444fd35f78e624486518a10",
+    "bins": "cig",
+    "trained": true,
+    "layouts": {
+      "plain": []
     }
+  }
 ]
