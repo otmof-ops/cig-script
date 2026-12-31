@@ -1,8 +1,8 @@
 [
     {
-        "name": "s32-pair",
+        "name": "s30-writer",
         "repository": "cig-compile",
-        "commit": "63770c277eebcd0155e4a878d2071f7002125522",
+        "commit": "f10084db1b93509ea3bf74c8bb27401ecefa388f",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
