@@ -31,7 +31,7 @@
 //! around that place ([`Stuck`]), and no more. The words for what is wrong are
 //! `serde_json`'s ([`super::read`]).
 
-mod chunk;
+pub(super) mod chunk;
 mod scalar;
 mod ways;
 
