@@ -1,8 +1,8 @@
 [
     {
-        "name": "s35-before",
+        "name": "s35-passes",
         "repository": "cig-compile",
-        "commit": "6189f0bbd7e626398cd93d5106b39e3a03f2b299",
+        "commit": "db6d6100e2cd34e7ed3d6142cb22ce1a5f71306e",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
