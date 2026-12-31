@@ -127,14 +127,14 @@ It gathers what it saw and starts a thread, which takes 0.2 ms, once a question.
 
 So the answer is there after 2 ms, and with it all that decides whether this compiler fits. The run's question goes out right then, and `cig`'s own hash goes on beside it. The hash is the name that the answer is kept under: whoever has it keeps the answer, and an answer that comes first waits for it. Nothing is guessed, no more goes on at a time than before, and there's one hash less to take.
 
-First runs in homes where cig had never run, twelve programs and sizes of Are We Fast Yet's ports, fourteen rounds by turns on two hosted machines with four processors each:
+First runs in homes where cig had never run, twelve programs and sizes of Are We Fast Yet's ports, 24 rounds by turns on two hosted machines with four processors each:
 
 | time from start to end, after ÷ before | x86-64 | aarch64 |
 |---|---:|---:|
-| runs that last until machine code comes (five and four of the twelve, 23 to 144 ms) | 0.78 | 0.86 |
-| runs that are over before | 0.98 | 0.99 |
+| runs that last until machine code comes (six and four of the twelve, 25 to 147 ms) | 0.76 | 0.85 |
+| runs that are over before | 0.92 | 0.99 |
 
-The compiler's answer about itself took 24 ms on the one machine and 45 on the other with `strace` beside it, and takes 4 now.
+With `strace` beside it the compiler's answer about itself took 30 and 46 ms, and takes 4 now. On the x86-64 machine two processors share a core, so there the short runs gain by the hash that nobody takes any more. An earlier session on a third machine came out alike: 0.78 and 0.98.
 
 The process takes no word of the run's for any of it. Everything else is found out anew, as before.
 
