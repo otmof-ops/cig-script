@@ -224,19 +224,22 @@ fn s_split(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         ));
     }
     let sep = expect_str(a, 1, "split", s)?;
-    Ok(match sep.is_empty() {
-        true => Value::list(crate::value::char_strs(text)),
-        false => pieces::split(text, sep),
-    })
+    match sep.is_empty() {
+        true => each_char(text, "split", s),
+        false => pieces::split(text, sep, s),
+    }
 }
 fn s_lines(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let text = expect_text(a, 0, "lines", s)?;
-    Ok(pieces::lines(text))
+    pieces::lines(expect_text(a, 0, "lines", s)?, "lines", s)
 }
 fn s_chars(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::list(crate::value::char_strs(expect_str(
-        a, 0, "chars", s,
-    )?)))
+    each_char(expect_text(a, 0, "chars", s)?, "chars", s)
+}
+
+/// A list of the text's characters.
+fn each_char(text: &Text, name: &str, s: Span) -> Result<Value, Diagnostic> {
+    crate::value::check_list(Text::characters(text), name, s)?;
+    Ok(Value::list(crate::value::char_strs(text)))
 }
 fn s_contains(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_str(a, 0, "contains", s)?.as_bytes();
@@ -259,10 +262,13 @@ fn s_replace(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "replace", s)?;
     let what = expect_str(a, 1, "replace", s)?;
     let with = expect_text(a, 2, "replace", s)?;
-    Ok(match what.is_empty() {
-        true => Value::str(text.replace(what, with)),
-        false => pieces::replace(text, what, with),
-    })
+    if what.is_empty() {
+        let places = Text::characters(text) as u128 + 1;
+        let whole = text.len() as u128 + places * with.len() as u128;
+        crate::value::check_room(whole, "replace", s)?;
+        return Ok(Value::str(text.replace(what, with)));
+    }
+    pieces::replace(text, what, with, s)
 }
 fn s_find(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "find", s)?;
@@ -587,7 +593,7 @@ fn l_join(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         }
     };
     let items = list.borrow();
-    Ok(pieces::joined(&items, sep))
+    pieces::joined(&items, sep).ok_or_else(|| crate::value::too_long(s))
 }
 fn l_unique(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "unique", s)?.borrow().to_vec();
@@ -595,7 +601,13 @@ fn l_unique(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 }
 fn l_flatten(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "flatten", s)?.borrow().to_vec();
-    let mut out = Vec::new();
+    let many = items.iter().map(|item| match item {
+        Value::List(inner) => inner.borrow().len(),
+        _ => 1,
+    });
+    let many = many.fold(0, usize::saturating_add);
+    crate::value::check_list(many, "flatten", s)?;
+    let mut out = Vec::with_capacity(many);
     for item in items {
         match item {
             Value::List(inner) => out.extend(inner.borrow().iter().cloned()),
@@ -762,13 +774,13 @@ fn l_extend(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     // `xs.extend(xs)`: a `borrow_mut` on `xs` below would refuse the
     // second borrow, and a `borrow()` on `ys` after it would refuse the
     // other way round.
+    let many = xs.borrow().len() as u128 + ys.borrow().len() as u128;
+    crate::value::check_values(many, "extend", s)?;
     let mut appended: Vec<Value> = if List::ptr_eq(xs, ys) {
         xs.borrow().to_vec()
     } else {
         ys.borrow().iter().cloned().collect()
     };
-    let have = xs.borrow().len() as u128;
-    crate::value::check_values(have + appended.len() as u128, "extend", s)?;
     let mut inner = xs.borrow_mut();
     inner.take_from(&mut appended, 0);
     drop(inner);
@@ -867,7 +879,7 @@ fn m_inc(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
             return Err(type_error(format!(
                 "inc: argument 3 must be a number, got {} ({})",
                 other.type_name(),
-                crate::value::truncate(&other.repr(), 40)
+                other.brief(40)
             ))
             .code("E402")
             .at(s));
@@ -895,9 +907,9 @@ fn m_inc(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
             drop(inner);
             return Err(type_error(format!(
                 "inc: the entry at {} is {}, not a number ({})",
-                crate::value::truncate(&Value::str(key).repr(), 40),
+                Value::str(key).brief(40),
                 other.type_name(),
-                crate::value::truncate(&other.repr(), 40)
+                other.brief(40)
             ))
             .code("E402")
             .at(s));

@@ -61,6 +61,10 @@ One that is still there gets a glance first: is each hold on it one from the lis
 
 So the cost is in proportion to what a script makes, whatever that looks like, and nothing pauses it for longer than some two thousand values take. And what nobody can ask for is never much more than what somebody can: a round through the remembered things is charged for the latter alone.
 
+**How much waits: at most as much as lives, and what the last sixteen functions were made for.** Whoever is gone and can only be found by a look waits for its first one until some sixteen functions more were made or calls have ended. If it had outlived looks by then, it waits for its next one at most as long as it had lived, since the time from one to the next no more than doubles. So of whatever comes and goes no more wait at any moment than there live. Mostly it's far less. In a program that keeps an object of each turn 54 values wait beside 943 that live, and 436 beside 7,243 when it runs eight times as long.
+
+Two ways to run a script needn't have the same number at a time. Machine code lets go of what a call had in its registers at other places than the bytecode, so this clock runs a little differently there, and the same object is found some turns sooner or later. Of 1,050 generated programs whose objects hold themselves, three had more than 16 values more under machine code at some moment (51 beside 1,092 at the most), and others had fewer. With a look at each function that is made (`CIG_LOOKS=always`, in a build that counts) nothing waits, and then both have the same but for a few registers. That's how the suite of cig-compile tells what waits from what is kept.
+
 Six designs before this one fell to a program each:
 
 - **All at once, when 64 more had come:** a script that keeps a hundred thousand closures would have paused for all of them.

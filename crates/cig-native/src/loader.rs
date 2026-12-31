@@ -20,6 +20,16 @@
 //! with `mprotect`: no page is ever both writable and executable. Only
 //! the code is mapped; the tables and the footer are read as data.
 //!
+//! **A program's code comes a piece at a time**, on Linux. A large
+//! program has megabytes of it, and a run enters a few functions. So
+//! [`Mapped::room_for`] sets aside the addresses for all of it, with nothing
+//! behind them: they can be neither read nor run. [`Mapped::arm_in_pieces`] is
+//! told who can say of a piece that it's right. And [`Code::brings`] fetches a
+//! body: it reads the pieces the body lies in, has them checked, maps them
+//! from the file, read and execute, and compares the mapping with the bytes
+//! that were checked. Until then the body can't be entered. So every byte that
+//! is mapped was checked first, as where all are mapped at once.
+//!
 //! **Code that lies in no file of its own.** A program's code is mapped
 //! from the file the program runs. Code kept anywhere else (an entry of
 //! the tin's native cache, a file that can be written after it was
@@ -37,6 +47,7 @@
 use crate::format::{Arch, Tables, MAX_ARGS};
 use crate::frames::{self, Frame};
 use crate::{layout, value, Context};
+use core::cell::Cell;
 
 // ----- the convention ---------------------------------------------------
 
@@ -112,36 +123,105 @@ pub const CONVENTION: &str = if cfg!(target_arch = "x86_64") {
 /// or the kind of exit.
 pub type EntryFn = native!(fn(ctx: *mut Context, args: *const u64, ret: *mut u64) -> u32);
 
-/// A body, in the convention. The lower half of `how` says how it is entered.
+/// A body, in the convention. The `record` says how it is entered.
 ///
-/// - **By the runtime,** at a resume index of its function: it returns a stop's bits
-///   ([`Stop::bits`]), and everything behind `how` says nothing. It is there all the
+/// - **By the runtime,** at a resume index of its function: `at` is that index, there is
+///   no record, and it returns a stop's bits ([`Stop::bits`]). Everything behind the
+///   record says nothing. It is there all the
 ///   same: some of it may lie on the machine's stack, and a function may use the
 ///   place where an argument of its own lay for something else.
 /// - **By another body,** which calls its function
-///   ([`ARGUMENTS`](crate::layout::ARGUMENTS)): `how` has the tags of the first
-///   arguments, whose words are `a` to `d`, and says where the call was made. The
-///   function's registers are the ones from `r0` on.
-pub type BodyFn =
-    native!(fn(ctx: *mut Context, how: u64, r0: *mut u8, a: u64, b: u64, c: u64, d: u64) -> Gave);
+///   ([`ARGUMENTS`](crate::layout::ARGUMENTS)): the function's registers are the ones
+///   from `at` on, `steps` are left, and `record` is the call's, which
+///   has the tags of the first arguments and says where the call was made. Their
+///   words are `a` to `d`.
+pub type BodyFn = native!(
+    fn(
+        ctx: *mut Context,
+        at: *mut u8,
+        steps: i64,
+        record: *mut Frame,
+        a: u64,
+        b: u64,
+        c: u64,
+        d: u64,
+    ) -> Gave
+);
 
-/// Enter `body` at resume index `at`: the bits of the stop it returns.
+/// The body of no function, `$name`: it refuses every call, by either way in
+/// ([`layout::DOOR`]). By the first one it is a [`BodyFn`], and the context has the steps as
+/// they were given.
+macro_rules! refuses_by {
+    ($name:literal: $($line:literal)+) => {
+        core::arch::global_asm!(
+            ".text",
+            ".p2align 6",
+            concat!(".globl ", $name),
+            concat!($name, ":"),
+            $($line,)+
+        );
+    };
+}
+
+// In bytes, so that the second way in lies where it has to on every system: `mov [rdi], rdx`,
+// `mov rax, -17`, `ret`, and the last two again.
+#[cfg(all(target_arch = "x86_64", not(target_vendor = "apple")))]
+refuses_by!("cig_native_refuses":
+    ".byte 0x48, 0x89, 0x17, 0x48, 0xc7, 0xc0, 0xef, 0xff, 0xff, 0xff, 0xc3"
+    ".fill 53, 1, 0xcc"
+    ".byte 0x48, 0xc7, 0xc0, 0xef, 0xff, 0xff, 0xff, 0xc3");
+// In Apple's object files a name of C has an underscore before it.
+#[cfg(all(target_arch = "x86_64", target_vendor = "apple"))]
+refuses_by!("_cig_native_refuses":
+    ".byte 0x48, 0x89, 0x17, 0x48, 0xc7, 0xc0, 0xef, 0xff, 0xff, 0xff, 0xc3"
+    ".fill 53, 1, 0xcc"
+    ".byte 0x48, 0xc7, 0xc0, 0xef, 0xff, 0xff, 0xff, 0xc3");
+#[cfg(all(target_arch = "aarch64", not(target_vendor = "apple")))]
+refuses_by!("cig_native_refuses":
+    "str x2, [x0]" "mov x0, #-17" "ret" ".rept 13" "brk #1" ".endr" "mov x0, #-17" "ret");
+#[cfg(all(target_arch = "aarch64", target_vendor = "apple"))]
+refuses_by!("_cig_native_refuses":
+    "str x2, [x0]" "mov x0, #-17" "ret" ".rept 13" "brk #1" ".endr" "mov x0, #-17" "ret");
+
+const _: () = {
+    assert!(layout::DOOR == 64 && layout::REFUSED as i64 == -17);
+    assert!(layout::CONTEXT_STEPS_LEFT == 0);
+};
+
+/// Where the code is that machine code calls of a function that has no body to be entered
+/// ([`Functions`](crate::frames::Functions)).
+pub(crate) fn refuses() -> u64 {
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        extern "C" {
+            fn cig_native_refuses();
+        }
+        cig_native_refuses as *const () as usize as u64
+    }
+    // Nobody calls it where no machine code runs.
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        core::ptr::from_ref(&layout::DOOR) as usize as u64
+    }
+}
+
+/// Enter `body` at resume index `at`: what it gives back.
 ///
 /// # Safety
 ///
 /// `body` is a body that has such an index, and `ctx` is as it needs it.
 #[inline(always)]
-unsafe fn resumed(body: BodyFn, ctx: *mut Context, at: u32) -> u64 {
+unsafe fn resumed(body: BodyFn, ctx: *mut Context, at: u32) -> Gave {
+    let at = core::ptr::without_provenance_mut(at as usize);
     // SAFETY: the caller vouches for the body and the context, and a body looks at
     // nothing else where it is entered so.
-    unsafe { body(ctx, u64::from(at), core::ptr::null_mut(), 0, 0, 0, 0) }.what
+    unsafe { body(ctx, at, 0, core::ptr::null_mut(), 0, 0, 0, 0) }
 }
 
-/// What a body gives back that was called: [`RETURNED`](crate::layout::RETURNED)
-/// and the tag of the function's result, with its word; or
-/// [`REFUSED`](crate::layout::REFUSED), or a stop's bits, and then the word is
-/// nothing. The convention has the two in the registers of a first and a second
-/// result.
+/// What a body gives back: [`RETURNED`](crate::layout::RETURNED) and the tag of the
+/// function's result, with its word; or a stop's bits, and then the word is nothing; or, where
+/// it was called, [`REFUSED`](crate::layout::REFUSED). The convention has the two in the
+/// registers of a first and a second result.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Gave {
@@ -1044,6 +1124,22 @@ impl Mapped {
         sys::Inner::map(file, offset, len).map(|inner| Mapped { inner })
     }
 
+    /// The addresses for the `len` bytes of code that lie in `file` from `offset`
+    /// on, and nothing behind them: none can be read, written or run. What lies there
+    /// comes a piece at a time ([`Mapped::arm_in_pieces`], [`Code::brings`]).
+    ///
+    /// The offset, the length and the file are looked at as [`Mapped::map`] does.
+    /// [`MapError::Unsupported`] on a target that maps no file's code.
+    pub fn room_for(
+        file: std::fs::File,
+        offset: u64,
+        len: usize,
+    ) -> Result<(Mapped, InFile), MapError> {
+        let (inner, page) = sys::Inner::room_for(&file, offset, len)?;
+        let lies = InFile { file, offset, page };
+        Ok((Mapped { inner }, lies))
+    }
+
     /// Map `bytes`, code that lies in no file of its own (an entry of
     /// the tin's native cache, which can be written after it was read):
     /// the very bytes the caller checked, read and execute, in memory
@@ -1178,11 +1274,67 @@ impl Mapped {
         }
         // SAFETY: the caller vouched that the file does not change under
         // the mapping, which is what reading it needs.
-        if !unsafe { self.inner.holds(code) } {
+        if !unsafe { self.inner.holds(0, code) } {
             return Err(MapError::Mismatch(
                 "the mapping does not hold the code that was read",
             ));
         }
+        // Windows is told where the frames of the code are once the code
+        // is known to be the code that was checked.
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        self.inner.tell()?;
+        self.armed(tables, None)
+    }
+
+    /// Make the code callable whose addresses [`Mapped::room_for`] set aside, a piece
+    /// at a time: `lies` is what it gave beside them. A piece is `piece` bytes long, a
+    /// power of two, or what is left at the end. `is_right` is asked with whole pieces,
+    /// one or several that lie side by side: how far the first lies from the code's
+    /// first byte, and their bytes.
+    ///
+    /// Nothing is read here. No body can be entered before [`Code::brings`] has
+    /// brought it, and no entry before [`Code::brings_the_entries`]. The tables are
+    /// looked at as [`Mapped::arm`] does.
+    ///
+    /// # Safety
+    ///
+    /// The caller vouches for what [`Mapped::arm`] asks: that the file does not change
+    /// for as long as the [`Code`] is there, and that the bytes of which `is_right` says
+    /// yes are the code generator's, with `tables` the tables of the same section.
+    pub unsafe fn arm_in_pieces(
+        self,
+        lies: InFile,
+        tables: &Tables,
+        piece: usize,
+        is_right: IsRight,
+    ) -> Result<Code, MapError> {
+        if Arch::host() != Some(tables.arch) {
+            return Err(MapError::Mismatch("the code is for another machine"));
+        }
+        if tables.code_len as usize != self.inner.len() {
+            return Err(MapError::Mismatch("the mapping is not as long as the code"));
+        }
+        if !piece.is_power_of_two() {
+            return Err(MapError::Mismatch("a piece of the code has an odd length"));
+        }
+        // As long as a body has none, its code isn't there.
+        if tables.bodies.iter().any(|b| b.resumes.is_empty()) {
+            return Err(MapError::Mismatch("a body has no place to enter it"));
+        }
+        // What is mapped is mapped by the page.
+        let unit = piece.max(lies.page);
+        let units = self.inner.len().div_ceil(unit);
+        let late = Late {
+            lies,
+            unit,
+            there: (0..units).map(|_| Cell::new(false)).collect(),
+            is_right,
+        };
+        self.armed(tables, Some(late))
+    }
+
+    /// The code with its entries and its bodies, each held to where the code is.
+    fn armed(self, tables: &Tables, late: Option<Late>) -> Result<Code, MapError> {
         let align = tables.arch.code_align();
         let mut entries = Vec::with_capacity(tables.entries.len());
         for e in &tables.entries {
@@ -1215,21 +1367,45 @@ impl Mapped {
                     "a body is not on an instruction boundary",
                 ));
             }
+            let resumes = u32::try_from(b.resumes.len()).unwrap_or(u32::MAX);
             bodies.push(ArmedBody {
                 offset: b.offset,
-                resumes: u32::try_from(b.resumes.len()).unwrap_or(u32::MAX),
+                resumes: Cell::new(if late.is_some() { 0 } else { resumes }),
+                all: resumes,
             });
         }
-        // Windows is told where the frames of the code are once the code
-        // is known to be the code that was checked.
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        self.inner.tell()?;
+        let entries_are_there = Cell::new(late.is_none());
         Ok(Code {
             inner: self.inner,
             entries,
             bodies,
+            entries_are_there,
+            late,
         })
     }
+}
+
+/// Where code lies that comes a piece at a time ([`Mapped::room_for`]).
+pub struct InFile {
+    file: std::fs::File,
+    /// Where its first byte is in the file.
+    offset: u64,
+    /// How long a page of this system is.
+    page: usize,
+}
+
+/// Who says of whole pieces of the code whether they are right
+/// ([`Mapped::arm_in_pieces`]).
+pub type IsRight = Box<dyn Fn(usize, &[u8]) -> bool>;
+
+/// The pieces of a code that comes one at a time, and which of them are there.
+struct Late {
+    lies: InFile,
+    /// How much is brought at once: a piece, or a page where that is longer.
+    unit: usize,
+    /// For each such stretch, whether it's mapped.
+    there: Box<[Cell<bool>]>,
+    is_right: IsRight,
 }
 
 /// A call of the system's that was refused, with the system's error:
@@ -1435,10 +1611,21 @@ struct Armed {
 
 /// What `enter` needs of a body: where its code starts and how many
 /// resume points it has.
-#[derive(Clone, Copy)]
 struct ArmedBody {
     offset: u32,
-    resumes: u32,
+    /// None as long as its code isn't there ([`Code::brings`]): then it can't be
+    /// entered at any.
+    resumes: Cell<u32>,
+    /// What its tables say.
+    all: u32,
+}
+
+impl ArmedBody {
+    /// Its code is there.
+    #[inline(always)]
+    fn is_there(&self) -> bool {
+        self.resumes.get() == self.all
+    }
 }
 
 /// A section's code, callable: a mapping its caller vouched for
@@ -1447,6 +1634,10 @@ pub struct Code {
     inner: sys::Inner,
     entries: Vec<Armed>,
     bodies: Vec<ArmedBody>,
+    /// The entries' code is there ([`Code::brings_the_entries`]).
+    entries_are_there: Cell<bool>,
+    /// What comes a piece at a time. `None` where all of the code is there.
+    late: Option<Late>,
 }
 
 impl Code {
@@ -1465,21 +1656,102 @@ impl Code {
         self.bodies.len()
     }
 
+    /// Have body `body`'s code here: done already, but where the code comes a piece at a
+    /// time ([`Mapped::arm_in_pieces`]). There the pieces it lies in are read, checked and
+    /// mapped, those that aren't yet. What a body needs of the code reaches to where the
+    /// next one begins.
+    ///
+    /// On an error the body can't be entered, and nothing is mapped that wasn't checked.
+    /// Another body that was brought before stays.
+    pub fn brings(&self, body: usize) -> Result<(), MapError> {
+        let Some(b) = self.bodies.get(body) else {
+            return Err(MapError::Mismatch("there is no such body"));
+        };
+        if !b.is_there() {
+            let behind = self.bodies.iter().map(|other| other.offset);
+            let next = behind.filter(|at| *at > b.offset).min();
+            self.brings_from(b.offset as usize, next)?;
+            b.resumes.set(b.all);
+        }
+        Ok(())
+    }
+
+    /// The same for the entries, which lie in front of all bodies and call one another.
+    pub fn brings_the_entries(&self) -> Result<(), MapError> {
+        if !self.entries_are_there.get() {
+            self.brings_from(0, self.bodies.iter().map(|b| b.offset).min())?;
+            self.entries_are_there.set(true);
+        }
+        Ok(())
+    }
+
+    /// The pieces from the one that has the byte `from` up to the one before `to`, or to the
+    /// last one there is.
+    fn brings_from(&self, from: usize, to: Option<u32>) -> Result<(), MapError> {
+        let Some(late) = &self.late else {
+            return Ok(());
+        };
+        let len = self.inner.len();
+        let to = to.map_or(len, |to| to as usize).min(len);
+        let mut units = from / late.unit..to.div_ceil(late.unit);
+        let is_there = |unit: usize| late.there.get(unit).is_none_or(Cell::get);
+        // Those that lie side by side and are missing, all at once.
+        while let Some(first) = units.find(|unit| !is_there(*unit)) {
+            let more = units.clone().take_while(|unit| !is_there(*unit)).count();
+            let last = first + more;
+            let (at, end) = (first * late.unit, ((last + 1) * late.unit).min(len));
+            self.brings_these(late, at, end - at)?;
+            late.there
+                .iter()
+                .take(last + 1)
+                .skip(first)
+                .for_each(|there| there.set(true));
+        }
+        Ok(())
+    }
+
+    /// `len` bytes from the byte `at` on, whole pieces: read, checked, mapped, and the
+    /// mapping compared with what was checked.
+    fn brings_these(&self, late: &Late, at: usize, len: usize) -> Result<(), MapError> {
+        let InFile { file, offset, .. } = &late.lies;
+        let bytes = sys::read_at(file, *offset + at as u64, len).map_err(MapError::Refused)?;
+        if !(late.is_right)(at, &bytes) {
+            return Err(MapError::Mismatch(
+                "a piece of the code is not as it was made",
+            ));
+        }
+        self.inner.maps(file, *offset + at as u64, at, len)?;
+        // SAFETY: these bytes were mapped just now, and whoever armed the code vouched that
+        // the file does not change under the mapping.
+        if !unsafe { self.inner.holds(at, &bytes) } {
+            self.inner.takes_back(at, len);
+            return Err(MapError::Mismatch(
+                "the mapping does not hold the code that was read",
+            ));
+        }
+        Ok(())
+    }
+
     /// Where body `body`'s first instruction is: what a machine says of it to
     /// machine code that may enter it by itself
     /// ([`Callee::code`](crate::frames::Callee::code)). The address holds for as
-    /// long as this does.
+    /// long as this does. `None` for a body whose code isn't there
+    /// ([`Code::brings`]).
     pub fn address(&self, body: usize) -> Option<*const u8> {
-        let b = self.bodies.get(body)?;
+        let b = self.bodies.get(body).filter(|b| b.is_there())?;
         Some(self.inner.address(b.offset))
     }
 
     /// Where typed entry `entry`'s first instruction is: what a machine says of
     /// it to machine code that may call it by itself
     /// ([`Functions::open_entry`](crate::frames::Functions::open_entry)). The
-    /// address holds for as long as this does.
+    /// address holds for as long as this does. `None` as long as the entries' code isn't
+    /// there ([`Code::brings_the_entries`]).
     pub fn entry_address(&self, entry: usize) -> Option<*const u8> {
         let e = self.entries.get(entry)?;
+        if !self.entries_are_there.get() {
+            return None;
+        }
         Some(self.inner.address(e.offset))
     }
 
@@ -1493,7 +1765,7 @@ impl Code {
     /// [`MAX_FRAME`](crate::MAX_FRAME) bytes a call.
     pub fn call(&self, entry: usize, ctx: &mut Context, args: &[u64]) -> Option<(u32, u64)> {
         let e = *self.entries.get(entry)?;
-        if args.len() != usize::from(e.args) {
+        if args.len() != usize::from(e.args) || !self.entries_are_there.get() {
             return None;
         }
         // SAFETY: `e.offset` is an entry of the tables this mapping was
@@ -1523,14 +1795,63 @@ impl Code {
         host: &mut H,
     ) -> Option<Stop> {
         let b = self.bodies.get(body)?;
-        if at >= b.resumes {
+        // One that isn't there has none.
+        if at >= b.resumes.get() {
             return None;
         }
         // SAFETY: `b.offset` is a body of the tables this mapping was
         // armed with, so `arm`'s caller vouched that it starts a body
         // of the signature `BodyFn`.
-        let enter = |ctx: &mut Context| unsafe { self.inner.enter_at(b.offset, ctx, at) };
+        let enter = |ctx: &mut Context| {
+            let top = ctx.top;
+            // SAFETY: as above.
+            let gave = unsafe { self.inner.enter_at(b.offset, ctx, at) };
+            ctx.top = top;
+            gave.what
+        };
         Some(stopped(entered(ctx, host, enter)))
+    }
+
+    /// [`Code::enter`] for a body that may get to its function's return: where another body can
+    /// call the function ([`Code::enter_called`]), the body gives back what the function gives,
+    /// whoever entered it. `result` has that then, which was null, and the bits are
+    /// [`RETURNED`](crate::layout::RETURNED) with its tag. Otherwise they are those of a stop.
+    ///
+    /// The frame is as the VM made it. Nothing that the body kept lies in its registers any
+    /// more, and what the VM put there, and nobody took away, does still. The host ends it.
+    #[inline(always)]
+    pub fn enter_frame<H: Host>(
+        &self,
+        body: usize,
+        at: u32,
+        result: &mut H::Value,
+        ctx: &mut Context,
+        host: &mut H,
+    ) -> Option<u64> {
+        let b = self.bodies.get(body)?;
+        // One that isn't there has none.
+        if at >= b.resumes.get() {
+            return None;
+        }
+        let mut word = 0;
+        let enter = |ctx: &mut Context| {
+            let (r0, top) = (ctx.frame, ctx.top);
+            // SAFETY: as in `enter`.
+            let gave = unsafe { self.inner.enter_at(b.offset, ctx, at) };
+            is_back(ctx, (r0, top), top, gave.what);
+            word = gave.word;
+            gave.what
+        };
+        let what = entered(ctx, host, enter);
+        if let Some(tag) = layout::returned(what) {
+            // One whose values aren't laid out so has no use for a result.
+            if !value::is_laid_out::<H::Value>() {
+                return Some(Stop::Defect(0).bits());
+            }
+            // SAFETY: a function's result, which has a holder for whoever called.
+            unsafe { value::put_together(result, tag, word) };
+        }
+        Some(what)
     }
 
     /// Call body `body` as the body of another function calls it
@@ -1554,18 +1875,16 @@ impl Code {
         ctx: &mut Context,
         host: &mut H,
     ) -> Option<u64> {
-        let b = self.bodies.get(body)?;
+        let b = self.bodies.get(body).filter(|b| b.is_there())?;
         if !value::is_laid_out::<H::Value>() {
             return None;
         }
-        let r0 = ctx.frame;
-        let how = u64::from(on.begins(ctx)) << layout::MARKS;
-        let (mut how, mut words) = (how | u64::from(layout::CALLED), [0; layout::ARGUMENTS]);
-        for ((n, arg), word) in args.iter().enumerate().zip(&mut words) {
-            let (tag, its) = value::taken_apart(arg);
-            how |= u64::from(tag) << (8 * n);
-            *word = its;
+        if ctx.top.is_null() {
+            return Some(layout::REFUSED);
         }
+        let (r0, top, steps) = (ctx.frame, ctx.top, ctx.steps_left);
+        let (tags, words) = handed(args);
+        let record = on.begins(ctx, tags);
         // SAFETY: `b.offset` is a body of the tables this mapping was armed
         // with, so `arm`'s caller vouched that it starts a body, and that every
         // body can be called so.
@@ -1574,8 +1893,8 @@ impl Code {
         let ([a, b, c, d], mut word) = (words, 0);
         let call = |ctx: &mut Context| {
             // SAFETY: the body signature's own terms.
-            let gave = unsafe { code(ctx, how, r0, a, b, c, d) };
-            on.is_over(ctx, gave.what);
+            let gave = unsafe { code(ctx, r0, steps, record, a, b, c, d) };
+            is_back(ctx, (r0, top), record, gave.what);
             word = gave.word;
             gave.what
         };
@@ -1604,7 +1923,7 @@ impl Code {
         host: &mut H,
     ) -> Option<u64> {
         let can_be = value::is_laid_out::<H::Value>() && !ctx.top.is_null();
-        let Some(b) = self.bodies.get(body).filter(|_| can_be) else {
+        let Some(b) = self.bodies.get(body).filter(|b| can_be && b.is_there()) else {
             return Some(layout::REFUSED);
         };
         // SAFETY: `b.offset` is a body of the tables this mapping was armed
@@ -1618,20 +1937,15 @@ impl Code {
         ctx.helpers = &Table::<H>::HELPERS;
         ctx.host = host.cast();
         let on = Record::Ours(closure);
+        let (r0, top) = (ctx.frame, ctx.top);
         let stop = loop {
-            let how = u64::from(on.begins(ctx)) << layout::MARKS;
-            let (mut how, mut words) = (how | u64::from(layout::CALLED), [0; layout::ARGUMENTS]);
-            for (n, arg) in calls.lent().iter().enumerate() {
-                let (tag, its) = value::taken_apart(arg);
-                how |= u64::from(tag) << (8 * n);
-                if let Some(word) = words.get_mut(n) {
-                    *word = its;
-                }
-            }
-            let ([a, b, c, d], r0) = (words, ctx.frame);
+            let (tags, words) = handed(calls.lent());
+            let steps = ctx.steps_left;
+            let record = on.begins(ctx, tags);
+            let [a, b, c, d] = words;
             // SAFETY: the body signature's own terms.
-            let gave = unsafe { code(ctx, how, r0, a, b, c, d) };
-            on.is_over(ctx, gave.what);
+            let gave = unsafe { code(ctx, r0, steps, record, a, b, c, d) };
+            is_back(ctx, (r0, top), record, gave.what);
             let Some(tag) = layout::returned(gave.what) else {
                 break Some(gave.what);
             };
@@ -1672,6 +1986,21 @@ pub trait InTurn<H: Host> {
     fn gave(&mut self, v: H::Value, ctx: &mut Context, host: &mut H) -> bool;
 }
 
+/// What a body is lent: the tags of its first arguments, a byte each and the first one's lowest,
+/// and their words. One that isn't there is null.
+#[inline(always)]
+fn handed<T>(args: &[T]) -> (u32, [u64; layout::ARGUMENTS]) {
+    let (mut tags, mut words) = (0, [0; layout::ARGUMENTS]);
+    // The tags are put together in a register: four bytes that were stored one by one can't be
+    // read at once until all of them have left for the cache.
+    for ((arg, word), at) in args.iter().zip(&mut words).zip((0..).step_by(8)) {
+        let tag;
+        (tag, *word) = value::taken_apart(arg);
+        tags |= u32::from(tag) << at;
+    }
+    (tags, words)
+}
+
 /// The record a body begins on that is called ([`Code::enter_called`]).
 #[derive(Debug, Clone, Copy)]
 pub enum Record {
@@ -1683,42 +2012,55 @@ pub enum Record {
     /// at the function's first instruction. Where the function captured something, its
     /// block is there, wherever its value lies ([`address_of`](crate::block::address_of)).
     ///
-    /// The body writes over parts of that record as it writes any other, so the host
+    /// Parts of that record are written over as those of any call's are, so the host
     /// puts them back when it is asked for something or when the call is over,
     /// whichever comes first ([`Host::stand`]).
     Ours(Option<*const u8>),
 }
 
 impl Record {
-    /// The marks that the body is called with. The context is as a body finds it
-    /// then: on the runtime's own record that is one before it, and with the closure
-    /// in the first of the slots.
+    /// The record that the body is called with: it says so, and that the first arguments
+    /// have these tags, a byte each and the first one's lowest. The context is as a body finds
+    /// it then: with the closure in the first of the slots, where the record is the runtime's own.
+    ///
+    /// `ctx.top` is a record of [`Frames::room`](frames::Frames::room)'s.
     #[inline(always)]
-    pub fn begins(self, ctx: &mut Context) -> u32 {
-        match self {
-            Record::Its(marks) => marks,
+    pub fn begins(self, ctx: &mut Context, tags: u32) -> *mut Frame {
+        let (record, marks) = match self {
+            Record::Its(marks) => (ctx.top.wrapping_add(1), marks),
             Record::Ours(closure) => {
-                ctx.top = ctx.top.wrapping_sub(1);
                 if let Some(closure) = closure {
                     ctx.slots[0] = closure as u64;
                 }
-                0
+                (ctx.top, 0)
             }
+        };
+        let how = u64::from(marks) << layout::MARKS | u64::from(tags);
+        // SAFETY: the record on top, or the one behind it. There is memory for that wherever
+        // the one on top is, and nobody else has either while this runs.
+        unsafe {
+            record.byte_add(layout::FRAME_HOW).cast::<u64>().write(how);
+            let entered = record.byte_add(layout::FRAME_ENTERED).cast::<i64>();
+            entered.write(ctx.steps_left);
         }
-    }
-
-    /// The body gave back `what`. If the call is over by that, the caller's record is
-    /// `ctx.top`'s again, and here that is the runtime's.
-    #[inline(always)]
-    pub fn is_over(self, ctx: &mut Context, what: u64) {
-        if matches!(self, Record::Ours(_)) && what >= layout::REFUSED {
-            ctx.top = ctx.top.wrapping_add(1);
-        }
+        record
     }
 }
 
-/// The stop whose bits a body gave back that was entered at a resume point:
-/// there it gives back nothing else.
+/// A body that the runtime has called on `record` gave back `what`. Whatever ran meanwhile has
+/// said of other calls in the context which registers and which record they have. If the
+/// function has returned, the context has those again that it had before the call. If the body
+/// stopped, its record is the innermost, and a body that did nothing has said nothing.
+#[inline(always)]
+pub fn is_back(ctx: &mut Context, (r0, top): (*mut u8, *mut Frame), record: *mut Frame, what: u64) {
+    if layout::returned(what).is_some() {
+        (ctx.frame, ctx.top) = (r0, top);
+    } else if what != layout::REFUSED {
+        ctx.top = record;
+    }
+}
+
+/// The stop whose bits a body gave back that gives back nothing else.
 #[inline(always)]
 fn stopped(bits: u64) -> Stop {
     Stop::from_bits(bits).unwrap_or(Stop::Defect(0))
@@ -1735,14 +2077,13 @@ fn entered<H: Host>(
     // `host` is borrowed exclusively until the body has returned.
     ctx.helpers = &Table::<H>::HELPERS;
     ctx.host = host as *mut H as *mut core::ffi::c_void;
-    // A host that keeps no records has one here for the helpers to find.
-    let mut own = Frame {
-        marks: frames::HERE,
-        ..Frame::default()
-    };
+    // A host that keeps no records has one here for the helpers to find, and one behind it that
+    // a body may write before it hears that no call can nest.
+    let mut own = [Frame::default(); 2];
+    own[0].marks = frames::HERE;
     let has_none = ctx.top.is_null();
     if has_none {
-        ctx.top = &mut own;
+        ctx.top = own.as_mut_ptr();
     }
     let bits = enter(ctx);
     // SAFETY: a record, as every helper finds it (`glue::asked`).
@@ -1823,7 +2164,11 @@ pub unsafe fn enter_at<H: Host>(body: *const u8, at: u32, ctx: &mut Context, hos
     // that a function of the body signature starts at this one.
     let body: BodyFn = unsafe { core::mem::transmute::<*const u8, BodyFn>(body) };
     // SAFETY: the body signature's own terms.
-    stopped(entered(ctx, host, |ctx| unsafe { resumed(body, ctx, at) }))
+    stopped(entered(
+        ctx,
+        host,
+        |ctx| unsafe { resumed(body, ctx, at) }.what,
+    ))
 }
 
 mod glue {
@@ -2457,6 +2802,46 @@ mod glue {
     }
 }
 
+/// What a system's part has that maps no file's code: [`Mapped::room_for`] is refused, and
+/// nothing else of this is ever asked.
+#[cfg(not(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+)))]
+macro_rules! maps_no_file {
+    () => {
+        pub(super) fn read_at(
+            _file: &std::fs::File,
+            _at: u64,
+            _len: usize,
+        ) -> std::io::Result<Vec<u8>> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+
+        impl Inner {
+            pub(super) fn room_for(
+                _file: &std::fs::File,
+                _offset: u64,
+                _len: usize,
+            ) -> Result<(Inner, usize), MapError> {
+                Err(MapError::Unsupported)
+            }
+
+            pub(super) fn maps(
+                &self,
+                _file: &std::fs::File,
+                _offset: u64,
+                _at: usize,
+                _len: usize,
+            ) -> Result<(), MapError> {
+                Err(MapError::Unsupported)
+            }
+
+            pub(super) fn takes_back(&self, _at: usize, _len: usize) {}
+        }
+    };
+}
+
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -2472,7 +2857,7 @@ mod sys {
     const _: () = assert!(core::mem::size_of::<usize>() == 8);
 
     use super::MapError;
-    use super::{resumed, BodyFn, EntryFn};
+    use super::{resumed, BodyFn, EntryFn, Gave};
     use crate::Context;
     use std::io::Write;
     use std::os::unix::io::{AsRawFd, FromRawFd};
@@ -2558,35 +2943,53 @@ mod sys {
         len: usize,
     }
 
+    /// `len` bytes of `file` from `at` on.
+    pub(super) fn read_at(file: &std::fs::File, at: u64, len: usize) -> std::io::Result<Vec<u8>> {
+        let mut bytes = vec![0; len];
+        std::os::unix::fs::FileExt::read_exact_at(file, &mut bytes, at)?;
+        Ok(bytes)
+    }
+
+    /// Whether `len` bytes from `offset` on lie inside of `file` and can be mapped: where
+    /// they start, and how long a page is.
+    fn lies_in(
+        file: &std::fs::File,
+        offset: u64,
+        len: usize,
+    ) -> Result<(libc::off_t, u64), MapError> {
+        if len == 0 {
+            return Err(MapError::Empty);
+        }
+        // SAFETY: `sysconf` only reads a constant of the system.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        // A system that does not say is taken at the smallest page
+        // there is: `mmap` itself refuses an offset its real page
+        // size does not divide.
+        let page = u64::try_from(page).ok().filter(|p| *p > 0).unwrap_or(4096);
+        if offset % page != 0 {
+            return Err(MapError::NotPageAligned { offset, page });
+        }
+        let file_len = file.metadata().map_err(MapError::Refused)?.len();
+        let past = || MapError::PastEnd {
+            offset,
+            len: len as u64,
+            file_len,
+        };
+        match offset.checked_add(len as u64) {
+            Some(end) if end <= file_len => {}
+            _ => return Err(past()),
+        }
+        let start = libc::off_t::try_from(offset).map_err(|_| past())?;
+        Ok((start, page))
+    }
+
     impl Inner {
         pub(super) fn map(
             file: &std::fs::File,
             offset: u64,
             len: usize,
         ) -> Result<Inner, MapError> {
-            if len == 0 {
-                return Err(MapError::Empty);
-            }
-            // SAFETY: `sysconf` only reads a constant of the system.
-            let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-            // A system that does not say is taken at the smallest page
-            // there is: `mmap` itself refuses an offset its real page
-            // size does not divide.
-            let page = u64::try_from(page).ok().filter(|p| *p > 0).unwrap_or(4096);
-            if offset % page != 0 {
-                return Err(MapError::NotPageAligned { offset, page });
-            }
-            let file_len = file.metadata().map_err(MapError::Refused)?.len();
-            let past = || MapError::PastEnd {
-                offset,
-                len: len as u64,
-                file_len,
-            };
-            match offset.checked_add(len as u64) {
-                Some(end) if end <= file_len => {}
-                _ => return Err(past()),
-            }
-            let start = libc::off_t::try_from(offset).map_err(|_| past())?;
+            let (start, _) = lies_in(file, offset, len)?;
             // SAFETY: a new mapping at an address the system picks
             // (`addr` null), of `len` (not zero) bytes of an open file
             // from an offset inside it; read and execute, never
@@ -2614,17 +3017,112 @@ mod sys {
             self.len
         }
 
-        /// The mapping holds exactly `bytes`.
+        /// Addresses for `len` bytes with nothing behind them, for code that lies in
+        /// `file` from `offset` on; and how long a page is.
+        pub(super) fn room_for(
+            file: &std::fs::File,
+            offset: u64,
+            len: usize,
+        ) -> Result<(Inner, usize), MapError> {
+            let (_, page) = lies_in(file, offset, len)?;
+            // SAFETY: a new mapping at an address the system picks (`addr` null), of
+            // `len` (not zero) bytes of no file, which nobody can read, write or run.
+            // Failure is `MAP_FAILED`, tested before the pointer is used.
+            let ptr = unsafe {
+                libc::mmap(
+                    core::ptr::null_mut(),
+                    len,
+                    libc::PROT_NONE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                    -1,
+                    0,
+                )
+            };
+            if ptr == libc::MAP_FAILED {
+                return Err(MapError::Refused(std::io::Error::last_os_error()));
+            }
+            Ok((Inner { ptr, len }, page as usize))
+        }
+
+        /// Map `len` bytes of `file` from `offset` on, read and execute, over the addresses
+        /// from `at` on that [`Inner::room_for`] set aside.
+        pub(super) fn maps(
+            &self,
+            file: &std::fs::File,
+            offset: u64,
+            at: usize,
+            len: usize,
+        ) -> Result<(), MapError> {
+            let (start, page) = lies_in(file, offset, len)?;
+            self.has(at, len, page)?;
+            // SAFETY: `at..at + len` are addresses of `self` (tested above), whole pages up
+            // to its end, so what is replaced is this mapping's own. Nothing refers to
+            // what was there: a body can't be entered and an address isn't given out
+            // before its pieces are here. The new pages are a view of an open file from an
+            // offset inside of it, read and execute, never writable, private.
+            let ptr = unsafe {
+                libc::mmap(
+                    self.ptr.cast::<u8>().add(at).cast(),
+                    len,
+                    libc::PROT_READ | libc::PROT_EXEC,
+                    libc::MAP_PRIVATE | libc::MAP_FIXED,
+                    file.as_raw_fd(),
+                    start,
+                )
+            };
+            match ptr == libc::MAP_FAILED {
+                true => Err(MapError::Refused(std::io::Error::last_os_error())),
+                false => Ok(()),
+            }
+        }
+
+        /// What [`Inner::maps`] put there goes again: the addresses stay, with nothing
+        /// behind them.
+        pub(super) fn takes_back(&self, at: usize, len: usize) {
+            if self.has(at, len, 1).is_err() {
+                return;
+            }
+            // SAFETY: as in `maps`, and nobody was told of what is there. A failure leaves
+            // it mapped, with nobody told.
+            unsafe {
+                libc::mmap(
+                    self.ptr.cast::<u8>().add(at).cast(),
+                    len,
+                    libc::PROT_NONE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED,
+                    -1,
+                    0,
+                );
+            }
+        }
+
+        /// `at` begins a page, and the `len` bytes from there on lie in the mapping: whole
+        /// pages, or up to its end.
+        fn has(&self, at: usize, len: usize, page: u64) -> Result<(), MapError> {
+            let page = page as usize;
+            let to = at.checked_add(len).filter(|to| *to <= self.len);
+            match to.is_some_and(|to| to % page == 0 || to == self.len) && at % page == 0 {
+                true => Ok(()),
+                false => Err(MapError::Mismatch("a piece of the code is no whole page")),
+            }
+        }
+
+        /// The mapping holds exactly `bytes` from the byte `at` on, up to its end or for as
+        /// many as they are.
         ///
         /// # Safety
         ///
-        /// The file is not written or shortened under the mapping while
-        /// this runs.
-        pub(super) unsafe fn holds(&self, bytes: &[u8]) -> bool {
-            // SAFETY: `ptr` is the start of `len` mapped, readable
-            // bytes, alive as long as `self`; the caller vouched that
-            // they do not change while they are read.
-            let mapped = unsafe { core::slice::from_raw_parts(self.ptr.cast::<u8>(), self.len) };
+        /// Those pages can be read, and the file is not written or shortened under the
+        /// mapping while this runs.
+        pub(super) unsafe fn holds(&self, at: usize, bytes: &[u8]) -> bool {
+            if at.checked_add(bytes.len()).is_none_or(|to| to > self.len) {
+                return false;
+            }
+            // SAFETY: `ptr` is the start of `len` mapped bytes, alive as long as `self`,
+            // and these lie among them; the caller vouched that they can be read and do
+            // not change while they are read.
+            let mapped =
+                unsafe { core::slice::from_raw_parts(self.ptr.cast::<u8>().add(at), bytes.len()) };
             super::same(mapped, bytes)
         }
 
@@ -2675,7 +3173,7 @@ mod sys {
         /// caller vouched; `ctx` is borrowed exclusively for the call
         /// and has `helpers` and `host` set; and the file has not
         /// changed under the mapping.
-        pub(super) unsafe fn enter_at(&self, offset: u32, ctx: &mut Context, at: u32) -> u64 {
+        pub(super) unsafe fn enter_at(&self, offset: u32, ctx: &mut Context, at: u32) -> Gave {
             // SAFETY: `offset` is inside the mapping, and a function
             // of the body signature starts there, as above.
             let body: BodyFn = unsafe {
@@ -2717,11 +3215,13 @@ mod sys {
 
     const _: () = assert!(core::mem::size_of::<usize>() == 8);
 
-    use super::{refused_at, resumed, BodyFn, MapError};
+    use super::{refused_at, resumed, BodyFn, Gave, MapError};
     use crate::Context;
     use core::cell::Cell;
     use core::ffi::c_void;
     use core::ptr::null;
+
+    maps_no_file!();
 
     type Handle = *mut c_void;
 
@@ -3035,17 +3535,21 @@ mod sys {
             Ok(())
         }
 
-        /// The mapping holds exactly `bytes`.
+        /// The mapping holds exactly `bytes` from the byte `from` on, up to its end or for
+        /// as many as they are.
         ///
         /// # Safety
         ///
         /// Nothing: the view cannot change. It is `unsafe` as the other
         /// systems' is, whose file can.
-        pub(super) unsafe fn holds(&self, bytes: &[u8]) -> bool {
+        pub(super) unsafe fn holds(&self, from: usize, bytes: &[u8]) -> bool {
             // SAFETY: `at` is the start of at least `len` mapped,
             // readable bytes, alive as long as `self`.
             let mapped = unsafe { core::slice::from_raw_parts(self.at.cast::<u8>(), self.len) };
-            super::same(mapped, bytes)
+            let these = from
+                .checked_add(bytes.len())
+                .and_then(|to| mapped.get(from..to));
+            these.is_some_and(|these| super::same(these, bytes))
         }
 
         /// Call the function at `offset`.
@@ -3082,7 +3586,7 @@ mod sys {
         /// a body of signature `BodyFn`, as [`super::Mapped::arm`]'s
         /// caller vouched; `ctx` is borrowed exclusively for the call
         /// and has `helpers` and `host` set.
-        pub(super) unsafe fn enter_at(&self, offset: u32, ctx: &mut Context, at: u32) -> u64 {
+        pub(super) unsafe fn enter_at(&self, offset: u32, ctx: &mut Context, at: u32) -> Gave {
             // SAFETY: `offset` is inside the view, and a function of the
             // body signature starts there, as above.
             let body: BodyFn = unsafe {
@@ -3150,9 +3654,11 @@ mod sys {
 
     const _: () = assert!(core::mem::size_of::<usize>() == 8);
 
-    use super::{refused_at, resumed, BodyFn, MapError};
+    use super::{refused_at, resumed, BodyFn, Gave, MapError};
     use crate::Context;
     use core::ffi::c_void;
+
+    maps_no_file!();
 
     // The C library's and the kernel's own, as their headers have them
     // for a 64-bit process.
@@ -3342,17 +3848,21 @@ mod sys {
             self.len
         }
 
-        /// The mapping holds exactly `bytes`.
+        /// The mapping holds exactly `bytes` from the byte `from` on, up to its end or for
+        /// as many as they are.
         ///
         /// # Safety
         ///
         /// Nothing: the memory cannot change. It is `unsafe` as Linux's
         /// is, whose file can.
-        pub(super) unsafe fn holds(&self, bytes: &[u8]) -> bool {
+        pub(super) unsafe fn holds(&self, from: usize, bytes: &[u8]) -> bool {
             // SAFETY: `at` is the start of at least `len` mapped,
             // readable bytes, alive as long as `self`.
             let mapped = unsafe { core::slice::from_raw_parts(self.at.cast::<u8>(), self.len) };
-            super::same(mapped, bytes)
+            let these = from
+                .checked_add(bytes.len())
+                .and_then(|to| mapped.get(from..to));
+            these.is_some_and(|these| super::same(these, bytes))
         }
 
         /// Call the function at `offset`.
@@ -3389,7 +3899,7 @@ mod sys {
         /// a body of signature `BodyFn`, as [`super::Mapped::arm`]'s
         /// caller vouched; `ctx` is borrowed exclusively for the call
         /// and has `helpers` and `host` set.
-        pub(super) unsafe fn enter_at(&self, offset: u32, ctx: &mut Context, at: u32) -> u64 {
+        pub(super) unsafe fn enter_at(&self, offset: u32, ctx: &mut Context, at: u32) -> Gave {
             // SAFETY: `offset` is inside the mapping, and a function of
             // the body signature starts there, as above.
             let body: BodyFn = unsafe {
@@ -3454,8 +3964,11 @@ mod sys {
     //! Every other target: there is no mapping, so there is nothing to
     //! compare or call.
 
-    use super::MapError;
+    use super::{Gave, MapError};
+
     use crate::Context;
+
+    maps_no_file!();
 
     /// There is no memory file to seal where nothing could map it.
     pub(super) fn sealed(_bytes: &[u8]) -> Result<std::fs::File, MapError> {
@@ -3482,7 +3995,7 @@ mod sys {
             match *self {}
         }
 
-        pub(super) unsafe fn holds(&self, _bytes: &[u8]) -> bool {
+        pub(super) unsafe fn holds(&self, _from: usize, _bytes: &[u8]) -> bool {
             match *self {}
         }
 
@@ -3499,7 +4012,7 @@ mod sys {
             match *self {}
         }
 
-        pub(super) unsafe fn enter_at(&self, _offset: u32, _ctx: &mut Context, _at: u32) -> u64 {
+        pub(super) unsafe fn enter_at(&self, _offset: u32, _ctx: &mut Context, _at: u32) -> Gave {
             match *self {}
         }
     }
