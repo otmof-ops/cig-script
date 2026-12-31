@@ -128,17 +128,22 @@ pub const COUNT: usize = 0;
 /// for a build that looks after itself to see that this is so.
 pub const BUSY: usize = 8;
 
-/// Where it has its state, four bytes behind that: zero in a plain block. Who set
+/// Where it has its state, two bytes behind that: zero in a plain block. Who set
 /// one is among those that [`BUSY`] counts, so that is what is asked for.
 pub const STATE: usize = 12;
 
+/// And in the two bytes behind those how many functions hold it that captured it. They
+/// aren't in [`COUNT`]. A body has no use for this: it hands the last of the others to the
+/// runtime, which asks for them.
+pub const FUNCTIONS: usize = 14;
+
 /// The bit of a list's state that says that a loop walks this list itself, and not a
 /// copy: before the list is changed, the loop gets a copy of the items.
-pub const WALKED: u32 = 1;
+pub const WALKED: u16 = 1;
 
 /// The bit of a list's state that says that the items belong to another list, one that
 /// is walked: this is the head by which the loop finds them.
-pub const LENDS: u32 = 1 << 1;
+pub const LENDS: u16 = 1 << 1;
 
 /// Where a list's block has the address of its first item. It is an address
 /// even where there is no item, and never zero.
