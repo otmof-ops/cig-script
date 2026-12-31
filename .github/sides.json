@@ -1,8 +1,8 @@
 [
     {
-        "name": "s25-now",
+        "name": "s26-reader",
         "repository": "cig-compile",
-        "commit": "a8c28ebf5fa7315b348742c8205ba6972c9b558f",
+        "commit": "641565d584e2a411d9ceccde0bae3ed54fb9d719",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
