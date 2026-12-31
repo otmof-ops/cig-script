@@ -1,12 +1,9 @@
 [
-  {
-    "name": "s23-cig-base",
-    "repository": "cig-script",
-    "commit": "5e1af392f60e0a9c62cbec648ef79524209159ea",
-    "bins": "cig",
-    "trained": true,
-    "layouts": {
-      "plain": []
+    {
+        "name": "s24-key",
+        "repository": "cig-compile",
+        "commit": "c8e4ead584046257663b16f3f3bd3f0a88010812",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
     }
-  }
 ]
