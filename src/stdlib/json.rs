@@ -3,6 +3,7 @@
 
 //! JSON in and out.
 
+mod out;
 mod quoted;
 mod reader;
 mod writer;

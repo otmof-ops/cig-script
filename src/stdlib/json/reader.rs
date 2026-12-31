@@ -31,7 +31,7 @@
 //! around that place ([`Stuck`]), and no more. The words for what is wrong are
 //! `serde_json`'s ([`super::read`]).
 
-mod chunk;
+pub(super) mod chunk;
 mod scalar;
 mod ways;
 
@@ -274,6 +274,45 @@ fn scalars(
     (last, at)
 }
 
+/// What stands behind the scalars of a list.
+enum Behind {
+    /// The end of the list.
+    End,
+    /// Another item, which is no scalar, or no JSON.
+    Another,
+    /// Neither a comma nor the end.
+    Nothing,
+}
+
+/// The items of the list at `place`, the first of them at `at`, for as long as each is a scalar. A
+/// function by itself for the same reason as [`scalars`].
+#[inline(never)]
+fn plain_items(
+    items: &mut New<AList>,
+    ways: &mut Ways,
+    place: u32,
+    text: &str,
+    mut at: usize,
+    spare: &mut String,
+) -> (Behind, usize) {
+    let bytes = text.as_bytes();
+    while let Some(item) = scalar(text, &mut at, spare) {
+        if let Err(item) = items.push_in_room(item) {
+            ways.grow_list(items, item, place);
+        }
+        if bytes.get(at) != Some(&b',') {
+            at = blanks(bytes, at);
+            match bytes.get(at) {
+                Some(b',') => {}
+                Some(b']') => return (Behind::End, at + 1),
+                _ => return (Behind::Nothing, at),
+            }
+        }
+        at += 1;
+    }
+    (Behind::Another, at)
+}
+
 /// So many values there is room for where nobody knows how many will come: what a list has room for
 /// that got its first item.
 const FEW: usize = 4;
@@ -507,33 +546,33 @@ impl Reader {
         }
         // As long as the items are scalars it needs no level.
         let mut items = New::<AList>::with_room(room);
-        while let Some(item) = scalar(text, at, &mut self.spare) {
-            if let Err(item) = items.push_in_room(item) {
-                self.ways.grow_list(&mut items, item, place);
+        let behind;
+        (behind, *at) = plain_items(
+            &mut items,
+            &mut self.ways,
+            place,
+            text,
+            *at,
+            &mut self.spare,
+        );
+        match behind {
+            Behind::End => {
+                self.ways.fit_list(&mut items, place);
+                Ok(Some(Value::List(items.into())))
             }
-            if bytes.get(*at) != Some(&b',') {
-                *at = blanks(bytes, *at);
-                match bytes.get(*at) {
-                    Some(b',') => {}
-                    Some(b']') => {
-                        *at += 1;
-                        self.ways.fit_list(&mut items, place);
-                        return Ok(Some(Value::List(items.into())));
-                    }
-                    _ => {
-                        // (Whoever asks what is around the place finds the list.)
-                        self.level(LIST, place, 0, None);
-                        return Err(*at);
-                    }
+            Behind::Another => {
+                if let Some(there) = self.ways.get_mut(place) {
+                    there.is_mixed = true;
                 }
+                self.level(LIST, place, 0, None).ok_or(*at)?.values = Some(items);
+                Ok(None)
             }
-            *at += 1;
+            Behind::Nothing => {
+                // (Whoever asks what is around the place finds the list.)
+                self.level(LIST, place, 0, None);
+                Err(*at)
+            }
         }
-        if let Some(there) = self.ways.get_mut(place) {
-            there.is_mixed = true;
-        }
-        self.level(LIST, place, 0, None).ok_or(*at)?.values = Some(items);
-        Ok(None)
     }
 
     /// The next level, for a list or a map that begins. Its place is empty, whether it was used
