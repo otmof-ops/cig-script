@@ -3887,8 +3887,6 @@ mod with_a_stand_in {
             ("CIG_AUTO_LOWER", "on"),
             ("CIG_WARM", warm),
             ("CIG_INTERNAL_WARM_LOG", log.to_str().expect("a path")),
-            // These tests count what a compiler is asked, in order (`tests/warm.rs`).
-            ("CIG_INTERNAL_ONE_BY_ONE", "1"),
         ];
         if let Some(stats) = stats {
             vars.push(("CIG_INTERNAL_NATIVE_STATS", stats.to_str().expect("a path")));

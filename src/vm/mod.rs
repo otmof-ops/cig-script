@@ -3286,7 +3286,13 @@ impl Host for $Host<'_, '_, '_> {
                 Some(at) => NativeLies::At(at),
                 None => method_at_key(how, map, key),
             },
-            NativeByKey::Inc | NativeByKey::Set => made_at_key(how, map, key),
+            NativeByKey::Inc | NativeByKey::Set => {
+                let is_a_method = matches!(how, NativeByKey::Inc);
+                match map.lies_at_once_under(key, is_a_method) {
+                    Ok(at) => NativeLies::At(at),
+                    Err(hash) => made_at_key(how, map, key, hash),
+                }
+            }
         }
     }
 
@@ -3352,18 +3358,18 @@ fn method_at_key(how: NativeByKey, map: &crate::value::Map, key: &Text) -> Nativ
     }
 }
 
-/// [`Host::at_key`] for a write: a key that isn't there is made, and what `how` says is under it.
+/// [`Host::at_key`] for a write of a key that wasn't found at once. One that isn't there is made,
+/// and what `how` says is under it. The look before this said that of its `hash`.
 #[inline(never)]
-fn made_at_key(how: NativeByKey, map: &crate::value::Map, key: &Text) -> NativeLies<Value> {
+fn made_at_key(
+    how: NativeByKey,
+    map: &crate::value::Map,
+    key: &Text,
+    hash: u64,
+) -> NativeLies<Value> {
     let is_a_method = matches!(how, NativeByKey::Inc);
-    let found = match map.lies_under(key, is_a_method) {
-        None if is_a_method && has_its_own(how, map) == Some(false) => map.lies_under(key, false),
-        found => found,
-    };
-    match found {
-        None => return NativeLies::AnotherWay,
-        Some(at) if !at.is_null() => return NativeLies::At(at),
-        Some(_) => {}
+    if is_a_method && has_its_own(how, map) != Some(false) {
+        return NativeLies::AnotherWay;
     }
     let Some(mut map) = map.plain_mut() else {
         return NativeLies::AnotherWay;
@@ -3373,7 +3379,7 @@ fn made_at_key(how: NativeByKey, map: &crate::value::Map, key: &Text) -> NativeL
     } else {
         Value::Null
     };
-    let at = map.place_or_put(key, first);
+    let at = map.place_or_put(key, hash, first);
     let made = map.value_at(at).map(std::ptr::from_ref);
     made.map_or(NativeLies::AnotherWay, NativeLies::At)
 }
@@ -3382,6 +3388,9 @@ fn made_at_key(how: NativeByKey, map: &crate::value::Map, key: &Text) -> NativeL
 /// where somebody changes it just now.
 fn has_its_own(how: NativeByKey, map: &crate::value::Map) -> Option<bool> {
     let map = map.try_borrow().ok()?;
+    if !map.may_have_a_methods_name() {
+        return Some(false);
+    }
     let own = how.method().and_then(|name| map.under_a_methods_name(name));
     Some(matches!(own, Some(Value::Func(_) | Value::Builtin(_))))
 }

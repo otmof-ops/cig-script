@@ -165,8 +165,6 @@ impl Place {
             .args(args)
             .env("PATH", self.at("path"))
             .env("CIG_INTERNAL_WARM_LOG", self.at("warm-log"))
-            // These tests count what a compiler is asked, in order.
-            .env("CIG_INTERNAL_ONE_BY_ONE", "1")
             .env_remove("CIG_PROFILE")
             .env_remove("CIG_WARM")
             .env_remove("CIG_NATIVE")
@@ -407,80 +405,6 @@ fn asked(log: &[String]) -> bool {
         if versions == "--versions"
             && first.starts_with(&entries) && first.ends_with(" --auto")
             && second.starts_with(&bodies) && second.ends_with(" --auto"))
-}
-
-/// In a home that trusts no compiler yet the first question is put beside the two looks that
-/// say who the compiler is (decision 0015, section 2). Its answer is taken where the question
-/// is the one that is due then, and only from this cig's own compiler.
-#[test]
-fn a_new_home_puts_its_first_question_before_it_knows_to_whom() {
-    if std::thread::available_parallelism().map_or(1, |n| n.get()) < 2 {
-        return;
-    }
-    let warm = |place: &Place| {
-        let mut command = place.command(&["cherry", "__warm", "--", "s.cig"], &[]);
-        let out = command.env_remove("CIG_INTERNAL_ONE_BY_ONE").output();
-        assert!(out.expect("cig runs").status.success());
-        let mut started = place.started();
-        started.sort();
-        (started, place.ended())
-    };
-    let is_entries = |line: &str| line.starts_with("entries --arch ");
-    // Its runs agree before there is a compiler.
-    let settled = || {
-        let place = Place::new(HOT);
-        place.settle();
-        place
-    };
-    // Each of the two waits until the other has begun: they are there at one time, and nothing
-    // else is asked.
-    let place = settled();
-    let meets = |own: &str, other: &str| {
-        let (own, other) = (place.at(own), place.at(other));
-        format!(
-            "touch '{}'\nn=0\nwhile [ ! -e '{o}' ] && [ $n -lt 500 ]; do sleep 0.02; n=$((n + 1)); done\n[ -e '{o}' ] || exit 1\n",
-            own.display(),
-            o = other.display()
-        )
-    };
-    let takes_all = format!("{}\nrunning 1\nthreads 1", versions(true));
-    place.stand_in_in(
-        &place.own_bin(),
-        "started",
-        &(meets("said", "asked") + &print(&takes_all)),
-        &(meets("asked", "said") + &place.answer(&stopping(HOT))),
-        "exit 1",
-    );
-    let (started, ended) = warm(&place);
-    assert_eq!(started.len(), 2, "{started:?}");
-    assert!(started[0] == "--versions" && is_entries(&started[1]));
-    assert_eq!(ended, ["Kept"]);
-    assert_eq!(place.entries().len(), 1);
-    // One that doesn't take what this cig's own does is asked again, as it takes it.
-    let place = settled();
-    place.good_stand_in(&stopping(HOT));
-    let (started, ended) = warm(&place);
-    assert_eq!(started.len(), 4, "{started:?}");
-    assert_eq!(ended, ["Kept"], "{started:?}");
-    // And of another cig's compiler no answer is taken.
-    let place = settled();
-    let other = takes_all.replace("lowering ", "lowering 9");
-    assert_ne!(other, takes_all);
-    let answer = place.answer(&stopping(HOT));
-    place.stand_in_in(
-        &place.own_bin(),
-        "started",
-        &print(&other),
-        &answer,
-        &answer,
-    );
-    let (started, ended) = warm(&place);
-    assert_eq!(started.len(), 2, "{started:?}");
-    assert!(
-        ended.len() == 1 && ended[0].starts_with("Failed"),
-        "{ended:?}"
-    );
-    assert_eq!(place.entries().len(), 0);
 }
 
 #[test]

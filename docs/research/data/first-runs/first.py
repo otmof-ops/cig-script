@@ -7,8 +7,8 @@
 
 `cig-cherry` is the one that lies beside each CIG. A home that is `known` has run another script before, so that cig knows its
 compiler; one that is `new` has nothing. Each run has a home of its own. Rows: home, script, side, round, microseconds of
-the clock from the start to the end, microseconds of the processor in the run itself, and in it and all it started that was
-over by then; the steps after which the run asked, and from which on it had machine code, the last time it did.
+the clock from the start to the end, microseconds of the processor in the run itself; and of the last round the steps after
+which the run asked, and from which on it had machine code, the last time it did. `table.py` makes the ratios of them.
 """
 import os
 import re
@@ -114,6 +114,7 @@ def main():
             sums = {n: [] for n, _, _ in sides}
             for script in sys.argv[1:]:
                 script, _, args = script.partition(":")
+                named = os.path.basename(script) + (":" + args if args else "")
                 got = {n: [] for n, _, _ in sides}
                 asks = {}
                 for turn in range(rounds):
@@ -134,12 +135,12 @@ def main():
                             asks[name] = tuple(number(x.rstrip(".,")) for x in said.groups()) if said else None
                         if out:
                             a = asks.get(name) or ("", "") if last else ("", "")
-                            out.write("\t".join(map(str, (home, os.path.basename(script), name, turn + 1, wall, cpu, *a))) + "\n")
+                            out.write("\t".join(map(str, (home, named, name, turn + 1, wall, cpu, *a))) + "\n")
                             out.flush()
                         # What the run left behind may be at work: it isn't to stand in the next one's way.
                         left_behind(own)
                         shutil.rmtree(own, ignore_errors=True)
-                line = f"{os.path.basename(script):34}"
+                line = f"{named:34}"
                 first = st.median(got[sides[0][0]])
                 for n, _, _ in sides:
                     m = st.median(got[n])

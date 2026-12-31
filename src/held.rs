@@ -1274,20 +1274,31 @@ impl Held<AMap> {
     /// name may be a key of the map: that has to be looked for first.
     #[inline(always)]
     pub fn lies_under(&self, key: &str, is_a_method: bool) -> Option<*const Value> {
+        let map = self.to_look_in(is_a_method)?;
+        let found = map.get_here(key);
+        Some(found.map_or(std::ptr::null(), std::ptr::from_ref))
+    }
+
+    /// The same for a key that is put in if it isn't there. It's looked for where it most likely
+    /// is. If it isn't there, this gives what
+    /// [`get_at_once`](crate::shape::Entries::get_at_once) says of its hash, or zero.
+    #[inline(always)]
+    pub fn lies_at_once_under(&self, key: &str, is_a_method: bool) -> Result<*const Value, u64> {
+        let map = self.to_look_in(is_a_method).ok_or(0u64)?;
+        map.get_at_once(key).map(std::ptr::from_ref)
+    }
+
+    /// The map, unless one of the two reasons above speaks against it.
+    #[inline(always)]
+    fn to_look_in(&self, is_a_method: bool) -> Option<&Part<AMap>> {
         if self.at.busy().get() < 0 {
             return None;
         }
-        // SAFETY: nobody changes the map: that was asked. And nobody begins to while this runs,
-        // since it hashes and compares texts and calls nothing of anybody's. What it gives is
-        // an address. Whoever follows it answers for that.
+        // SAFETY: nobody changes the map: that was asked. And nobody begins to while the two
+        // functions above run, since they hash and compare texts and call nothing of anybody's.
+        // What they give is an address. Whoever follows it answers for that.
         let map = unsafe { &*self.at.part() };
-        if is_a_method && map.may_have_a_methods_name() {
-            return None;
-        }
-        Some(
-            map.get_here(key)
-                .map_or(std::ptr::null(), std::ptr::from_ref),
-        )
+        (!is_a_method || !map.may_have_a_methods_name()).then_some(map)
     }
 }
 

@@ -102,10 +102,12 @@ the release does not publish without one (`tests/release_corpus.rs`,
   with much of its time in builtins looked quicker on its bytecode than it is, and had whole
   runs there. Now the same number of steps with machine code is timed right in front. Of 640
   runs of ten everyday scripts 20 were on the bytecode to compare, where it was 44.
-- **A key is found by two words** (#388, decision 0044, amended). A map of more than a few keys
-  hashed the key, and then compared it by its length, its last byte and its two halves. A key
-  of eight to sixteen bytes is read once now, as two words, and those are hashed and compared.
-  A key that a write adds is looked for once and not three times.
+- **A key is found with one look** (#388, decision 0044, amended). A map of more than a few keys
+  hashed the key, went to its table's walk, and compared the key by its length, its last byte
+  and its two halves. A key of 4 to 16 bytes is read once now, as two words, which are hashed
+  and compared. And the first bucket is looked at before anything is called: it says of most
+  keys where they are, or that they're nowhere. In compiled programs `counts.inc(word)` takes
+  0.81 of the cycles, a read 0.91, and one of a key that isn't there 0.89.
 - **A sort key, and what `map` and the like are given, become machine code in `cig run`** (#388,
   decision 0004, amended). `people.sort_by(pack(p) => [p.city, p.name])` calls a function that
   counts no step, so cig never found out that it's hot. Now a builtin's calls count. A script

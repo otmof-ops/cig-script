@@ -2600,8 +2600,7 @@ fn own_place(path: &Path) -> bool {
 ///   asked what it is; anywhere else it is a file a person has not
 ///   warmed with, and it is not started at all.
 /// - **No compiler trusted,** or nothing kept to tell by: hashed and
-///   asked, as `cig cherry warm` does. Where none is trusted both at once,
-///   and the question that the process is there for beside them (`ahead`).
+///   asked, as `cig cherry warm` does. Where none is trusted both at once.
 ///
 /// **What the record keeps never refuses a compiler in one of cig's own
 /// places.** The file there may be a launcher (the installer's
@@ -2613,11 +2612,7 @@ fn own_place(path: &Path) -> bool {
 /// The mark is the one the run saw ([`Unasked::mark`]): a file put there
 /// between the look and the hash is one nobody looked at, and stops the
 /// look as a compiler replaced while it ran does.
-fn known_unasked(
-    compiler: &Unasked,
-    script: &Path,
-    ahead: Option<&Ahead<'_>>,
-) -> Result<Known, Stopped> {
+fn known_unasked(compiler: &Unasked, script: &Path) -> Result<Known, Stopped> {
     // `at` is the compiler's name, which the record and every message
     // use; `start` is the file that name led to when it was checked,
     // which is what is read and started.
@@ -2634,22 +2629,12 @@ fn known_unasked(
     }
     // With no compiler trusted yet, nothing that the hash can say decides whether this one is
     // asked. Each of the two takes ten milliseconds, since the compiler hashes its file for its
-    // answer too, and a run is waiting: so something goes beside them. That's the question itself
-    // where it can be put ahead, and then the two go one after the other: a run that shares its
-    // processor's core with a third would be the slower for it. Else it's one of the two. The file
-    // is looked at first.
+    // answer too, and a run is waiting: so they go side by side. The file is looked at first.
     if trusted.is_none() && nativecache::Mark::of(start).is_ok_and(|now| now == compiler.mark) {
-        let (hashed, asked) = std::thread::scope(|scope| match ahead {
-            Some(ahead) => {
-                scope.spawn(|| ahead.asks(start));
-                let asked = asked_what_it_is(start, script, true);
-                (Ok(hashed_at(start, script)), asked)
-            }
-            None => {
-                let hashed = scope.spawn(|| hashed_at(start, script));
-                let asked = asked_what_it_is(start, script, true);
-                (hashed.join(), asked)
-            }
+        let (hashed, asked) = std::thread::scope(|scope| {
+            let hashed = scope.spawn(|| hashed_at(start, script));
+            let asked = asked_what_it_is(start, script, true);
+            (hashed.join(), asked)
         });
         let (seen, executable) = match hashed {
             Ok(hashed) => hashed?,
@@ -2702,79 +2687,8 @@ fn known_unasked(
     )
 }
 
-/// A test's own: nobody is asked anything before it's known who that is. So a compiler is asked
-/// one thing after the other, on any machine.
-pub(crate) const ONE_BY_ONE_ENV: &str = "CIG_INTERNAL_ONE_BY_ONE";
-
 /// What a compiler says to a question: a section of machine code and its report.
 type Said = Result<(Vec<u8>, String), Unanswered>;
-
-/// A question that is put before it's known to whom (decision 0015, section 2): in a home that
-/// trusts no compiler yet, beside the two looks that say which one it is ([`known_unasked`]). They
-/// take as long as a small compile, and a run is waiting for that.
-///
-/// Nothing is believed for it. The file is one that a process may start with nobody asking, and
-/// it is started for the second of those looks in any case. The answer waits until they are over.
-/// It is taken where the compiler turned out to be this cig's and the question that is put to it
-/// then is this very one ([`Ahead::answer`]); then it's checked as any other. Else it's dropped.
-struct Ahead<'a> {
-    source: &'a str,
-    /// The profile as any compiler is handed it that has no marks in it.
-    profile: Vec<u8>,
-    how: How<'a>,
-    answer: std::sync::Mutex<Option<Said>>,
-}
-
-impl<'a> Ahead<'a> {
-    /// The question that a compiler of this cig's own release gets about the script. `None` with
-    /// little memory left, and with fewer than three processors: one for the run, one for this
-    /// and one for the looks beside it. What is over makes functions, as in [`side_by_side`].
-    fn of(
-        source: &'a str,
-        kept: &cig_native::profile::Profile,
-        running: &'a [u32],
-    ) -> Option<Ahead<'a>> {
-        let room = room();
-        let several = std::thread::available_parallelism().is_ok_and(|n| n.get() > 2);
-        if !several || room != Room::Many || std::env::var_os(ONE_BY_ONE_ENV).is_some() {
-            return None;
-        }
-        let threads = side_by_side(!running.is_empty(), room).saturating_sub(1);
-        let handed = crate::burn::profiles::handed(kept, &cig_native::profile::NO_MAKER)?;
-        Some(Ahead {
-            source,
-            profile: handed.bytes,
-            how: How {
-                auto: true,
-                running,
-                tries: None,
-                threads: threads.max(1),
-                unasked: true,
-                by: None,
-            },
-            answer: std::sync::Mutex::new(None),
-        })
-    }
-
-    fn asks(&self, compiler: &Path) {
-        let entries = Ask::Entries(self.source);
-        let answer = ask_as(compiler, entries, Some(&self.profile), self.how);
-        if let Ok(mut place) = self.answer.lock() {
-            *place = Some(answer);
-        }
-    }
-
-    /// Its answer, where the question would be put with this `profile`, `how` it was.
-    fn answer(&self, profile: Option<&[u8]>, how: &How<'_>) -> Option<Said> {
-        let own = &self.how;
-        // The answer is the same with any number of threads, but not every compiler is told one.
-        let is_this = profile == Some(self.profile.as_slice())
-            && (own.auto, own.running, own.tries) == (how.auto, how.running, how.tries)
-            && (own.unasked, own.by) == (how.unasked, how.by)
-            && (own.threads <= 1 || how.threads > 1);
-        self.answer.lock().ok()?.take().filter(|_| is_this)
-    }
-}
 
 /// What an empty answer does to an entry that is there for the module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2812,8 +2726,6 @@ struct Question<'a> {
     /// there to be tried.
     tries: Option<u32>,
     earlier: Earlier,
-    /// The same question, if it was put already.
-    ahead: Option<&'a Ahead<'a>>,
 }
 
 /// What became of a compiler's answer.
@@ -2865,7 +2777,6 @@ fn answered(question: &Question<'_>) -> Result<Answered, Stopped> {
         running,
         tries,
         earlier,
-        ahead,
     } = *question;
     let how = How {
         auto,
@@ -2902,7 +2813,7 @@ fn answered(question: &Question<'_>) -> Result<Answered, Stopped> {
         })
     };
     let (section, tables, report, loops_alone) =
-        match typed(compiler, script, source, module, handed, how, ahead)
+        match typed(compiler, script, source, module, handed, how)
             .map_err(|e| e.stopped(&not_started))?
         {
             Typed::Taken {
@@ -3136,7 +3047,6 @@ pub(crate) fn warm_as(
         running: &[],
         tries: None,
         earlier: Earlier::Goes,
-        ahead: None,
     });
     // A person had this compiler look at the script, whatever came of
     // it and whichever profile it was handed: the kept profile is judged
@@ -3497,7 +3407,7 @@ pub(crate) fn try_unasked_as(
         return Looked::NotAsked("no compiler");
     };
     let set = config.backend();
-    let known = known_unasked(&compiler, script, None)
+    let known = known_unasked(&compiler, script)
         .and_then(|known| by_name(known, set.as_deref(), &compiler.path, script));
     let Ok(known) = known else {
         return Looked::NotAsked("the compiler is not one to ask");
@@ -3547,7 +3457,6 @@ pub(crate) fn try_unasked_as(
         },
         tries: Some(func),
         earlier: Earlier::Stays,
-        ahead: None,
     });
     let passed = PASSES.with(std::cell::Cell::get);
     // Its mark says no: it is not asked about again.
@@ -3745,11 +3654,7 @@ fn look(
         came: Err(stopped),
     };
     let set = crate::config::Config::load().backend();
-    let ahead = match set {
-        None => Ahead::of(source, kept, running),
-        Some(_) => None,
-    };
-    let known = known_unasked(compiler, script, ahead.as_ref())
+    let known = known_unasked(compiler, script)
         .and_then(|known| by_name(known, set.as_deref(), &compiler.path, script));
     let known = match known {
         Ok(known) => known,
@@ -3840,7 +3745,6 @@ fn look(
             true => Earlier::Goes,
             false => Earlier::Stays,
         },
-        ahead: ahead.as_ref(),
     });
     Looking {
         tried,
@@ -3996,13 +3900,10 @@ fn typed(
     module: &[u8],
     profile: Option<&[u8]>,
     how: How<'_>,
-    ahead: Option<&Ahead<'_>>,
 ) -> Result<Typed, Unstarted> {
     let name = script.display();
     let entries = Ask::Entries(source);
-    let ahead = ahead.and_then(|ahead| ahead.answer(profile, &how));
-    let answer = ahead.unwrap_or_else(|| ask_as(compiler, entries, profile, how));
-    let (section, report) = match answer {
+    let (section, report) = match ask_as(compiler, entries, profile, how) {
         Ok(answer) => answer,
         Err(Unanswered::Unknown) => {
             return Ok(Typed::LoopsAlone(Some(
@@ -4423,7 +4324,7 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
     // starts such a file by itself only in one of cig's own places.
     let own = unasked();
     let (at, start, known, by_itself) = match &own {
-        Some(own) => match known_unasked(own, script, None) {
+        Some(own) => match known_unasked(own, script) {
             Ok(known) => (own.path.clone(), own.start.clone(), Ok(known), true),
             Err(_) => (
                 own.path.clone(),
@@ -4484,7 +4385,7 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
         unasked: false,
         by: known.by.as_deref(),
     };
-    let report = match typed(&start, script, &source, &module, profile, how, None)
+    let report = match typed(&start, script, &source, &module, profile, how)
         .map_err(|e| e.stopped(&not_started))?
     {
         Typed::Taken { report, .. } | Typed::NothingPays(report) => report,

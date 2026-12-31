@@ -1601,6 +1601,17 @@ impl Entries {
         }
     }
 
+    /// The same for whoever puts the key in where it isn't found ([`Entries::place_or_put`]), and
+    /// looks for it once more to do that. So a table is asked with one look. Otherwise this gives
+    /// what the second look wants to know: the key's hash, or zero where nobody knows it.
+    #[inline(always)]
+    pub fn get_at_once(&self, key: &str) -> Result<&Value, u64> {
+        match self.table() {
+            None => value_in_row(self, key).ok_or(table::UNKNOWN),
+            Some(many) => many.get_at_once(key),
+        }
+    }
+
     /// Is there a `key`?
     #[inline(always)]
     pub fn contains_key(&self, key: &str) -> bool {
@@ -1786,11 +1797,12 @@ impl Entries {
     }
 
     /// The place of `key`, which has `first` there from now on if it isn't in the map yet: one
-    /// search for both.
+    /// search for both. `hash` is what [`Entries::get_at_once`] said of the key just before, or
+    /// zero.
     #[inline]
-    pub fn place_or_put(&mut self, key: &Key, first: Value) -> usize {
+    pub fn place_or_put(&mut self, key: &Key, hash: u64, first: Value) -> usize {
         if let Some(table) = self.table_mut() {
-            return table.place_or_put(key, first);
+            return table.place_or_put(key, hash, first);
         }
         match self.get_index_of(key) {
             Some(place) => place,

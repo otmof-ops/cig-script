@@ -62,7 +62,7 @@ A question takes 30 million cycles, and 1,500 more for each byte of the script; 
 
 which is 40 samples of 16,381 steps for a script of 2 kB, 7 ms into its run, and 1,900 for one of a megabyte. How much longer a run will go on nobody knows. This way a question never doubles what a run costs, whenever the run ends; and a run that goes on for as long again has its answer for most of that time.
 
-**With a processor to spare it's 225,000 steps for any script** (amended on 30 and 31 December 2026), some three milliseconds. What a question takes is that other processor's time. So the formula stands only where the run pays for the compile itself (section 3), and here it's a measured number. Whole first runs on one machine with four processors, in homes that know their compiler, 18 of each in turns (31 December 2026; geometric means against the build before, which asked after 590,000 steps):
+**With a processor to spare it's 225,000 steps for any script** (amended on 30 and 31 December 2026), some three milliseconds. What a question takes is that other processor's time. So the formula stands only where the run pays for the compile itself (section 3), and here it's a measured number. Whole first runs on one machine with four processors, in homes that know their compiler, 18 of each in turns (31 December 2026; geometric means against the build before, which asked after 590,000 steps; [the rows and the tools](../research/data/first-runs/README.md)):
 
 | asks after | five everyday scripts, long and short | the twelve ports | 15 programs of `bench/compute` |
 |---|---:|---:|---:|
@@ -78,8 +78,6 @@ which is 40 samples of 16,381 steps for a script of 2 kB, 7 ms into its run, and
 - **The clock has no say in it.** A step that asks a builtin for much takes ten times as long as another, so a script that puts texts together asks later by the clock. It was tried, to ask by either, whichever came first. It won nothing over the steps alone. And where the start of the process counted in it, some runs asked at their very first sample, with nothing recorded: Bounce took 1.5 of the time.
 
 **It knows more by then:** a run's first samples lie eight times as close together (record 0004), so that its first question names nearly all that is hot, and not one loop or two.
-
-**In a new home it's asked before it's known who answers** (amended on 31 December 2026). A home that trusts no compiler has to learn first which one it has: the process takes the hash of the compiler's file, and asks the compiler what it was made from (decision 0007, point 12). That took 45 ms, and the compile came after it. Now the process puts the run's first question beside those two, the way this cig's own compiler takes it, and holds the answer back until they are over. The answer counts only where the file turned out to be this cig's compiler and the question that is due by then is the same one, byte for byte. Then it goes through every check that any other goes through. Nothing is started that wasn't: the file is one that a process may start with nobody asking, and it's started for the second of the two looks in any case. A compiler that isn't this cig's makes one answer for nothing, once a home. With one processor, or with little memory left, the question waits its turn as before.
 
 A run that ends before is what it was: it keeps its profile, and the second that agrees asks (decision 0009).
 
@@ -217,6 +215,7 @@ First runs, in homes that never saw the script, on the build with the change aga
 
 ## Weighed and not taken
 
+- **The question before it's known who answers.** (Built and measured on 31 December 2026.) A home that trusts no compiler learns first which one it has: it takes the hash of the compiler's file, and asks it what it was made from. The run's question could go beside those two, with its answer held back until they are over. In homes that are new, first runs of a tenth of a second and more came out 5 to 15 ms sooner on two machines with four processors each: 0.92 to 0.96 of the time over twelve ports. But a run that is over before any answer comes got slower by it, by 2 to 8 ms of 15 to 50, since what went on beside it shared its two cores. With less at a time it lost the same and gained less. A home is new once, and most often where a machine is made for one job and runs a short script in it.
 - **Asking at once,** when the first function is warm. It wins a few milliseconds in a run that goes on, and a script that ends sooner has paid for a compile it might never use.
 - **Going by the clock.** Steps say how much bytecode there is to save; time spent waiting or in a builtin does not. (Tried again on 31 December 2026, for time in a builtin: section 2.)
 - **Compiling the hottest function first and the others after it.** The plan compiles what pays by the profile, which this early is one function or two.
