@@ -98,30 +98,33 @@ fn asked(f: &str, call: &str, n: usize) -> String {
     )
 }
 
+/// Of each four one in a build that isn't optimized, which is some twenty times slower.
+fn some<T>(all: impl Iterator<Item = T>) -> impl Iterator<Item = T> {
+    all.step_by(if cfg!(debug_assertions) { 4 } else { 1 })
+}
+
 #[test]
 fn what_a_builtin_makes_of_its_calls_is_what_single_calls_make() {
     super::super::stack_starts_here(2 << 20);
     // Each function by `map` and by one of the others in turn, and by all of them where it says
-    // something of its own to each: what's true, an error, a list that changes, an end. And of
-    // each four a build takes one that isn't optimized, which is twenty times slower.
-    let each = if cfg!(debug_assertions) { 4 } else { 1 };
+    // something of its own to each: what's true, an error, a list that changes, an end.
     let others = BUILTINS.iter().skip(1);
-    for (f, other) in FUNCTIONS.iter().zip(others.cycle()).step_by(each) {
+    for (f, other) in some(FUNCTIONS.iter().zip(others.cycle())) {
         script_agrees_under_bodies(&asked(f, BUILTINS[0], 5), 0);
         script_agrees_under_bodies(&asked(f, other, 5), 0);
     }
     let all = ["x > 5", "10 / (x - 3)", "xs.pop()", "exit(3)"];
-    for f in FUNCTIONS
-        .iter()
-        .filter(|f| all.iter().any(|own| f.contains(own)))
-        .step_by(each)
-    {
+    let of_all = |f: &&&str| all.iter().any(|own| f.contains(own));
+    for f in some(FUNCTIONS.iter().filter(of_all)) {
         for call in BUILTINS {
             script_agrees_under_bodies(&asked(f, call, 5), 0);
         }
     }
-    // The lengths at which something changes: none, one, and a list with memory of its own.
-    for f in FUNCTIONS.iter().step_by(5 * each) {
+    // The lengths at which something changes: none, one, and a list with memory of its own. (One
+    // that walks the list again for each item would make 64,000 calls of the last.)
+    let walks_again = |f: &&&str| f.contains("xs.map(f)");
+    let others = FUNCTIONS.iter().filter(|f| !walks_again(f));
+    for f in some(others.step_by(5)) {
         for n in [0, 1, 40] {
             script_agrees_under_bodies(&asked(f, BUILTINS[0], n), 0);
         }
@@ -177,7 +180,7 @@ fn a_reduction_gives_what_the_last_call_gave_to_the_next() {
         "pull f(acc) { snuff acc }",
     ] {
         for from in ["0", "[]", "\"s\"", "null"] {
-            for n in [0, 1, 6, 40] {
+            for n in some([6, 0, 1, 40].into_iter()) {
                 let call = format!("xs.reduce(f, {from})");
                 script_agrees_under_bodies(&asked(f, &call, n), 0);
             }
@@ -202,7 +205,8 @@ fn a_budget_ends_the_calls_at_the_step_it_ended_them_at() {
         let whole = ends(0);
         let budget = (1..4000).find(|budget| ends(*budget) == whole);
         let budget = budget.expect("it ends within so many steps");
-        for budget in (1..=budget).filter(|at| at % 3 == 0 || budget - at < 12) {
+        let near_the_end = |at: &u64| at % 3 == 0 || budget - at < 12;
+        for budget in some((1..=budget).filter(near_the_end)) {
             script_agrees_under_bodies(&src, budget);
         }
     }
@@ -303,7 +307,7 @@ fn a_call_that_a_body_gives_back_is_the_bytecodes() {
     ] {
         let src = format!("{f}\nexhale [1, 2, \"a\", 3, \"b\", \"c\", 4, 5].map(f)\n");
         let before = WAYS.with(std::cell::Cell::get);
-        for budget in (0..60).chain([1000]) {
+        for budget in some((0..60).chain([1000])) {
             script_agrees_under_bodies(&src, budget);
         }
         let after = WAYS.with(std::cell::Cell::get);

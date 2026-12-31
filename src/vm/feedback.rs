@@ -35,7 +35,7 @@ pub(crate) use super::native::Body;
 #[cfg(test)]
 pub(crate) use super::native::Did;
 use super::{compiled, Cell, Frame, Program, Proto};
-use crate::interp::Interp;
+use crate::interp::{Apart, Interp};
 use crate::shape;
 use crate::value::Value;
 use cig_bytecode::{DecodedInstr, Op, Operand};
@@ -398,6 +398,12 @@ impl Recordings {
         self.until = None;
     }
 
+    /// A call that counts no step is over, and takes a step's part of the
+    /// open recording.
+    fn counts_a_call(&mut self) {
+        self.until = self.until.map(|until| until.saturating_sub(1));
+    }
+
     /// A recording is open with the run's count at `steps`: one was
     /// started and the run has not counted its steps. Nothing is closed
     /// here: one at its end is closed by whoever looks next
@@ -506,6 +512,15 @@ pub(crate) fn end(interp: &mut Interp) {
         recordings.until = None;
     }
     settle(interp);
+}
+
+/// A builtin has called a function that counts no step, with the recording
+/// that is open carried through it: this call is one step of it. (A list of a
+/// million items is not to be recorded to its end.)
+pub(super) fn counts_a_call(interp: &mut Interp) {
+    if let Some(recordings) = interp.recordings.as_deref_mut() {
+        recordings.counts_a_call();
+    }
 }
 
 /// The open recording has ended, and the point is let go.
@@ -705,12 +720,14 @@ fn observes(op: Op) -> bool {
 /// A recording of this run has been at the statement whose `steps` is at
 /// `pc` of function `func`, or has nothing to write there: it saw something
 /// at an instruction between that `steps` and the next, or none of them is
-/// one it writes of.
+/// one it writes of. (A function that counts no step has no `steps`, and its
+/// samples are at its first instruction.)
 fn been_at(program: &Program, func: usize, pc: u32) -> bool {
     let Some(proto) = program.funcs.get(func) else {
         return true;
     };
-    let after = proto.code.iter().skip(pc as usize + 1).flatten();
+    let from = pc as usize + usize::from(!proto.uncounted);
+    let after = proto.code.iter().skip(from).flatten();
     let mut sites = after
         .take_while(|d| d.op != Op::STEPS)
         .filter(|d| observes(d.op))
@@ -1046,13 +1063,27 @@ fn keys_of(shape: u32) -> Option<Vec<String>> {
 
 // ----- samples: which functions a run is in, and what it keeps (decision 0004) -----
 
-/// The steps between two samples of a `cig run` (decision 0004, section 1):
-/// a prime just under 2^14. A loop whose period divides the quantum is
-/// sampled at the same statement every time; a prime has no such loop
-/// shorter than itself, and the same run still takes the same samples.
-pub(crate) const QUANTUM: u64 = 16_381;
-/// The samples of one run that make a function warm.
+/// The steps that one count of a sample stands for (decision 0004, section 1).
+/// A run's first samples lie so far apart: a prime just under 2^11. A loop whose
+/// period divides the distance is sampled at the same statement every time; a
+/// prime has no such loop shorter than itself, and the same run still takes the
+/// same samples.
+pub(crate) const QUANTUM: u64 = 2_039;
+/// The steps between two samples otherwise, and to the first one: a prime just
+/// under 2^14. Such a sample counts [`COUNTS`].
+pub(crate) const APART: u64 = 16_381;
+/// What a sample counts that stands for [`APART`] steps.
+pub(crate) const COUNTS: u32 = 8;
+/// So many samples lie [`QUANTUM`] steps apart, behind the first one: half a
+/// million steps, a few milliseconds more than it takes a run to ask a compiler.
+pub(crate) const NEARS: u32 = 288;
+/// The counts of one run that make a function warm: it's looked at, and it's
+/// among what a run asks a compiler about while it runs.
 pub(crate) const WARM: u32 = 4;
+/// The counts of one run that make a function worth a profile: a run that ends
+/// keeps one only where a function took so many, 65,000 steps of its own. Most
+/// scripts have none, and a profile is a file to write and to read.
+pub(crate) const KEPT: u32 = 32;
 
 /// What a run has asked the tin about its kept profile.
 #[derive(Default)]
@@ -1084,6 +1115,8 @@ pub(crate) struct Samples {
     none: u32,
     /// The samples credited to a function of the run's program.
     pub(super) taken: u64,
+    /// That many when a function or a place turned warm last.
+    pub(super) news: u64,
     /// The kept profile, once the run has asked for it.
     kept: Kept,
     /// What it asks a compiler while it runs, and what came of it.
@@ -1149,9 +1182,9 @@ impl Samples {
         credited + u64::from(self.none)
     }
 
-    /// A function of the run turned warm.
-    fn any_warm(&self) -> bool {
-        self.by_function.iter().any(|n| *n >= WARM)
+    /// A function of the run took `counts` or more.
+    fn any_took(&self, counts: u32) -> bool {
+        self.by_function.iter().any(|n| *n >= counts)
     }
 
     /// The instructions of the functions that are warm: what a compiler is asked about, and
@@ -1211,7 +1244,13 @@ fn bucket_of(n: u32) -> u8 {
 /// found by. The caller has asked the setting, the rights, and whether the
 /// module is kept in the tin; nothing is allocated, read or opened here.
 pub(crate) fn sample_run(interp: &mut Interp, program: &Rc<Program>, module: [u8; 32]) {
-    interp.arm_samples(QUANTUM, Rc::as_ptr(program) as usize, module);
+    super::asking::START.set(super::trying::clock(0, false).unwrap_or(0));
+    let apart = Apart {
+        far: (APART, COUNTS),
+        near: (QUANTUM, 1),
+        nears: super::asking::switch("CIG_X_NEARS", NEARS.into()) as u32,
+    };
+    interp.arm_samples((QUANTUM, apart), Rc::as_ptr(program) as usize, module);
 }
 
 /// One sample (decision 0004, section 1), taken by the cold function of a
@@ -1236,11 +1275,43 @@ pub(super) fn sample(interp: &mut Interp, program: &Rc<Program>, frames: &[Frame
             plan.at.push((interp.steps(), func, pc));
         }
     });
-    interp.sample_from_here();
+    let counts = interp.sample_from_here();
     let own = Rc::as_ptr(program) as usize == interp.sampled_program();
     let table = interp.samples.get_or_insert_with(Default::default);
     let Some(func) = func.filter(|_| own) else {
-        table.none = table.none.saturating_add(1);
+        table.none = table.none.saturating_add(counts);
+        return;
+    };
+    credit(interp, program, frames, (func, pc, counts));
+}
+
+/// A sample of function `func` of the run's program, which counts no step:
+/// builtins had the bytecode run it a quantum of times since the last one.
+///
+/// `people.sort_by(pack(p) => [p.city, p.name])` may be all that a script does,
+/// and the count of steps stands still for all of it: no sample fell in the
+/// function, and it stayed on the bytecode for ever. So each call counts as a
+/// step does, and the sample is at the function's first instruction. (Where it
+/// is called by a function of the script, that one's samples say how often.)
+pub(super) fn sample_of_calls(interp: &mut Interp, program: &Rc<Program>, func: usize) {
+    // In a part of the run for which all native code is off it says nothing, as any other
+    // does ([`super::Machine`]'s `steps_at_the_stop`).
+    if !super::trying::has_all_off(interp) {
+        interp.samples.get_or_insert_with(Default::default);
+        let counts = interp.sample_of_calls();
+        credit(interp, program, &[], (func, 0, counts));
+    }
+}
+
+/// A sample that counts `counts` fell in function `func` of the run's program at the
+/// instruction at `pc`.
+fn credit(
+    interp: &mut Interp,
+    program: &Rc<Program>,
+    frames: &[Frame],
+    (func, pc, counts): (usize, u32, u32),
+) {
+    let Some(table) = interp.samples.as_deref_mut() else {
         return;
     };
     if table.by_function.len() <= func {
@@ -1249,10 +1320,10 @@ pub(super) fn sample(interp: &mut Interp, program: &Rc<Program>, frames: &[Frame
         table.by_function.resize(functions, 0);
         table.asks.resize(functions, Asks::Open);
     }
-    table.taken += 1;
+    table.taken += u64::from(counts);
     let mut count = 0;
     if let Some(n) = table.by_function.get_mut(func) {
-        *n = n.saturating_add(1);
+        *n = n.saturating_add(counts);
         count = *n;
     }
     // A loop is sampled at few of its `steps`, and often at the one the
@@ -1269,12 +1340,17 @@ pub(super) fn sample(interp: &mut Interp, program: &Rc<Program>, frames: &[Frame
     }
     let mut here = 0;
     if let Some(e) = table.by_pc.get_mut(table.last) {
-        e.1 = e.1.saturating_add(1);
+        e.1 = e.1.saturating_add(counts);
         here = e.1;
     }
-    let doubled = |n: u32| n >= WARM && n.is_power_of_two();
+    let is_new = |n: u32| n >= WARM && n - counts.min(n) < WARM;
+    if is_new(count) || is_new(here) {
+        table.news = table.taken;
+    }
+    // A count passes a power of two, or gets there, with this sample.
+    let doubled = |n: u32| n >= WARM && bucket_of(n) > bucket_of(n - counts.min(n - 1));
     let look = match table.asks.get(func) {
-        Some(Asks::Nothing) => doubled(count) || here == WARM,
+        Some(Asks::Nothing) => doubled(count) || (here >= WARM && here - counts.min(here) < WARM),
         Some(Asks::Recordings(asked)) => *asked < windows(count) || doubled(here),
         _ => count >= WARM,
     };
@@ -1499,6 +1575,28 @@ fn run_sites(program: &Program, module: [u8; 32], quantum: u64, window: u64) -> 
     })
 }
 
+/// The calls of one place that say something of it: so many go into machine code from the
+/// bytecode for a millisecond of a run.
+const OFTEN: u32 = 4_096;
+
+/// Which calls of `proto` went into machine code from the bytecode, and how often, as a
+/// profile has them: those that did so [`OFTEN`].
+///
+/// A loop that does nothing but call what is hot has hardly a sample. `for i in 0..n { step() }`
+/// counts two steps a turn, and `step` a hundred. So `step` was machine code, and the loop went
+/// into it from the bytecode in each turn, for ten times what the call costs otherwise.
+fn into_code(proto: &Proto) -> Vec<profile::Loop> {
+    let counted = proto.into_code.get().into_iter().flat_map(|all| all.iter());
+    let counted = (0u32..).zip(counted.map(std::cell::Cell::get));
+    counted
+        .filter(|(_, times)| *times >= OFTEN)
+        .map(|(pc, times)| profile::Loop {
+            pc,
+            bucket: bucket_of(times),
+        })
+        .collect()
+}
+
 /// The run asks for its kept profile, once: at the first function that
 /// turns warm, or at its end where native code left a mark and no function
 /// did. `false` where no profile is kept for this run: its script is no
@@ -1610,17 +1708,62 @@ pub(crate) fn found(
     built: Option<&Built>,
     ask: u8,
 ) -> Option<Found> {
+    found_from(interp, program, built, (ask, WARM))
+}
+
+/// The same at a run's end: of the functions that are worth a profile ([`KEPT`]). One that has
+/// asked a compiler while it ran has shown that already, and all that was warm in it is kept.
+pub(crate) fn found_at_the_end(
+    interp: &mut Interp,
+    program: &Rc<Program>,
+    built: Option<&Built>,
+    ask: u8,
+) -> Option<Found> {
+    let least = match super::asking::told(interp) {
+        [] => KEPT,
+        _ => WARM,
+    };
+    found_from(interp, program, built, (ask, least))
+}
+
+/// The same, with every function that took a sample at all: what the last question for a while
+/// is about. Where the run's native code came halfway, a function that is hot in the next run
+/// from its beginning may have had two samples in this one. That's too few to look for in each
+/// run, since it's another function each time.
+pub(crate) fn found_at_all(
+    interp: &mut Interp,
+    program: &Rc<Program>,
+    built: Option<&Built>,
+    ask: u8,
+) -> Option<Found> {
+    found_from(interp, program, built, (ask, 1))
+}
+
+/// What the run found of the functions that took `least` samples or more, as [`found`] says.
+fn found_from(
+    interp: &mut Interp,
+    program: &Rc<Program>,
+    built: Option<&Built>,
+    (ask, least): (u8, u32),
+) -> Option<Found> {
     let marks = match built {
         Some(_) => program.native_marks(),
         None => Vec::new(),
     };
     let leaves = |m: &super::native::Marks| m.left.iter().any(|(_, n)| *n >= profile::LEFT_WINDOW);
     let marked = marks.iter().any(|m| !m.closed.is_empty() || leaves(m));
-    let warm = interp.samples.as_deref().is_some_and(Samples::any_warm);
+    let warm = interp.samples.as_deref();
+    let warm = warm.is_some_and(|table| table.any_took(least.max(WARM)));
+    let calls =
+        || (0..program.heads.len()).filter_map(|i| Some((i, into_code(program.funcs.get(i)?))));
+    let calls: Vec<(usize, Vec<profile::Loop>)> = match program.native_loaded() {
+        true => calls().filter(|(_, at)| !at.is_empty()).collect(),
+        false => Vec::new(),
+    };
     // What became of the function the entry held to be tried.
     let refused = built.and(super::trying::refused(interp));
     let tried = refused.is_some_and(|r| tried_mark(r.stands, profile::Tried::Never).is_some());
-    if !(warm || marked || tried) || !read_once(interp) {
+    if !(warm || marked || tried || !calls.is_empty()) || !read_once(interp) {
         return None;
     }
     let window = recording_steps();
@@ -1640,7 +1783,7 @@ pub(crate) fn found(
         })
     };
     for (func, n) in table.by_function.iter().enumerate() {
-        if *n < WARM {
+        if *n < least {
             continue;
         }
         let index = u32::try_from(func).ok()?;
@@ -1650,8 +1793,27 @@ pub(crate) fn found(
         };
         f.bucket = profile::Bucket::Samples(bucket_of(*n));
         f.loops = table.loops_of(func);
+        if let Some(proto) = program.funcs.get(func).filter(|proto| proto.uncounted) {
+            f.loops = vec![profile::Loop {
+                pc: 0,
+                bucket: bucket_of(proto.called_back.get()),
+            }];
+        }
         let recordings = interp.recordings.as_deref();
         f.settled = table.seen_whole(func) && !recordings.is_some_and(|r| r.missed(func));
+    }
+    for (func, calls) in calls {
+        let at = place(&mut found.functions, u32::try_from(func).ok()?);
+        let Some(f) = found.functions.get_mut(at) else {
+            continue;
+        };
+        for call in calls {
+            match f.loops.iter_mut().find(|l| l.pc == call.pc) {
+                Some(had) => had.bucket = had.bucket.max(call.bucket),
+                None => f.loops.push(call),
+            }
+        }
+        f.loops.sort_unstable_by_key(|l| l.pc);
     }
     // The profile the native code was made from: the one the run asked about,
     // where the code came while it ran, or the one it read.
@@ -1708,9 +1870,11 @@ pub(crate) fn found(
         }
     }
     // A function a recording passed and saw nothing in is no news.
-    found
-        .functions
-        .retain(|f| f.bucket != profile::Bucket::Reached || !f.sites.is_empty() || f.marked());
+    let has_some = |f: &profile::Function| {
+        let is_warm = f.bucket != profile::Bucket::Reached;
+        is_warm || !f.sites.is_empty() || !f.loops.is_empty() || f.marked()
+    };
+    found.functions.retain(has_some);
     let outcome = crate::burn::profiles::outcome(kept, &found, ask);
     Some(Found {
         news: outcome.news.then_some(found),
@@ -1720,7 +1884,7 @@ pub(crate) fn found(
 
 /// The kept profile as the run read it, with `news` in it: what a run that
 /// asks while it runs asks about. `None` where it read none and has none.
-pub(super) fn stands(interp: &Interp, news: Option<&Profile>) -> Option<Profile> {
+pub(crate) fn stands(interp: &Interp, news: Option<&Profile>) -> Option<Profile> {
     let Kept::Read(kept) = &interp.samples.as_deref()?.kept else {
         return None;
     };
@@ -1980,7 +2144,8 @@ pub(super) fn sample_in_tests(interp: &mut Interp, program: &Rc<Program>) {
     let quantum = SAMPLING.with(|s| s.borrow().as_ref().map(|plan| plan.quantum));
     if let Some(quantum) = quantum {
         let module = program.hash.unwrap_or([0; 32]);
-        interp.arm_samples(quantum, Rc::as_ptr(program) as usize, module);
+        let apart = (quantum, Apart::always(quantum));
+        interp.arm_samples(apart, Rc::as_ptr(program) as usize, module);
     }
 }
 
