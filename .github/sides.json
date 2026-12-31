@@ -1,9 +1,26 @@
 [
-    {
-        "name": "s20-again2",
-        "repository": "cig-compile",
-        "commit": "1c52f3afbcbb5bfe1238eefea9cb005a6244c80f",
-        "bins": "cigcompile cig-runtime cig-cherry",
-        "trained": false
+  {
+    "name": "s22-cig-base",
+    "repository": "cig-script",
+    "commit": "ef5b552670989de58856fd04c1607ce0b7100a3d",
+    "bins": "cig",
+    "trained": true,
+    "layouts": {
+      "plain": [],
+      "n32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5"
+      ],
+      "l64": [
+        "-Cllvm-args=-align-loops=64"
+      ],
+      "n16-l32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=4",
+        "-Cllvm-args=-align-loops=32"
+      ],
+      "n32-l64": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5",
+        "-Cllvm-args=-align-loops=64"
+      ]
     }
+  }
 ]
