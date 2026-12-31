@@ -18,7 +18,7 @@ Two things stood in the way. A run is only in hand at a stop of its bytecode, an
 
 Native code counts the script's steps against a budget, and leaves where the budget doesn't hold the next one. It was given all the budget there was. Now a body is given 16,777,216 steps at a time. When they are counted it leaves, the run looks whether something is due, and the loop is native again from its next turn on.
 
-**Only a body whose frame always gets back is given less than everything.** From the first instruction of each of its loops the bytecode has to meet a way in before it asks anything that can go two ways inside the loop. `comes_back` in `src/vm/native.rs` works that out once a body, when it's first needed. A body made from a profile has a way in at each loop's head, so nearly all have it.
+**A body can be left at any step,** since the code of a script's runs has a way in at the first instruction of each loop that is machine code. The compiler promises that since interface 18 (30 December 2026). A loop without a way in is the bytecode's from its first turn to its last, and a frame in it loses nothing. Until then the runtime looked through the loops of each body. One with a loop of the bytecode's was given all the steps there were, and no trial was of it. That was the top level of many a script: its first loop is over before anybody compiles anything, so the plan leaves it to the bytecode.
 
 A loop of 180 million steps takes 207 ms in slices of any size from 131,072 up, and 210 ms in slices of 1,000. At the size that's used it leaves twenty to fifty times a second.
 
@@ -48,6 +48,36 @@ All the ways into the function's body are closed, as the give-up rule of decisio
 
 `cig run --explain-tiers` says of each function that was tried what the run took with its native code and without, and `--json` has it as `tried`. `cig config warm off` turns trials off with everything else cig does by itself.
 
+### 6. All of it at once, for a script's runs (30 December 2026)
+
+Whether a script is faster with its native code is for its runs to say ([0012](0012-a-scripts-runs-decide-its-path.md)), and they needed one on the bytecode for that. The slices do it in the runs that are timed anyway. All functions whose machine code the run has been in are off at once, and on again:
+
+- **Only the bytecode is timed.** What the steps took with native code the run knows of itself.
+- **A stretch begins at the step that was drawn,** in the middle of whatever the run does there: machine code is given no more steps than up to it. Otherwise a function that runs for less than its share would have none begin in it, and each would begin right behind such a function. In `everyday/table` that made the bytecode 2.07 times as dear as it is: a third of the stretches had one step in them that takes two hundred microseconds, and comes once in a hundred thousand.
+- **What it times is always 8,192 steps.** If it went by the clock, or by what a step took just before, dear steps would speak for more than there are of them. (Fewer only where a step takes long with the native code too: as many as take 0.3 milliseconds there, 256 at the least.)
+- **It's timed in eight parts, and the middle one counts.** A step that takes as long as thousands of others is work of the runtime's, and takes as long with native code. So the bytecode never looks dearer for one than it is. Where such steps are most of what a script does it looks cheaper, and whole runs have to say. They take twice as long as the others then at the most.
+- **It begins untimed,** with twice as many steps. The native code has had the caches for itself, and the bytecode's own code and data have to come back. In CD of Are We Fast Yet a step takes 1.4 times as long as ever in the first twentieth of a millisecond, and in the whole program 1.18 times as long after 8,192 steps and 1.09 after 16,384. What is left of that is mostly that the VM looks at each call and each loop whether there's machine code for it.
+- **Each speaks for the steps since the last one.** The next is due by the count of steps, fifty times as long after it as it cost, give or take half, or after an eighth of the run's time so far. What it cost is what it took beyond what those steps take with native code. The first is drawn from the twenty milliseconds behind the first ten.
+- **While a run is checked** its machine code is given as many steps at a time as take half a millisecond, from 16,384 to 131,072, so that the run comes by now and then even where the steps get much dearer. After the check it's given the usual slice again.
+- **Without native code no sample is taken.** The compiler has seen what is hot there, and would be asked again for it. So the check itself says where the run stops next. What the next sample was owed in front of a stretch it's owed behind it: a stretch costs the samples its own steps and no more.
+- **Not with typed entries,** which call one another and look at nothing while they run.
+- **Not beside a trial of one function.** The check is over when the first of those is due, after 537 million steps.
+- A frame that stayed in its machine code while that was off makes a stretch void, as it does a trial's turn.
+
+**Held to whole runs** (31 December 2026, the fast cores of an Intel Core Ultra 7 255H): the native code's time over the bytecode's, as a script's checks decided it and by five whole runs of each. Of 47 programs these 17 last long enough to have stretches. In the mean the checks say 1.02 times what whole runs do, and between 0.88 and 1.19. They hold a run to the least that any of the three says of the bytecode, so they err on its side.
+
+| program | by its checks | by whole runs | one over the other | program | by its checks | by whole runs | one over the other |
+|---|---:|---:|---:|---|---:|---:|---:|
+| permute | 0.029 | 0.030 | 0.95 | cd | 0.332 | 0.315 | 1.05 |
+| towers | 0.030 | 0.031 | 0.99 | compute/trees | 0.398 | 0.405 | 0.98 |
+| queens | 0.033 | 0.033 | 0.98 | everyday/errors | 0.683 | 0.687 | 0.99 |
+| list | 0.044 | 0.045 | 0.99 | everyday/words | 0.818 | 0.927 | 0.88 |
+| bounce | 0.034 | 0.032 | 1.04 | everyday/table | 0.439 | 0.380 | 1.15 |
+| storage | 0.412 | 0.376 | 1.10 | everyday/matrix | 0.077 | 0.078 | 0.99 |
+| json | 0.122 | 0.118 | 1.04 | everyday/graph | 0.190 | 0.193 | 0.98 |
+| havlak | 0.439 | 0.367 | 1.19 | everyday/tokens | 0.274 | 0.248 | 1.11 |
+| sieve | 0.100 | 0.099 | 1.01 |  | | |  |
+
 ## What it brings, and what it costs
 
 | | with trials | what they found |
@@ -71,8 +101,8 @@ A run that ends sooner executes what it did, to a hundredth of a percent on the 
 
 ## What holds it
 
-- Every script test of the VM is also run with its functions going off and on, a stop at each step, by a clock that says they're the same.
-- cig-compile's differential suite has every script leave its machine code after each 1, 2, 3, 5, 8 and so on steps, has its functions tried in turns of that length, and has each given up. Every run is held to the tree-walker: its output, its files, its journal.
+- Every script test of the VM is also run with its functions going off and on, one after the other and all at once, a stop at each step, by a clock that says they're the same.
+- cig-compile's differential suite has every script leave its machine code after each 1, 2, 3, 5, 8 and so on steps, has its functions tried in turns of that length, one after the other and all at once, and has each given up. Every run is held to the tree-walker: its output, its files, its journal.
 
 ## Weighed and not taken
 

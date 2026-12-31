@@ -52,7 +52,7 @@ A tail call puts the new function into the frame of the old one. It did that bef
 
 A quiet function has no records. An error in it comes back to the machine code that called it as a stop with its pc. The runtime makes the frames of the calls then, finds the catch by the pc, and runs the function on from there. The caller goes on behind its call.
 
-The VM opens a function to machine code where it enters its body the first time, and asks whether anything beside registers belongs to its frame (`Proto::can_be_called`). A `try` with a record does, and one without doesn't.
+The VM opens a function to machine code where it enters its body the first time, and asks whether anything beside registers belongs to its frame (`Proto::can_be_called`). A `try` with a record does, and one without doesn't. For the same reason a body may have a call of such a function in place ([0018](0018-a-call-in-place-has-a-frame-when-somebody-looks.md)): where an error is raised in there, the runtime makes the frames first and then offers it to them, the innermost first.
 
 ### 6. A `finally` is written out, once for each way
 
