@@ -1,8 +1,8 @@
 [
     {
-        "name": "s23-now",
+        "name": "s23-all",
         "repository": "cig-compile",
-        "commit": "e663b35de87aa9c7859fcc3cf63f9f9d067d5653",
+        "commit": "5c07e8c5a7837938db29f517157874080a5357c2",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
