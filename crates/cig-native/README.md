@@ -54,7 +54,7 @@ footer         80 bytes, at the body's end
 | 0 | 8 | magic, ASCII `CIGNATV1` |
 | 8 | 4 | format version: `4` |
 | 12 | 4 | architecture: `1` x86-64, `2` aarch64 |
-| 16 | 4 | interface version: `16` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
+| 16 | 4 | interface version: `18` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
 | 20 | 4 | code length |
 | 24 | 4 | entry count |
 | 28 | 4 | site count |
@@ -351,7 +351,7 @@ where the stack has room for it.
 
 ## The helpers
 
-There are twenty helper functions a body calls, through its
+There are twenty-five helper functions a body calls, through its
 `ctx.helpers`:
 
 | offset | signature | what |
@@ -378,6 +378,9 @@ There are twenty helper functions a body calls, through its
 | 152 | `let_go(ctx, n, at)` | lets go of the `n` values that lie one behind the other from the address `at` on, and frees what nobody else holds; null lies where one was that owned memory |
 | 160 | `repeated(ctx, times, at) -> u64` | the list that lies at the address `at` has its items `times` times over: the address of its block, which may be another one, or 0 where that isn't done and nothing has changed |
 | 168 | `compares(ctx, how, tag_x, x, tag_y, y) -> u32` | whether two values are equal (`how` 0), or the first is less than the second (1), or no more than it (2): 1 or 0, or 2 where a script has an error there |
+| 176 | `builtin(ctx, which, tags, a, b, c) -> (u64, u64)` | what a builtin or a method gives that looks at nothing but its up to three arguments, which are lent: the tag and the word of the result; or `RAISED`, and the host keeps the error; or `ANOTHER_WAY`, with nothing done |
+| 184 | `at_key(ctx, how, map, key) -> u64` | the address of the value that the map at `map` has under the text at `key`; `NO_KEY` where it has none, and `NOT_BY_KEY` where the runtime can't say. For a write and for `inc` a key that isn't there is made |
+| 192 | `make_room(ctx, list) -> u64` | the list at `list` gets room for one item more, or for many: the address where its items lie from then on. The body puts the new one there and says that there is one more |
 
 **`run` may carry a call.** Where the range holds a `call`, the runtime
 makes it and runs the callee to its return under the body (on frames

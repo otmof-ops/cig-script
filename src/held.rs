@@ -417,6 +417,12 @@ impl<N: Width> Row<N> {
         self.truncate(0);
     }
 
+    /// The address of the first value's place, for machine code that puts one behind the others
+    /// ([`cig_native::Helpers::make_room`]).
+    pub(crate) fn items_lie_at(&self) -> u64 {
+        self.head.items.as_ptr() as usize as u64
+    }
+
     /// Room for `more` values, and for some that may follow them.
     #[inline(always)]
     pub fn reserve(&mut self, more: usize) {

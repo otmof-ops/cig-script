@@ -55,9 +55,6 @@ const FRAMES: usize = 1_000;
 pub(crate) struct Asks {
     /// What its samples have to count before it asks the first time.
     pub(crate) first: u64,
-    /// What one of these takes by the run's clock: it has taken as much as the clock says, where
-    /// that is more than its steps do. 0 where the steps alone say it.
-    pub(crate) a_count: u64,
     /// The least it takes before a question where the two have one processor.
     pub(crate) alone: u64,
     /// The samples one function takes on its bytecode before the run asks
@@ -141,9 +138,6 @@ pub(crate) struct Entry {
 pub(super) struct Asking {
     /// What the run has to have taken when it asks next: 0 before it first did.
     next: u64,
-    /// What it had taken at the last sample: what its samples counted, and before it had any
-    /// native code what its clock says as such a count, where that's more.
-    taken: u64,
     /// The answer it is to look for.
     awaited: Option<Receiver<Came>>,
     /// The profile it last asked about: what the native code that comes was
@@ -198,16 +192,10 @@ pub(super) fn at_a_sample(interp: &mut Interp, program: &Rc<Program>, frames: &[
     let Some(table) = interp.samples.as_deref_mut() else {
         return;
     };
-    let mut taken = table.taken;
     if asks.built.is_none() && program.builds.get() == 0 {
-        // In a script that puts texts together, or sorts, a step takes ten times as long as in
-        // one that computes, and machine code saves as much of it: it makes a text where it
-        // lies, and calls a builtin with no frame. So its first question goes by the clock too.
-        let now = table.asking.times(steps, quantum, apart);
-        let by_the_clock = now.and_then(|now| now.checked_div(asks.a_count));
-        taken = taken.max(by_the_clock.unwrap_or(0));
+        table.asking.times(steps, quantum, apart);
     }
-    table.asking.taken = taken;
+    let taken = table.taken;
     if let Some(answer) = &table.asking.awaited {
         let came = match answer.try_recv() {
             Err(TryRecvError::Empty) => return,
@@ -268,26 +256,28 @@ pub(super) fn at_a_sample(interp: &mut Interp, program: &Rc<Program>, frames: &[
 
 impl Asking {
     /// A sample of the bytecode at the count `steps`, `quantum` of them or more behind the
-    /// last one: what the clock says, and what a step took since the stretch began that ends
-    /// here, if it's as long as it is between two samples that lie `apart`.
-    fn times(&mut self, steps: u64, quantum: u64, apart: u64) -> Option<u64> {
-        let now = super::trying::clock(steps, false)?;
+    /// last one: what a step took since the stretch began that ends here, if it's as long as it
+    /// is between two samples that lie `apart`.
+    fn times(&mut self, steps: u64, quantum: u64, apart: u64) {
+        if self.paces.len() >= MOST_TIMED {
+            return;
+        }
+        let Some(now) = super::trying::clock(steps, false) else {
+            return;
+        };
         let last = std::mem::replace(&mut self.last, steps);
         // Beside a sample of calls that count no step, the steps say nothing of the time.
         let is_of_steps = steps.saturating_sub(last) >= quantum.max(1);
         let Some((from, then)) = self.timed.filter(|_| is_of_steps) else {
             self.timed = Some((steps, now));
-            return Some(now);
+            return;
         };
         let ran = steps.saturating_sub(from);
         if ran.saturating_add(quantum) > apart {
             self.timed = Some((steps, now));
-            if self.paces.len() < MOST_TIMED {
-                self.paces
-                    .push(now.saturating_sub(then) as f64 / ran.max(1) as f64);
-            }
+            self.paces
+                .push(now.saturating_sub(then) as f64 / ran.max(1) as f64);
         }
-        Some(now)
     }
 }
 
@@ -306,7 +296,6 @@ pub(crate) fn began_at(interp: &Interp) -> Option<f64> {
 fn go_on(interp: &mut Interp, program: &Rc<Program>, came: Came) {
     if let Some(table) = interp.samples.as_deref_mut() {
         table.asking.awaited = None;
-        table.asking.next = table.asking.taken.saturating_mul(2);
     }
     let took = match came {
         Came::Entry(entry) => take(interp, program, *entry),
@@ -316,11 +305,12 @@ fn go_on(interp: &mut Interp, program: &Rc<Program>, came: Came) {
             false
         }
     };
+    // Nothing came of it, as where what has run so far wouldn't pay for its compile. The next
+    // question is due when twice as much has run as when this one was asked. That may be by now.
     if !took {
         return;
     }
-    // What turned warm meanwhile is asked about at the next sample. From here on the samples say
-    // how much of its bytecode the run takes, and its clock says nothing of that.
+    // What turned warm meanwhile is asked about at the next sample.
     let shares = interp.asks.is_none_or(|asks| (asks.shares)(interp));
     let at_once = !shares && program.builds.get() <= AT_ONCE;
     if let Some(table) = interp.samples.as_deref_mut() {

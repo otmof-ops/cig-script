@@ -27,6 +27,12 @@ use std::hash::{BuildHasher, RandomState};
 pub trait Hashes {
     fn hash(&self, key: &str) -> u64;
 
+    /// The hash of `key`, whose [`words`] are at hand. The same as [`Hashes::hash`] gives.
+    #[inline(always)]
+    fn hash_with(&self, _words: (u64, u64), key: &str) -> u64 {
+        self.hash(key)
+    }
+
     /// The keys pile up: they are hashed another way from here on, if there is one.
     /// Whether there is.
     fn give_up(&mut self) -> bool {
@@ -71,6 +77,14 @@ impl Hashes for Keyed {
         }
     }
 
+    #[inline(always)]
+    fn hash_with(&self, words: (u64, u64), key: &str) -> u64 {
+        match self {
+            Keyed::Quick(secret) => secret.of(words, secret.0, key.len()),
+            Keyed::Strong(state) => strong(state, key),
+        }
+    }
+
     fn give_up(&mut self) -> bool {
         let is_quick = matches!(self, Keyed::Quick(_));
         if is_quick {
@@ -110,30 +124,44 @@ fn four(bytes: &[u8]) -> u64 {
         .map_or(0, |b| u64::from(u32::from_le_bytes(*b)))
 }
 
+/// The bytes of a key of up to sixteen as two words, which may overlap. With the key's length
+/// they say every byte of it: two such keys of one length are the same where both words are.
+#[inline(always)]
+pub(super) fn words(key: &[u8]) -> (u64, u64) {
+    let len = key.len();
+    // The last so many bytes of it, which can be some of the first ones too.
+    let last = |many: usize| key.get(len - many..).unwrap_or_default();
+    match len {
+        0 => (0, 0),
+        1..=3 => {
+            let at = |i: usize| key.get(i).map_or(0, |b| u64::from(*b));
+            (at(0) | at(len / 2) << 8 | at(len - 1) << 16, 0)
+        }
+        4..=7 => (four(key), four(last(4))),
+        _ => (eight(key), eight(last(8))),
+    }
+}
+
 impl Secret {
     #[inline(always)]
     fn hash(&self, key: &[u8]) -> u64 {
         let Secret(first, second) = *self;
         let len = key.len();
-        // The last so many bytes of it, which can be some of the first ones too.
-        let last = |many: usize| key.get(len - many..).unwrap_or_default();
+        if len <= 16 {
+            return self.of(words(key), first, len);
+        }
         let mut state = first;
-        let (a, b) = match len {
-            0 => (0, 0),
-            1..=3 => {
-                let at = |i: usize| key.get(i).map_or(0, |b| u64::from(*b));
-                (at(0) | at(len / 2) << 8 | at(len - 1) << 16, 0)
-            }
-            4..=7 => (four(key), four(last(4))),
-            8..=16 => (eight(key), eight(last(8))),
-            _ => {
-                // All but what the last sixteen bytes have the end of.
-                for now in key[..len - 1].chunks_exact(16) {
-                    state = fold(eight(now) ^ second, eight(&now[8..]) ^ state);
-                }
-                (eight(last(16)), eight(last(8)))
-            }
-        };
+        // All but what the last sixteen bytes have the end of.
+        for now in key[..len - 1].chunks_exact(16) {
+            state = fold(eight(now) ^ second, eight(&now[8..]) ^ state);
+        }
+        self.of(words(&key[len - 16..]), state, len)
+    }
+
+    /// The last two words of a key of `len` bytes, with what came of those in front.
+    #[inline(always)]
+    fn of(&self, (a, b): (u64, u64), state: u64, len: usize) -> u64 {
+        let Secret(first, second) = *self;
         fold(fold(a ^ second, b ^ state) ^ first, len as u64 ^ second)
     }
 }

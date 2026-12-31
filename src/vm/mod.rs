@@ -3306,6 +3306,16 @@ impl Host for $Host<'_, '_, '_> {
         made.map_or(NativeLies::AnotherWay, NativeLies::At)
     }
 
+    fn make_room(list: &Value) -> u64 {
+        let Value::List(list) = list else {
+            panic!("machine code asked for room in what is no list");
+        };
+        // Nobody has a list open while a body runs (the machine's own rule, interface 13).
+        let mut list = list.borrow_mut();
+        list.reserve(1);
+        list.items_lie_at()
+    }
+
     fn compares(how: NativeCompare, x: &Value, y: &Value) -> Option<bool> {
         match how {
             NativeCompare::Equal => Some(cmp_eq(x, y)),

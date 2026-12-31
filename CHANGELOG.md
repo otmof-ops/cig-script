@@ -89,6 +89,23 @@ the release does not publish without one (`tests/release_corpus.rs`,
   of its code after up to nine runs. Now the run asks once more at its end. Nobody waits for
   that, and a script that was cut short asks nothing. `cig run --explain-tiers` says so
   (`asked-again`).
+- **A script's first run asks for machine code sooner** (#388, decision 0015, amended): after
+  225,000 steps of its bytecode, some three milliseconds, where it was 590,000. It knows more
+  by then, too, since its first samples lie eight times as close together. Whole first runs of
+  37 programs take 0.96 of the time, `spectral` 0.75 and the longer ones of five everyday
+  scripts 0.85 to 0.97. One that ends just after it asked takes up to 18% longer, once.
+  Where the compiler finds nothing worth its while yet, the run asks again when it has done
+  twice as much as when it asked, and not as when it was answered.
+- **cig's check of its machine code isn't fooled by a sort** (#388, decision 0012, amended). A
+  run times a few thousand steps without its machine code now and then. It held the middle of
+  that to what all of its steps had taken, every sort and every search in them. So a script
+  with much of its time in builtins looked quicker on its bytecode than it is, and had whole
+  runs there. Now the same number of steps with machine code is timed right in front. Of 640
+  runs of ten everyday scripts 20 were on the bytecode to compare, where it was 44.
+- **A key is found by two words** (#388, decision 0044, amended). A map of more than a few keys
+  hashed the key, and then compared it by its length, its last byte and its two halves. A key
+  of eight to sixteen bytes is read once now, as two words, and those are hashed and compared.
+  A key that a write adds is looked for once and not three times.
 - **A sort key, and what `map` and the like are given, become machine code in `cig run`** (#388,
   decision 0004, amended). `people.sort_by(pack(p) => [p.city, p.name])` calls a function that
   counts no step, so cig never found out that it's hot. Now a builtin's calls count. A script
@@ -146,6 +163,7 @@ the release does not publish without one (`tests/release_corpus.rs`,
   constants is put together the same way, and one that grows, `page += "<${x}>"`, gets its
   parts straight behind it. And a body asks once where the value under a
   key of a map lies, for `m[k]`, `m[k] = v`, `m.has(k)`, `m.get(k)` and `m.inc(k)`.
+  It gives a list room for an item, and the body puts the item there.
   Nothing in cig asks for any of this yet; the next CigCompile does.
   `cig-native`'s interface is 18, so machine code that was made for an older one is made
   again.

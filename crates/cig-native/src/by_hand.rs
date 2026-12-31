@@ -338,6 +338,30 @@ pub fn fills(block: u64, items: &[(u8, u64)], shape: Option<u32>) {
     }
 }
 
+/// One item more at the end of the list whose block is at `list`, as a body puts it there. Where
+/// there is no room for it, `room` makes some and gives the address where the items lie from then
+/// on ([`Helpers::make_room`](crate::Helpers::make_room)). Whether it was asked. The caller has
+/// counted a holder for the list and for the item, and nobody has the list open.
+pub fn pushes(list: u64, (tag, word): (u8, u64), room: impl FnOnce() -> u64) -> bool {
+    let list = list as usize as *mut u8;
+    // SAFETY: the block lies as `mod@block` says a list's does. There is room for an item
+    // behind the last one, or `room` has made it.
+    unsafe {
+        let len = list.byte_add(block::LIST_LEN).cast::<usize>();
+        let n = len.read();
+        let is_full = n >= list.byte_add(block::LIST_ROOM).cast::<usize>().read();
+        let first = match is_full {
+            true => room() as usize as *mut u8,
+            false => list.byte_add(block::LIST_ITEMS).cast::<*mut u8>().read(),
+        };
+        let at = first.byte_add(n * value::SIZE);
+        at.byte_add(value::TAG).write(tag);
+        at.byte_add(value::PAYLOAD).cast::<u64>().write(word);
+        len.write(n + 1);
+        is_full
+    }
+}
+
 /// Register `reg` of the function whose `R(0)` is at `r0` gets the value of `tag`
 /// whose word is `word`, and is its holder. What it held owns nothing.
 pub fn puts(r0: *mut u8, reg: usize, (tag, word): (u8, u64)) {

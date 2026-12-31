@@ -51,6 +51,12 @@ A builtin puts the call's position into its error, and here nobody knows it: the
 
 A map may have a function of its own under `has`, `get` or `inc`. `how` says for what the body asks, and the answer is `NOT_BY_KEY` then. That's an address where no value lies.
 
+### 6. Room for one item more (2026-12-31)
+
+`xs.push(x)` is machine code's where the list has room: the item goes behind the last one, and there is one more. Where there's no room it was a request for the whole instruction. The list and the item went to the frame, the VM looked for the method and pushed, and the body asked everything about the list anew: some 330 machine instructions with the memory. A list that begins empty has no room at its first item, and a script that sorts things into groups makes thousands of those.
+
+`make_room(ctx, list)` makes the room as the runtime's own `push` does, for four items at the least and for as many again as there are, and says where the items lie then. The body puts the item there itself. So there's one way on, whether there was room or not, and nothing that the body knows is lost but where the items lay.
+
 ## How it's held
 
 - A generated test calls each of the 109 with values of every kind in every place, 115,000 calls. Each value has the one holder it needs. Afterwards each has it still, and what comes back has one of its own. One that isn't said to change what it's called on leaves every argument as it was.

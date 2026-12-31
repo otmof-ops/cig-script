@@ -414,7 +414,7 @@ pub struct Helpers {
     /// map with a shape has keys. It is held once, by whoever asked, who fills it
     /// ([`mod@block`](crate::block) says what is written, and in which order).
     ///
-    /// **This and the four after it ask nothing of the frame.** They take memory
+    /// **This and those after it ask nothing of the frame.** They take memory
     /// or give it back, run no instruction and raise no error. So a register's
     /// number is in none of their arguments, the host does not stand at the
     /// record on top for them ([`Host::stand`]), and nothing has to be in the
@@ -511,6 +511,18 @@ pub struct Helpers {
     /// This one asks nothing of the frame either, lets go of nothing and runs none of a
     /// script's code.
     pub at_key: native!(fn(ctx: *mut Context, how: u32, map: u64, key: u64) -> u64),
+    /// Offset 192. `make_room(ctx, list)`: the list whose block is at `list` gets room for one
+    /// item more, or for many. What comes back is the address where its items lie from here on.
+    /// They stay the same, and so does how many there are. The body puts the new one behind them
+    /// and says that there is one more, as it does by itself where there was room.
+    ///
+    /// Somebody holds the list, and nobody has it open: that holds of every list while a body
+    /// runs. How much room it gets is the runtime's to say. A list that grows by an item at a
+    /// time isn't moved for each.
+    ///
+    /// This one asks nothing of the frame either, and runs none of a script's code. A panic in
+    /// it ends the process, since what it gives is an address that the body writes to.
+    pub make_room: native!(fn(ctx: *mut Context, list: u64) -> u64),
 }
 
 /// What [`Helpers::look`] found, as it answers.
@@ -569,6 +581,7 @@ const _: () = {
     assert!(core::mem::offset_of!(Helpers, compares) == layout::HELPERS_COMPARES);
     assert!(core::mem::offset_of!(Helpers, builtin) == layout::HELPERS_BUILTIN);
     assert!(core::mem::offset_of!(Helpers, at_key) == layout::HELPERS_AT_KEY);
+    assert!(core::mem::offset_of!(Helpers, make_room) == layout::HELPERS_MAKE_ROOM);
 
     // Every helper by name, with no `..`, as the context's fields are.
     const _: fn(&Helpers) = |it| {
@@ -597,6 +610,7 @@ const _: () = {
             compares: _,
             builtin: _,
             at_key: _,
+            make_room: _,
         } = it;
     };
 };
@@ -827,6 +841,11 @@ pub trait Host {
     /// ([`Helpers::at_key`]).
     fn at_key(_how: ByKey, _map: &Self::Value, _key: &Self::Value) -> Lies<Self::Value> {
         Lies::AnotherWay
+    }
+    /// The list `list` has room for one item more: the address where its items lie
+    /// ([`Helpers::make_room`]).
+    fn make_room(_list: &Self::Value) -> u64 {
+        none_to_give("room in a list")
     }
     /// What the builtin that `which` names gives for these arguments, which it is lent
     /// ([`Helpers::builtin`]). An error stays with the host until the body has returned: the
@@ -1314,6 +1333,7 @@ macro_rules! helpers_of {
             compares: glue::compares_c::<$host>,
             builtin: glue::builtin_c::<$host>,
             at_key: glue::at_key_c::<$host>,
+            make_room: glue::make_room_c::<$host>,
         }
     };
 }
@@ -2189,6 +2209,20 @@ mod glue {
                 };
             });
             lies
+        }
+    }
+
+    native! {
+        /// The glue for `Host::make_room`.
+        pub(super) unsafe fn make_room_c<H: Host>(_ctx: *mut Context, list: u64) -> u64 {
+            let list = Given::of(u32::from(value::LIST), list);
+            an_address(|| {
+                // As in `let_go_c`: no body knows the values of such a host.
+                assert!(value::is_laid_out::<H::Value>(), "a value of another host's");
+                // SAFETY: as in `compares_c`: a list that somebody holds for as long as this
+                // runs. The host is lent it, and it is not dropped here.
+                H::make_room(unsafe { &*core::ptr::from_ref(&list).cast::<H::Value>() })
+            })
         }
     }
 

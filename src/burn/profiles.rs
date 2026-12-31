@@ -562,13 +562,14 @@ const ASKING_A_BYTE: u64 = 1_500;
 /// all together, 61 in the median one.
 const A_STEP: u64 = 50;
 
-/// What the steps of one count of a sample take, by a run's own clock
-/// ([`paces::worked`](super::paces::worked)): nanoseconds of a processor at 4.3 GHz, and on
-/// Windows cycles.
-pub(crate) const A_COUNT: u64 = match cfg!(windows) {
-    true => feedback::QUANTUM * A_STEP,
-    false => feedback::QUANTUM * A_STEP * 10 / 43,
-};
+/// What a run's samples count when it asks for the first time, where the compiler has a
+/// processor to itself: 225,000 steps of its bytecode, some three milliseconds.
+///
+/// What the question takes is that processor's time, so [`asks_after`] says nothing here. It's a
+/// measured number (decision 0015, section 2). A run that asks after 75,000 or 150,000 steps
+/// gets no machine code from some scripts, since what has run of them by then wouldn't pay for
+/// it, and has to ask again. One that asks after 600,000 has waited for nothing.
+pub(crate) const ASKS_BESIDE_AFTER: u64 = 110;
 
 /// The samples of its bytecode a run takes before it asks a compiler while it
 /// still runs (decision 0015), for a script of `bytes`.

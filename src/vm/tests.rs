@@ -15451,7 +15451,6 @@ fn asking_beside(
     let mut i = interp();
     i.asks = Some(Asks {
         first: 4,
-        a_count: 0,
         alone: 0,
         a_try: 0,
         built: None,
@@ -15539,7 +15538,6 @@ fn a_run_says_which_functions_it_has_a_frame_of_when_it_asks() {
     let mut i = interp();
     i.asks = Some(Asks {
         first: 1,
-        a_count: 0,
         alone: 0,
         a_try: 0,
         built: None,
@@ -16097,7 +16095,6 @@ fn refused_marked_by(
             let mut i = interp();
             i.asks = Some(Asks {
                 first: u64::MAX,
-                a_count: 0,
                 alone: 0,
                 a_try: 0,
                 built: Some(built),

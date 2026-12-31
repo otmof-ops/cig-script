@@ -579,3 +579,45 @@ fn the_value_under_a_key_lies_where_the_map_has_it() {
     assert_eq!(at_key(ByKey::Item, &key, &key), Err("another way"));
     assert_eq!(at_key(ByKey::Item, &on, &Value::Int(1)), Err("another way"));
 }
+
+/// Machine code asks for room in a list and puts the item there itself. The items stay as they
+/// were, a list that grows by one at a time asks seldom, and nothing is left behind.
+#[test]
+fn a_list_gets_room_for_an_item_that_machine_code_puts_there() {
+    use cig_native::{by_hand, value as laid};
+    let before = crate::drops::alive();
+    for n in [0usize, 1, 3, 4, 5, 100] {
+        // With no room behind them.
+        let mut items = crate::value::new_list(n);
+        for i in 0..n {
+            let Some(items) = crate::value::List::get_mut(&mut items) else {
+                panic!("nobody else holds it")
+            };
+            items.push(Value::list(vec![Value::Int(i as i64)]));
+        }
+        let list = Value::List(items);
+        let was = list.repr();
+        let Value::List(held) = &list else {
+            unreachable!()
+        };
+        // The block's address has a holder of its own, as a register's has.
+        let block = crate::value::List::given_up(held.clone());
+        let mut asked = 0;
+        for more in 0..200u64 {
+            let room = || <BodyHost<'_, '_, '_> as Host>::make_room(&list);
+            asked += u32::from(by_hand::pushes(block, (laid::INT, more), room));
+            assert_eq!(held.borrow().len() as u64, n as u64 + more + 1);
+        }
+        assert!((2..=8).contains(&asked), "{asked} times for 200 items");
+        let numbers: Vec<String> = (0..200).map(|i| i.to_string()).collect();
+        let was = was.strip_prefix('[').and_then(|w| w.strip_suffix(']'));
+        let was = was.expect("a list");
+        let comma = if n == 0 { "" } else { ", " };
+        assert_eq!(list.repr(), format!("[{was}{comma}{}]", numbers.join(", ")));
+        let mut register = Value::Null;
+        let at = std::ptr::from_mut(&mut register).cast();
+        by_hand::puts(at, 0, (laid::LIST, block));
+        assert!(matches!(&register, Value::List(it) if crate::value::List::ptr_eq(it, held)));
+    }
+    assert_eq!(crate::drops::alive(), before);
+}

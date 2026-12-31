@@ -2617,16 +2617,15 @@ fn asks_while_it_runs(
     if path == Some(crate::pace::Path::Bytecode) {
         return None;
     }
-    use crate::burn::profiles::asks_after;
+    use crate::burn::profiles::{asks_after, ASKS_BESIDE_AFTER};
     let costs = asks_after(bytes);
     let times = if built.is_none() { 1 } else { HAS_SOME };
     Some(crate::vm::asking::Asks {
         // The compiler reads the whole script. With a processor of its own that's no time of the
         // run's, which would only wait for its code the longer.
-        first: asks_after(0).saturating_mul(times),
-        a_count: match std::env::var_os(crate::cherry::ONE_BY_ONE_ENV) {
-            None => crate::burn::profiles::A_COUNT,
-            Some(_) => 0,
+        first: match built {
+            None => ASKS_BESIDE_AFTER,
+            Some(_) => asks_after(0).saturating_mul(HAS_SOME),
         },
         alone: costs.saturating_mul(times),
         a_try: costs.saturating_mul(crate::vm::trying::BUDGET),
@@ -3876,7 +3875,6 @@ fn run_source_inner(
                 interp.arm_samples((late.every, apart), program, hash);
                 interp.asks = Some(crate::vm::asking::Asks {
                     first: late.first,
-                    a_count: 0,
                     alone: 0,
                     a_try: 0,
                     built: None,

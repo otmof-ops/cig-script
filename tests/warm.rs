@@ -44,21 +44,17 @@ use std::time::{Duration, Instant};
 mod corpus_run;
 use corpus_run::{sandboxed, Tin};
 
-/// `sum` turns its loop 250,000 times: 500,000 steps in one run.
+/// `sum` turns its loop 100,000 times: 200,000 steps in one run, and a run asks after 225,000.
 const HOT: &str =
-    "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(250000)\n";
+    "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(100000)\n";
 
 /// The same with another count: another text, so another module.
 const HOT_TOO: &str =
-    "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(250001)\n";
+    "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(100001)\n";
 
 /// `sum` takes 120,000 steps in one run: enough for a script this short.
 const MILD: &str =
     "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(60000)\n";
-
-/// Its time is in a builtin: each of its 90,000 steps takes as long as many of [`HOT`]'s. By its
-/// steps it's over before it would ask a compiler.
-const HEAVY: &str = "pull long(n) {\n  stick text = \"a-b \".repeat(300)\n  roll t = 0\n  for i in 0..n {\n    t += text.replace(\"-\", \"+\").len()\n  }\n  snuff t\n}\nexhale long(30000)\n";
 
 /// No function of it takes a sample.
 const COLD: &str = "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(10)\n";
@@ -169,8 +165,7 @@ impl Place {
             .args(args)
             .env("PATH", self.at("path"))
             .env("CIG_INTERNAL_WARM_LOG", self.at("warm-log"))
-            // By its clock a run of a test's build would ask as soon as it has begun, and these
-            // tests count what a compiler is asked, in order.
+            // These tests count what a compiler is asked, in order.
             .env("CIG_INTERNAL_ONE_BY_ONE", "1")
             .env_remove("CIG_PROFILE")
             .env_remove("CIG_WARM")
@@ -213,7 +208,7 @@ impl Place {
     fn run_with(&self, vars: &[(&str, &str)]) -> Output {
         let mut all = vec![("CIG_WARM", "wait")];
         all.extend_from_slice(vars);
-        self.run_of("s.cig", "31249875000\n", &all)
+        self.run_of("s.cig", "4999950000\n", &all)
     }
 
     /// Two runs that settle the kept profile of `s.cig` and ask nothing.
@@ -557,11 +552,11 @@ fn the_second_sampled_run_of_a_settled_script_starts_one_process_and_later_runs_
     let starts = place.processes();
     fs::write(place.at("s.cig"), HOT_TOO).expect("the script");
     place.good_stand_in(&stopping(HOT_TOO));
-    place.run_of("s.cig", "31250125000\n", &[("CIG_WARM", "wait")]);
+    place.run_of("s.cig", "5000050000\n", &[("CIG_WARM", "wait")]);
     assert_eq!(place.processes(), starts);
-    place.run_of("s.cig", "31250125000\n", &[("CIG_WARM", "wait")]);
+    place.run_of("s.cig", "5000050000\n", &[("CIG_WARM", "wait")]);
     assert_eq!(place.processes(), starts + 1, "{:?}", place.ended());
-    place.run_of("s.cig", "31250125000\n", &[("CIG_WARM", "wait")]);
+    place.run_of("s.cig", "5000050000\n", &[("CIG_WARM", "wait")]);
     assert_eq!(place.processes(), starts + 1);
     assert_eq!(place.entries().len(), 2, "one entry a module");
 }
@@ -655,7 +650,7 @@ fn a_run_that_gains_nothing_starts_nothing_and_writes_nothing() {
     // control at the end shows the same place asks without them.
     let place = Place::new(HOT);
     place.good_stand_in(&stopping(HOT));
-    let hot = "31249875000\n";
+    let hot = "4999950000\n";
     // The setting off, by the variable in each of its words and by the
     // config.
     for off in ["0", "off", "false", "OFF"] {
@@ -792,7 +787,7 @@ fn a_compiler_that_only_path_names_is_never_started_unasked() {
         &place.answer(&stopping(HOT_TOO)),
     );
     fs::write(place.at("s.cig"), HOT_TOO).expect("the script");
-    let too = "31250125000\n";
+    let too = "5000050000\n";
     place.run_of("s.cig", too, &[("CIG_WARM", "wait")]);
     place.run_of("s.cig", too, &[("CIG_WARM", "wait")]);
     assert_eq!(place.processes(), 1, "{:?}", place.ended());
@@ -939,7 +934,7 @@ fn cigs_own_places_are_the_executables_folder_then_the_two_homes() {
             )
             .output()
             .expect("cig runs");
-        assert_eq!(text(&out.stdout), "31249875000\n", "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), "4999950000\n", "{}", text(&out.stderr));
     }
     assert_eq!(place.ended(), ["Kept"]);
     assert_eq!(place.lines("started-beside").len(), 3);
@@ -1187,7 +1182,7 @@ fn two_runs_at_once_start_at_most_one_compiler() {
         .collect();
     for run in runs {
         let out = run.wait_with_output().expect("cig ends");
-        assert_eq!(text(&out.stdout), "31249875000\n", "{}", text(&out.stderr));
+        assert_eq!(text(&out.stdout), "4999950000\n", "{}", text(&out.stderr));
         assert_eq!(text(&out.stderr), "");
     }
     // More than one run asked (each one, on a machine that is not
@@ -1221,7 +1216,7 @@ fn two_runs_at_once_start_at_most_one_compiler() {
 fn a_process_that_finds_another_at_work_ends_at_once_and_a_later_run_asks_again() {
     let place = Place::new(HOT);
     fs::write(place.at("t.cig"), HOT_TOO).expect("the other script");
-    let too = "31250125000\n";
+    let too = "5000050000\n";
     place.settle();
     for _ in 0..2 {
         place.run_of("t.cig", too, &[("CIG_WARM", "0")]);
@@ -1368,7 +1363,7 @@ fn a_script_changed_while_it_is_compiled_keeps_an_entry_of_the_module_that_was_r
     let stats = place.at("native-stats");
     let ran = place.run_of(
         "s.cig",
-        "31250125000\n",
+        "5000050000\n",
         &[
             ("CIG_WARM", "0"),
             ("CIG_INTERNAL_NATIVE_STATS", stats.to_str().expect("utf-8")),
@@ -1475,7 +1470,7 @@ fn an_empty_answer_removes_an_entry_whose_losses_the_profile_holds() {
 #[test]
 fn the_run_that_asks_is_byte_for_byte_the_run_that_does_not() {
     // A script that says something, burns a file, and has a hot loop.
-    let source = "exhale \"RAN\"\nburn {\n  fs.write_text(\"made.txt\", \"x\")\n}\npull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(250000)\n";
+    let source = "exhale \"RAN\"\nburn {\n  fs.write_text(\"made.txt\", \"x\")\n}\npull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(100000)\n";
     let dir = tempfile::tempdir().expect("tempdir");
     let script = dir.path().join("s.cig");
     fs::write(&script, source).expect("the script");
@@ -1524,7 +1519,7 @@ fn the_run_that_asks_is_byte_for_byte_the_run_that_does_not() {
     let (first_plain, second_plain, started) = runs("0");
     assert_eq!(started, 0);
     assert!(
-        second_asking.contains("RAN\n31249875000\n"),
+        second_asking.contains("RAN\n4999950000\n"),
         "{second_asking}"
     );
     assert_eq!(first_asking, first_plain);
@@ -1583,7 +1578,7 @@ fn the_run_does_not_wait_and_nothing_holds_its_output_open() {
     let status = run.wait().expect("ends");
     let took = began.elapsed();
     assert!(status.success());
-    assert_eq!((said.as_str(), errors.as_str()), ("31249875000\n", ""));
+    assert_eq!((said.as_str(), errors.as_str()), ("4999950000\n", ""));
     assert!(
         took < plain + Duration::from_secs(4),
         "the run and its pipes took {took:?}, and {plain:?} with nothing to start"
@@ -2413,7 +2408,7 @@ fn a_lock_the_caller_holds_on_a_descriptor_is_free_when_the_run_ends() {
         .output()
         .expect("the job runs");
     assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
-    assert_eq!(text(&run.stdout), "31249875000\n");
+    assert_eq!(text(&run.stdout), "4999950000\n");
     // The process the run left behind is at work on its compiler.
     wait_for(&place.at("reached"), "the compiler");
     assert_eq!(place.processes(), 1);
@@ -2667,7 +2662,7 @@ fn the_process_a_run_leaves_behind_shows_as_cig_and_says_what_it_does() {
 
 // ----- native code in the run that asked for it (decision 0015) -----
 
-/// `sum` turns its loop two million times, where a run asks after 600,000 steps at the latest.
+/// `sum` turns its loop two million times, where a run asks after 225,000 steps.
 const LONG: &str =
     "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(2000000)\n";
 
@@ -2719,14 +2714,15 @@ fn a_run_that_goes_on_has_its_native_code_before_it_ends() {
     assert_eq!(said["timing"]["held_to"], "beginning", "{said}");
 }
 
-/// `sum` asks after 36 samples. By the end `rest` has had five and no other question was due.
+/// `sum` asks after 225,000 steps. By the end `rest` has taken 70,000, and no other question was
+/// due: it begins right behind a look for something new, and is over before the next one.
 const LATER: &str =
     "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\n\
      pull rest(n) {\n  roll t = 1\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\n\
-     exhale sum(310000) + rest(45000)\n";
+     exhale sum(180000) + rest(35000)\n";
 
 /// What [`LATER`] prints.
-const LATER_SAYS: &str = "49062322501\n";
+const LATER_SAYS: &str = "16812392501\n";
 
 #[test]
 fn a_run_asks_once_more_at_its_end_for_what_turned_warm_since_it_asked() {
@@ -2749,38 +2745,6 @@ fn a_run_asks_once_more_at_its_end_for_what_turned_warm_since_it_asked() {
     let out = place.cig(&args, &[("CIG_WARM", "wait")]);
     assert_eq!(tiers_object(&out)["native"]["why"], "loaded");
     assert_eq!(place.processes(), 2);
-}
-
-/// A run asks when it has taken as long as a question will, and its clock says that too
-/// (decision 0015, section 2). It asks no more often for it: the next question comes when as
-/// much has been taken again, by the same measure, and that's so with a compiler that never has
-/// an answer.
-#[test]
-fn a_run_whose_steps_are_heavy_asks_by_its_clock() {
-    let run = |by_steps: bool, answers: bool| {
-        let place = Place::new(HEAVY);
-        match answers {
-            true => place.good_stand_in(&stopping(HEAVY)),
-            false => place.stand_in(&print(&versions(true)), "exit 1"),
-        }
-        let args = ["run", "--explain-tiers", "--json", "s.cig"];
-        let mut command = place.command(&args, &[("CIG_WARM", "wait")]);
-        if !by_steps {
-            command.env_remove("CIG_INTERNAL_ONE_BY_ONE");
-        }
-        let out = command.output().expect("cig runs");
-        assert!(text(&out.stdout).starts_with("36000000\n"), "{out:?}");
-        let said = tiers_object(&out);
-        let asked = said["native"]["asked"].as_array().map_or(0, Vec::len);
-        (asked, said)
-    };
-    let (asked, said) = run(true, true);
-    assert_eq!(asked, 0, "{said}");
-    let (asked, said) = run(false, true);
-    assert!((1..=4).contains(&asked), "{asked}: {said}");
-    assert_eq!(said["native"]["why"], "came", "{said}");
-    let (asked, said) = run(false, false);
-    assert!((1..=8).contains(&asked), "{asked}: {said}");
 }
 
 /// What it asks about then has each function in it that took a sample at all. `few` has two or
@@ -2811,7 +2775,7 @@ fn the_question_at_the_end_has_what_took_a_sample_or_two() {
 }
 
 /// A loop that only calls what is hot, `turns` times: three steps a turn, and 203 in what it
-/// calls. The run asks at some 2,900 turns, and the loop has a sample or two at the end.
+/// calls. The run asks at some 1,100 turns, and the loop has a sample or two at the end.
 fn calls_only(turns: u32) -> String {
     format!(
         "pull step(n) {{\n  roll t = 0\n  for i in 0..100 {{\n    t += i\n  }}\n  snuff t + n\n}}\n\
@@ -2828,7 +2792,7 @@ fn a_run_whose_bytecode_calls_machine_code_all_the_time_asks_for_the_caller() {
     // How many processes there were behind each of four runs. The second one makes all of the
     // calls into machine code, more than any before it. That's another profile, and the third
     // agrees with it.
-    for (turns, asked) in [(9_000, [2, 2, 3, 3]), (6_000, [1, 1, 2, 2])] {
+    for (turns, asked) in [(9_000, [2, 2, 3, 3]), (4_500, [1, 1, 2, 2])] {
         let source = calls_only(turns);
         let place = Place::new(&source);
         place.good_stand_in(&stopping(&source));
@@ -2864,8 +2828,8 @@ fn nobody_asks_once_more_with_the_setting_off_or_where_no_profile_can_be_kept() 
 /// [`LATER`], but that it goes on until the compiler it asked has begun, and does `more` after
 /// it has printed.
 fn later_until_it_began(more: &str) -> String {
-    let last = "exhale sum(310000) + rest(45000)\n";
-    let waits = "stick first = sum(310000)\nwhile not fs.exists(\"began\") { time.sleep_ms(1) }\nexhale first + rest(45000)\n";
+    let last = "exhale sum(180000) + rest(35000)\n";
+    let waits = "stick first = sum(180000)\nwhile not fs.exists(\"began\") { time.sleep_ms(1) }\nexhale first + rest(35000)\n";
     let script = LATER.replace(last, waits) + more;
     assert!(script.contains("began"));
     script
@@ -3086,7 +3050,7 @@ pull second(n) {
   snuff t
 }
 roll s = 0
-for k in 0..33 { s += first(10000) }
+for k in 0..14 { s += first(10000) }
 for k in 0..25 { s += second(10000) }
 exhale s
 ";
@@ -3440,7 +3404,7 @@ impl Place {
         all.extend_from_slice(vars);
         let out = self.cig(&["run", "--engine", "vm", "--explain-tiers", "s.cig"], &all);
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-        assert_eq!(text(&out.stdout), "31249875000\n");
+        assert_eq!(text(&out.stdout), "4999950000\n");
         let said = tiers(&out);
         assert_eq!(said[0], "tiers of s.cig, this run:", "{said:?}");
         said
@@ -3521,7 +3485,7 @@ fn explain_tiers_says_of_each_run_what_that_run_was() {
             "tiers of s.cig, this run:".to_string(),
             "  engine: the bytecode VM: `--engine vm` asks for it, and this run lowered the script itself and kept the module.".to_string(),
             "  native code: none yet: the profile has not settled. This is the first run that kept one, and a compiler is asked when a later run agrees with it.".to_string(),
-            "  sum (line 1): about 500,000 steps on the bytecode.".to_string(),
+            "  sum (line 1): about 200,000 steps on the bytecode.".to_string(),
             "  next: the module is kept, so the next run starts on the VM without lowering anything.".to_string(),
             "  next: this run kept a first profile of the script; when a later run agrees with it, cig-cherry is asked what pays.".to_string(),
         ]
@@ -3539,7 +3503,7 @@ fn explain_tiers_says_of_each_run_what_that_run_was() {
             "tiers of s.cig, this run:",
             "  engine: the bytecode VM, on the module the tin keeps for this text (an earlier run made it).",
             "  native code: none in this run: every step of it ran on the bytecode.",
-            "  sum (line 1): about 500,000 steps on the bytecode.",
+            "  sum (line 1): about 200,000 steps on the bytecode.",
             "  next: two runs agree now, so cig-cherry was asked and this run waited for it (warm = wait): where something pays, the next run finds it compiled.",
         ]
     );
@@ -3558,7 +3522,7 @@ fn explain_tiers_says_of_each_run_what_that_run_was() {
     );
     assert_eq!(third[3], "  its timing: whether it is faster is being timed: 0 of 3 runs so far, held to the script's runs from before it was there.");
     assert_eq!(third[4], "  the top level (line 1): no sample fell on its bytecode; its native code was loaded and counted no step.");
-    assert_eq!(third[5], "  sum (line 1): about 500,000 steps on the bytecode; its native code was loaded and counted no step.");
+    assert_eq!(third[5], "  sum (line 1): about 200,000 steps on the bytecode; its native code was loaded and counted no step.");
     assert_eq!(place.processes(), 1, "the third run asks nothing");
     // The same as one object on standard output, after the run's own.
     let out = place.cig(
@@ -3581,7 +3545,7 @@ fn explain_tiers_says_of_each_run_what_that_run_was() {
     let stdout = text(&out.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines.len(), 3, "{stdout}");
-    assert_eq!(lines[0], "31249875000");
+    assert_eq!(lines[0], "4999950000");
     assert!(lines[1].starts_with("{\"run\":"), "{stdout}");
     let object = tiers_object(&out);
     assert_eq!(object["script"], "s.cig");
@@ -3611,10 +3575,10 @@ fn explain_tiers_says_of_each_run_what_that_run_was() {
     // This run is checked. Now and then it goes without its native code for some thousand steps,
     // and takes no sample meanwhile (decision 0017, section 6). How often that is hangs on how
     // fast the machine is. But for each it has five times as many steps for itself, so most of
-    // its 500,000 steps are in its samples on any.
+    // its 200,000 steps are in its samples on any.
     let samples = object["functions"][1]["samples"].as_u64();
     let samples = samples.expect("a number");
-    assert!((128..=246).contains(&samples), "{samples}");
+    assert!((50..=98).contains(&samples), "{samples}");
     assert_eq!(object["functions"][1]["body"], "loaded");
     assert_eq!(object["next"], serde_json::json!([]));
     // Native code turned off for one run: it is there, and not used.
@@ -3629,7 +3593,7 @@ fn explain_tiers_says_of_each_run_what_that_run_was() {
         &["run", "--explain-tiers", "s.cig"],
         &[("CIG_WARM", "wait")],
     );
-    assert_eq!(text(&out.stdout), "31250125000\n");
+    assert_eq!(text(&out.stdout), "5000050000\n");
     let edited = tiers(&out);
     assert_eq!(
         edited[1],
@@ -3759,7 +3723,7 @@ fn explain_tiers_says_what_a_compiler_made_of_the_script() {
         place.why(),
         [
             "s.cig: what cig-cherry 0.0.0 makes of the profile its runs kept. The numbers are machine instructions a run.",
-            "  sum (line 1): at least 260,000 steps in one run; native code would save about 10 and cost 0 to carry: left out, it does not save 1.57 times what it carries.",
+            "  sum (line 1): at least 130,000 steps in one run; native code would save about 10 and cost 0 to carry: left out, it does not save 1.57 times what it carries.",
             "  the script: its native code would save about 0 and carry 170,000, against 6.3 million to compile it once: that does not pay, so nothing is compiled.",
             "  now: a run has asked this compiler about this profile already, and nothing was kept; no run asks again until the profile or the compiler changes.",
         ]
@@ -3835,7 +3799,7 @@ fn explain_tiers_says_what_a_compiler_made_of_the_script() {
         lost[2].contains(" by cig-cherry 0.0.0, from another profile than the one kept now (a file somebody named, or the kept one before it changed). In this run "),
         "{lost:?}"
     );
-    assert_eq!(lost[4], "  sum (line 1): about 500,000 steps on the bytecode; its native code was loaded and counted no step; from earlier runs the profile holds against it 1 build of it that lost, 1 way in that closed.");
+    assert_eq!(lost[4], "  sum (line 1): about 200,000 steps on the bytecode; its native code was loaded and counted no step; from earlier runs the profile holds against it 1 build of it that lost, 1 way in that closed.");
     assert_eq!(lost[5], "  next: two runs agree now, so cig-cherry was asked and this run waited for it (warm = wait): where something pays, the next run finds it compiled.");
     assert_eq!(place.processes(), 2, "{:?}", place.ended());
 }
@@ -3958,7 +3922,7 @@ fn explain_tiers_says_why_the_tree_walker_ran_a_script() {
 fn a_run_with_explain_tiers_is_the_run_without_it() {
     // A script that says something, burns a file, and has a hot loop;
     // and one that fails after it burned.
-    let good = "exhale \"RAN\"\nburn {\n  fs.write_text(\"made.txt\", \"x\")\n}\npull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(250000)\n";
+    let good = "exhale \"RAN\"\nburn {\n  fs.write_text(\"made.txt\", \"x\")\n}\npull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(100000)\n";
     let bad = format!("{good}exhale 1 % 0\n");
     for (source, status) in [(good, 0), (bad.as_str(), 1)] {
         let run = |explain: bool| {
@@ -4023,7 +3987,7 @@ fn explain_tiers_has_a_sentence_for_a_stream_and_for_a_dry_run() {
         drop(stdin);
         let out = child.wait_with_output().expect("cig ends");
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-        assert_eq!(text(&out.stdout), "31249875000\n");
+        assert_eq!(text(&out.stdout), "4999950000\n");
         tiers(&out)
     };
     for _ in 0..3 {
@@ -4104,7 +4068,7 @@ fn why_says_what_the_compiler_makes_of_the_kept_profile_and_changes_no_file() {
         said,
         [
             "s.cig: what cig-cherry 0.0.0 makes of the profile its runs kept. The numbers are machine instructions a run.",
-            "  sum (line 1): at least 260,000 steps in one run; native code would save about 12 million and cost 8,600 to carry: compiled.",
+            "  sum (line 1): at least 130,000 steps in one run; native code would save about 12 million and cost 8,600 to carry: compiled.",
             "  now: native code from this compiler is kept for it: whether it is faster is being timed: 0 of 3 runs so far, held to the script's runs from before it was there.",
         ]
     );
@@ -4343,7 +4307,7 @@ impl Place {
         ];
         let out = self.cig(&args, &all);
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-        assert!(text(&out.stdout).starts_with("31249875000\n"));
+        assert!(text(&out.stdout).starts_with("4999950000\n"));
         let object = tiers_object(&out);
         let why = object["native"]["why"].as_str().expect("a word");
         (object["timing"].clone(), why.to_string())
@@ -4471,7 +4435,7 @@ fn a_script_that_was_slower_with_its_native_code_runs_without_until_something_ch
         assert_eq!(said[3], format!("  its timing: {slower}"));
         assert_eq!(
             said[4],
-            "  sum (line 1): about 500,000 steps on the bytecode."
+            "  sum (line 1): about 200,000 steps on the bytecode."
         );
         assert_eq!(said.len(), 5, "{said:?}");
     }

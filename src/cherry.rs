@@ -2695,9 +2695,8 @@ fn known_unasked(
     )
 }
 
-/// A test's own: a run asks by its steps alone and never by its clock, and nobody is asked
-/// anything before it's known who that is. So it does the same on any machine and in any build,
-/// one thing after the other.
+/// A test's own: nobody is asked anything before it's known who that is. So a compiler is asked
+/// one thing after the other, on any machine.
 pub(crate) const ONE_BY_ONE_ENV: &str = "CIG_INTERNAL_ONE_BY_ONE";
 
 /// What a compiler says to a question: a section of machine code and its report.
