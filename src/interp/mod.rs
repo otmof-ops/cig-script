@@ -151,7 +151,7 @@ pub struct Interp {
     pub script_path: Option<std::path::PathBuf>,
     /// The bytecode VM's register vectors, kept between two runs of it
     /// (each callback from a builtin into a compiled function is one).
-    pub(crate) vm_regs: Option<crate::vm::Regs>,
+    pub(crate) vm_regs: Vec<crate::vm::Regs>,
     /// Registers for the functions that builtins call back.
     pub(crate) vm_windows: crate::vm::Windows,
     /// The process ends when this interpreter's run is over
@@ -218,6 +218,7 @@ impl Drop for Interp {
 
 impl Interp {
     pub fn new(kernel: Kernel) -> Self {
+        crate::value::texts_are_judged();
         let prelude = Scope::root();
         for (name, value) in crate::stdlib::prelude() {
             prelude.force_declare(name, value, false);
@@ -252,7 +253,7 @@ impl Interp {
             chain_stack: Vec::new(),
             recs: Vec::new(),
             script_path: None,
-            vm_regs: None,
+            vm_regs: Vec::new(),
             vm_windows: Default::default(),
             last: false,
             recordings: None,
@@ -562,7 +563,14 @@ impl Interp {
     /// What the run was armed with: the steps that a sample's count stands for, the program's
     /// address and its module's hash. `None` for a run that was never armed.
     pub(crate) fn sampling(&self) -> Option<(u64, usize, [u8; 32])> {
-        (self.quantum != 0).then_some((self.quantum, self.sampled, self.sampled_module))
+        self.takes_samples()
+            .then_some((self.quantum, self.sampled, self.sampled_module))
+    }
+
+    /// The run was armed with samples, so it keeps a profile.
+    #[inline(always)]
+    pub(crate) fn takes_samples(&self) -> bool {
+        self.quantum != 0
     }
 
     /// The count at which the next sample is due: `u64::MAX` for none.

@@ -119,6 +119,7 @@ fn the_wall_names_only_tests_that_exist() {
         "tests/hops.rs",
         "tests/pack.rs",
         "tests/registry.rs",
+        "tests/large_values.rs",
         "src/burn/journal.rs",
         "src/burn/tin.rs",
     ] {

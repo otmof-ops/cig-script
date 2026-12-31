@@ -11,9 +11,9 @@
 //! leave behind what the runtime needs to find out about the call later, where
 //! it ever looks:
 //!
-//! - **A record of one word.** The body that is entered moves [`Context::top`]
-//!   on to the next record and writes there [`NEW`] with the pc of the call
-//!   ([`Frame::marks`]). All else is said by the function that makes the call,
+//! - **A record of one word.** Whoever makes the call writes [`NEW`] with the pc of
+//!   the call into the record behind its own ([`Frame::marks`]), beside what
+//!   the function is given. All else is said by the function that makes the call,
 //!   and by its registers: which one it calls, where that one's registers are,
 //!   how deep it is. The runtime works that out for a record it has to look at,
 //!   and most are gone before it looks. Beside the word lies how many steps
@@ -22,7 +22,10 @@
 //! How many loops the caller is in ([`Frame::nest`]) nobody says: the pc of the call
 //! does, since the code of a loop lies together. The runtime looks there.
 //!
-//! When the function returns, its body moves [`Context::top`] back.
+//! Which record is the innermost [`Context::top`] says, where somebody looks: a body writes
+//! its own there before it asks the runtime for something that has to do with a frame. A call
+//! and a return leave it as it is, and so does a stop: whoever called the body gave it the
+//! record.
 //!
 //! **Nobody leaves anything behind** (since interface 15). The registers of a
 //! call lie over those of the one before it, and whoever writes to one that owns
@@ -75,6 +78,8 @@
 //!
 //! [`Context::top`]: crate::Context::top
 
+use crate::layout::DOOR;
+use crate::room::{Pile, Zero};
 use crate::Ty;
 use core::cell::Cell;
 
@@ -204,15 +209,32 @@ impl Frame {
     }
 }
 
-/// The records of a machine's calls, the innermost one last. It is a `Vec` of
-/// them, but that the room behind the last one is records as well once machine
-/// code was told of it ([`Frames::room`]).
+// SAFETY: numbers alone, for which zero is one.
+unsafe impl Zero for Frame {
+    const ZERO: Frame = Frame {
+        func: 0,
+        marks: 0,
+        pc: 0,
+        base: 0,
+        site: 0,
+        extra: 0,
+        held_calls: 0,
+        nest: 0,
+        held_nest: 0,
+        up: 0,
+        tries: 0,
+        burns: 0,
+        entered: 0,
+    };
+}
+
+/// The records of a machine's calls, the innermost one last.
+///
+/// Once machine code runs on them they stay where they are ([`Frames::settle`]), and all that
+/// there is room for are records too.
 #[derive(Debug, Default)]
 pub struct Frames {
-    all: Vec<Frame>,
-    /// How many records, of those there is room for, were written ever: all of
-    /// them where this is the `Vec`'s capacity.
-    written: usize,
+    all: Pile<Frame>,
 }
 
 impl core::ops::Deref for Frames {
@@ -246,7 +268,7 @@ impl Frames {
 
     /// No call is left. The room is kept.
     pub fn clear(&mut self) {
-        self.all.clear();
+        self.all.cut(0);
     }
 
     /// All of them.
@@ -255,89 +277,65 @@ impl Frames {
         &self.all
     }
 
-    /// Have room for so many records above the last one.
+    /// They stay where they are from here on, and there is room for `most` of them.
+    /// `false` where the system has no memory of that length for them.
     #[inline(always)]
-    pub fn has_room_for(&mut self, more: usize) {
-        self.all.reserve(more);
+    pub fn settle(&mut self, most: usize) -> bool {
+        self.all.settle(most, most)
     }
 
     /// Where record `number` is, and where the room ends that machine code has
-    /// for calls: at `most` records in all, or where the memory does.
+    /// for calls: at `most` records in all, or one before the memory does. There is none for
+    /// records that may move.
+    ///
+    /// One before: who makes a call writes its record, and the body that is called looks
+    /// whether there may be so many.
     #[inline(always)]
     pub fn room(&mut self, number: usize, most: usize) -> (*mut Frame, *const Frame) {
-        if self.written != self.all.capacity() {
-            self.write_the_room();
-        }
         let first = self.all.as_mut_ptr();
-        let end = first.wrapping_add(most.min(self.all.capacity()));
+        let most = match self.all.stay() {
+            true => most.min(self.all.capacity().saturating_sub(1)),
+            false => 0,
+        };
+        let end = first.wrapping_add(most);
         (first.wrapping_add(number), end.cast_const())
-    }
-
-    /// Have records in all the room there is, and some more than there was
-    /// where it is all taken.
-    #[cold]
-    #[inline(never)]
-    fn write_the_room(&mut self) {
-        self.all.reserve(ROOM);
-        for slot in self.all.spare_capacity_mut() {
-            slot.write(Frame::default());
-        }
-        self.written = self.all.capacity();
     }
 
     /// Which record is at `top`, an address in the room that [`Frames::room`]
     /// gave out: its number, counted from the outermost. `None` for any other
-    /// address.
+    /// address, and where they may move.
     #[inline(always)]
     pub fn number_of(&self, top: *const Frame) -> Option<usize> {
         let far = (top as usize).wrapping_sub(self.all.as_ptr() as usize);
         let number = far / size_of::<Frame>();
-        (far % size_of::<Frame>() == 0 && number < self.written).then_some(number)
+        let is_one = far % size_of::<Frame>() == 0 && number < self.all.capacity();
+        (is_one && self.all.stay()).then_some(number)
     }
 
     /// The records from `first` up to `last`, whichever of them are of calls
     /// still. Where one is of none any more, or of another call, it says of the
-    /// last one there what machine code does not write. None where any of them
-    /// was never written.
+    /// last one there what machine code does not write. None where there is no room for so
+    /// many, or they may move.
     pub fn ever(&self, first: usize, last: usize) -> &[Frame] {
-        if first > last || last > self.written.min(self.all.capacity()) {
+        if first > last || last > self.all.capacity() || !self.all.stay() {
             return &[];
         }
-        // SAFETY: every record below `written` was written, those `push` wrote
-        // and all others by `write_the_room`, in the memory the `Vec` has now:
-        // `written` was its capacity then, and is no more than that now. They
-        // are integers alone. Nobody writes while this is borrowed.
+        // SAFETY: every record of a room was zeros at first, and is one whatever anybody
+        // wrote there: they are integers alone. Nobody writes while this is borrowed.
         unsafe { core::slice::from_raw_parts(self.all.as_ptr().add(first), last - first) }
     }
 
     /// Machine code made calls or ended some: the innermost is record `number`
-    /// now ([`Frames::number_of`]). `false`, with nothing changed, where no
-    /// record was ever written there.
-    ///
-    /// Where calls have only ended, that needs no room behind the last one: the
-    /// VM may have made so many meanwhile that the records lie elsewhere now, and
-    /// nobody has asked for the room there.
+    /// now ([`Frames::number_of`]). `false`, with nothing changed, where there can be none.
     #[inline(always)]
     pub fn set_innermost(&mut self, number: usize) -> bool {
         if number < self.all.len() {
-            self.all.truncate(number + 1);
+            self.all.cut(number + 1);
             return true;
         }
-        if number >= self.written || self.written != self.all.capacity() {
-            return false;
-        }
-        // SAFETY: `number` is below the capacity, and every record of the
-        // capacity was written: those `push` wrote, and all others by
-        // `write_the_room`, which `written` says ran for this memory. The
-        // memory changes only where the capacity does. A `Frame` is integers
-        // alone, so whatever machine code wrote there since is one.
-        unsafe { self.all.set_len(number + 1) };
-        true
+        self.all.stay() && self.all.grow_to(number.saturating_add(1))
     }
 }
-
-/// The records there is room for at the least when machine code is told of it.
-const ROOM: usize = 32;
 
 /// What machine code finds of each function of a program, by its number: a row
 /// of six words, the [`layout`](crate::layout)'s `FUNCTION_` constants.
@@ -353,22 +351,38 @@ const ROOM: usize = 32;
 /// ([`block::ROW`](crate::block::ROW)): so a call of a value finds the body it
 /// is to enter, and a row that lies in this table is of a function of this
 /// program.
-#[derive(Debug, Default)]
-pub struct Functions(Box<[Row]>);
+///
+/// **Nobody asks a row whether it has anything** before it reads or calls what the row
+/// says: of a function that has no body to be entered it says a function that refuses every
+/// call, and of one that isn't loaded yet it says cells that are all zeros.
+#[derive(Debug)]
+pub struct Functions {
+    rows: Box<[Row]>,
+    /// What the row of a function says that has no body to be entered.
+    refuses: u64,
+}
+
+/// The site cells of a function that isn't loaded: nothing was found at any pc of it.
+/// Machine code reads them and never writes there.
+static NO_CELLS: [u64; crate::layout::CELLS_AT_LEAST as usize] =
+    [0; crate::layout::CELLS_AT_LEAST as usize];
 
 /// One function's row.
 #[repr(C)]
 #[derive(Debug, Default)]
 struct Row {
-    /// The address of the body's code, or zero where the runtime makes the
-    /// calls.
+    /// The address of the body's code, or of a function that does nothing and says so where
+    /// the runtime makes the calls ([`REFUSED`](crate::layout::REFUSED)): [`DOOR`] bytes on.
     code: Cell<u64>,
     /// The address of the function's site cells: one of eight bytes for each
-    /// pc of its code ([`mod@layout`](crate::layout)). Zero until the runtime
-    /// has loaded the function, which it does before it first runs.
+    /// pc of its code ([`mod@layout`](crate::layout)). Until the runtime
+    /// has loaded the function, which it does before it first runs, the cells there are
+    /// nobody's and all zeros, and there are
+    /// [`CELLS_AT_LEAST`](crate::layout::CELLS_AT_LEAST) of them.
     sites: Cell<u64>,
     /// The address of the function's constants: a value for each, in their
-    /// order, which stay as they are for as long as the program does.
+    /// order, which stay as they are for as long as the program does. Zero as long as the
+    /// function isn't loaded.
     consts: Cell<u64>,
     /// How many times machine code called the function by itself.
     calls: Cell<u64>,
@@ -397,57 +411,59 @@ pub fn signature(args: &[Ty], ret: Ty) -> u32 {
 impl Functions {
     /// For a program whose functions take so many arguments each.
     pub fn of(arities: impl IntoIterator<Item = u32>) -> Functions {
+        let refuses = crate::loader::refuses() + DOOR as u64;
         let row = |arity| Row {
             arity,
+            code: Cell::new(refuses),
+            sites: Cell::new(NO_CELLS.as_ptr() as u64),
             ..Row::default()
         };
-        Functions(arities.into_iter().map(row).collect())
+        let rows = arities.into_iter().map(row).collect();
+        Functions { rows, refuses }
     }
 
     /// Where function `func`'s row is, for a value of it; zero for a function
     /// the table has not.
     #[inline(always)]
     pub fn row(&self, func: usize) -> usize {
-        (self.0.get(func)).map_or(0, |row| core::ptr::from_ref(row) as usize)
+        (self.rows.get(func)).map_or(0, |row| core::ptr::from_ref(row) as usize)
     }
 
     /// Where the first row is: what
     /// [`Context::functions`](crate::Context::functions) is.
     #[inline(always)]
     pub fn first(&self) -> *const u64 {
-        self.0.as_ptr().cast()
+        self.rows.as_ptr().cast()
     }
 
     /// Where function `func`'s site cells are, and its constants: for its body,
     /// for one that has a call of it in place, and for one that asks which shape
     /// the maps of a literal in it have.
     pub fn know(&self, func: usize, sites: *const u64, consts: *const u8) {
-        if let Some(row) = self.0.get(func) {
+        if let Some(row) = self.rows.get(func) {
             row.sites.set(sites as u64);
             row.consts.set(consts as u64);
         }
     }
 
-    /// Where function `func`'s site cells are, as its body finds them: null
-    /// where nobody has said.
+    /// Where function `func`'s site cells are, as its body finds them.
     #[inline(always)]
     pub fn sites(&self, func: usize) -> *const u64 {
-        self.0
-            .get(func)
-            .map_or(core::ptr::null(), |row| row.sites.get() as *const u64)
+        let row = self.rows.get(func);
+        row.map_or(NO_CELLS.as_ptr(), |row| row.sites.get() as *const u64)
     }
 
     /// Whether the row of function `func` says where its cells are.
     #[inline(always)]
     pub fn is_known(&self, func: usize) -> bool {
-        !self.sites(func).is_null()
+        self.sites(func) != NO_CELLS.as_ptr()
     }
 
     /// Machine code enters the body of function `func` by itself from now on:
     /// its first instruction is at `code`.
     pub fn open(&self, func: usize, code: *const u8) {
-        if let Some(row) = self.0.get(func) {
-            row.code.set(code as u64);
+        if let Some(row) = self.rows.get(func) {
+            row.code.set((code as u64).wrapping_add(DOOR as u64));
         }
     }
 
@@ -456,7 +472,7 @@ impl Functions {
     /// says ([`signature`]). A function has many, and here the one that was
     /// called last.
     pub fn open_entry(&self, func: usize, entry: *const u8, takes: u32) {
-        if let Some(row) = self.0.get(func) {
+        if let Some(row) = self.rows.get(func) {
             row.takes.set(takes);
             row.entry.set(entry as u64);
         }
@@ -466,7 +482,7 @@ impl Functions {
     /// what it takes. `None` where it calls none.
     #[inline(always)]
     pub fn entry(&self, func: usize) -> Option<(*const u8, u32)> {
-        let row = self.0.get(func)?;
+        let row = self.rows.get(func)?;
         let entry = row.entry.get() as *const u8;
         (!entry.is_null()).then(|| (entry, row.takes.get()))
     }
@@ -474,20 +490,23 @@ impl Functions {
     /// The runtime makes the calls of function `func` again, of its body and of
     /// its entries.
     pub fn shut(&self, func: usize) {
-        self.open(func, core::ptr::null());
+        if let Some(row) = self.rows.get(func) {
+            row.code.set(self.refuses);
+        }
         self.open_entry(func, core::ptr::null(), 0);
     }
 
     /// Whether machine code enters the body of function `func` by itself.
     #[inline(always)]
     pub fn is_open(&self, func: usize) -> bool {
-        self.0.get(func).is_some_and(|row| row.code.get() != 0)
+        let row = self.rows.get(func);
+        row.is_some_and(|row| row.code.get() != self.refuses)
     }
 
     /// How many times machine code called function `func` by itself since the
     /// last time somebody asked.
     pub fn take_calls(&self, func: usize) -> u64 {
-        self.0.get(func).map_or(0, |row| row.calls.take())
+        self.rows.get(func).map_or(0, |row| row.calls.take())
     }
 }
 
@@ -529,7 +548,7 @@ mod tests {
         new
     }
 
-    /// Frames of the functions `0..n`.
+    /// Frames of the functions `0..n`, and room for a hundred.
     fn frames(n: u32) -> Frames {
         let mut all = Frames::default();
         for func in 0..n {
@@ -538,6 +557,7 @@ mod tests {
                 ..Frame::default()
             });
         }
+        assert!(all.settle(100));
         all
     }
 
@@ -562,28 +582,25 @@ mod tests {
         assert_eq!(left, [0, 1]);
     }
 
-    /// The VM makes calls of its own while machine code waits, more than there was room for.
-    /// They end, and so does the one before them: that needs no room.
+    /// The VM makes calls of its own while machine code waits, as many as there can be. They end,
+    /// and so does the one before them. Machine code finds its record where it was.
     #[test]
-    fn calls_have_ended_wherever_the_records_lie() {
+    fn the_records_stay_where_they_are_however_many_there_are() {
         let mut all = frames(3);
-        let _ = all.room(2, 100);
-        let room = all.all.capacity();
-        for func in 3..=room as u32 {
+        let (top, _) = all.room(2, 100);
+        for func in 3..100 {
             all.push(Frame {
                 func,
                 ..Frame::default()
             });
         }
-        assert!(all.all.capacity() > room, "they lie elsewhere");
+        assert_eq!((all.number_of(top), all.len()), (Some(2), 100));
+        assert!(!all.set_innermost(100), "there are no more");
         assert!(all.set_innermost(1));
         let left: Vec<_> = all.iter().map(|f| f.func).collect();
         assert_eq!(left, [0, 1]);
-        // What machine code calls is a record in the room that it was told of, and there
-        // it knows of none.
-        assert!(!all.set_innermost(2));
-        let _ = all.room(1, 100);
-        assert!(all.set_innermost(2));
+        assert!(all.settle(100));
+        assert_eq!(all.room(2, 100).0, top);
     }
 
     #[test]
@@ -600,54 +617,50 @@ mod tests {
             assert_eq!(behind(top, end), left);
             assert!(top.wrapping_add(1).cast_const() >= end);
         }
-        // Where more may be than there is memory for, that many: at least a
-        // few, however full it was.
+        // Where more may be than there is memory for, that many but for one, which is written
+        // before anybody looks.
         let (top, end) = all.room(4, usize::MAX);
-        let room = behind(top, end) as usize;
-        assert!(room >= 5, "{room}");
-        assert!(all.number_of(end).is_none());
-        assert_eq!(all.number_of(end.wrapping_sub(1)), Some(4 + room));
+        assert_eq!((behind(top, end), all.number_of(end)), (94, Some(99)));
+        assert!(all.number_of(end.wrapping_add(1)).is_none());
     }
 
     #[test]
-    fn every_record_of_the_room_was_written_wherever_the_memory_lies() {
-        let mut all = frames(1);
-        for n in 1..2000 {
-            let (_, end) = all.room(0, usize::MAX);
-            let last = all.number_of(end.wrapping_sub(1)).expect("room");
-            let len = all.len();
-            assert!(all.set_innermost(last));
-            assert!(all[len..].iter().all(|f| f.func == 0 || f.func == u32::MAX));
-            assert!(all.set_innermost(len - 1));
-            all.push(Frame {
-                func: u32::MAX,
-                ..Frame::default()
-            });
-            assert_eq!(all.len(), n + 1);
-        }
+    fn every_place_in_the_room_has_a_record() {
+        let mut all = frames(2);
+        assert!(all.set_innermost(99));
+        assert!(all[2..].iter().all(|f| *f == Frame::ZERO));
+        assert_eq!(Frame::ZERO, Frame::default());
+        assert_eq!(all.ever(1, 100).len(), 99);
+        assert!(all.ever(1, 101).is_empty() && all.ever(2, 1).is_empty());
         // What was pushed and popped is a record as well.
         while all.pop().is_some() {}
         assert!(all.is_empty() && all.last().is_none());
+        assert_eq!(all.ever(0, 3)[1].func, 1);
     }
 
     #[test]
     fn an_address_outside_the_room_is_no_record() {
-        let mut all = frames(2);
-        // Of memory nobody was told of there is no record behind the last.
+        let mut all = Frames::default();
+        all.push(Frame::default());
+        all.push(Frame::default());
+        // Records that may move have no room behind them, and machine code none on them.
         let last: *const Frame = &all[1];
-        assert_eq!(all.number_of(last.wrapping_add(1)), None);
+        assert_eq!(all.number_of(last), None);
         assert!(!all.set_innermost(2) && all.len() == 2);
+        let (top, end) = all.room(1, usize::MAX);
+        assert!(top.cast_const() >= end && all.ever(0, 1).is_empty());
+        assert!(all.settle(10));
         let (top, end) = all.room(1, usize::MAX);
         let top = top.cast_const();
         for wrong in [
             top.wrapping_sub(2),
             top.wrapping_byte_add(8),
-            end,
+            end.wrapping_add(1),
             core::ptr::null(),
         ] {
             assert_eq!(all.number_of(wrong), None);
         }
-        assert!(!all.set_innermost(all.written));
+        assert!(!all.set_innermost(10));
         assert_eq!(all.len(), 2);
     }
 
@@ -684,9 +697,9 @@ mod tests {
         assert_eq!(all[2].called_at(), Some(7));
         assert_eq!(ups(&all, 2, 5), [20, 30, 40]);
         assert_eq!(ups(&all, 3, 3), [0u32; 0]);
-        // Of none that was never written is anything said.
-        assert_eq!(all.ever(0, all.written).len(), all.written);
-        assert!(all.ever(0, all.written + 1).is_empty());
+        // Each place in the room has one, and behind it there is none.
+        assert_eq!(all.ever(0, 100).len(), 100);
+        assert!(all.ever(0, 101).is_empty());
         assert!(all.ever(3, 2).is_empty());
         assert!(Frames::default().ever(0, 1).is_empty());
     }
@@ -706,9 +719,14 @@ mod tests {
             unsafe { functions.first().cast::<[u64; 6]>().add(func).read() }
         };
         let (at, held) = (sites.as_ptr() as u64, consts.as_ptr() as u64);
-        assert_eq!(words(1), [at, at, held, 0, 1, 0]);
-        assert_eq!(words(0), [0, 0, 0, 0, 4, 0]);
-        assert_eq!(words(2), [0, 0, 0, 0, 300, 0]);
+        let door = at + DOOR as u64;
+        assert_eq!(words(1), [door, at, held, 0, 1, 0]);
+        // Of any other function there is code that refuses the call, and cells of nothing.
+        let refuses = crate::loader::refuses() + DOOR as u64;
+        let nothing = NO_CELLS.as_ptr() as u64;
+        assert_eq!(words(0), [refuses, nothing, 0, 0, 4, 0]);
+        assert_eq!(words(2), [refuses, nothing, 0, 0, 300, 0]);
+        assert!(refuses != 0 && NO_CELLS.iter().all(|cell| *cell == 0));
         // Where a function's own value says it is.
         let first = functions.first() as usize;
         let rows = [0, 1, 2, 3].map(|func| functions.row(func));
@@ -723,11 +741,13 @@ mod tests {
         assert_eq!(functions.entry(1), None);
         functions.open_entry(1, sites.as_ptr().cast(), takes);
         assert_eq!(functions.entry(1), Some((sites.as_ptr().cast(), takes)));
-        assert_eq!(words(1), [at, at, held, 0, 1 | u64::from(takes) << 32, at]);
+        let arity = 1 | u64::from(takes) << 32;
+        assert_eq!(words(1), [door, at, held, 0, arity, at]);
         assert_eq!(functions.entry(2), None);
         // A function that is shut keeps what its own body needs.
         functions.shut(1);
         assert!(functions.is_known(1) && !functions.is_open(1));
+        assert_eq!(words(1)[..2], [refuses, at]);
         assert_eq!(functions.entry(1), None);
         // One the program does not have is none.
         functions.open(9, sites.as_ptr().cast());

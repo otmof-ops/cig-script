@@ -9,7 +9,7 @@
 //! same words, and calls no function here. The context a test gives has to be
 //! one its host keeps records for ([`Context::top`]).
 
-use crate::frames::{Functions, HERE, IN_PLACE, NEW};
+use crate::frames::{Frame, Functions, HERE, IN_PLACE, NEW};
 use crate::layout::{self, ARGUMENTS};
 use crate::{block, value, Context, Host};
 
@@ -55,34 +55,41 @@ pub type Handed = (u8, u64);
 /// The first arguments of a call, null where there are fewer.
 pub type Arguments = [Handed; ARGUMENTS];
 
+/// The tags of the arguments that a call hands over, as its record says them
+/// ([`Record::begins`](crate::loader::Record::begins)).
+pub fn tags(args: &Arguments) -> u32 {
+    u32::from_le_bytes(args.map(|(tag, _)| tag))
+}
+
+/// Whether the call that `record` is of was made by machine code, and not by the runtime on a
+/// record of its own: a body that is called looks before it asks the runtime for anything.
+pub fn is_by_a_body(record: *const Frame) -> bool {
+    // SAFETY: the record of a call that was made just now.
+    unsafe { record.byte_add(layout::FRAME_MARKS).cast::<u32>().read() != 0 }
+}
+
 /// What a body does that is called: function `func`'s, whose
-/// `R(0)` is at `r0` and which has `regs` registers, called where `marks` says.
+/// `R(0)` is at `r0`, for the call that `record` is of.
 /// `false` where there is no room for the call, and nothing is changed then.
 pub fn enters(
     ctx: &mut Context,
     functions: &Functions,
     func: usize,
-    (r0, regs): (*mut u8, usize),
-    marks: u32,
+    r0: *mut u8,
+    record: *mut Frame,
 ) -> bool {
-    let new = ctx.top.wrapping_byte_add(layout::FRAME_SIZE);
-    let end = r0.wrapping_add(regs * value::SIZE).cast_const();
-    if new.cast_const() >= ctx.top_end || end > ctx.regs_end {
+    if record.cast_const() >= ctx.top_end {
         return false;
     }
-    // SAFETY: a record below the end of the room, and the row of a function the
-    // table has, which nobody else is in.
+    // SAFETY: the row of a function the table has, which nobody else is in.
     unsafe {
-        new.byte_add(layout::FRAME_MARKS).cast::<u32>().write(marks);
-        let entered = new.byte_add(layout::FRAME_ENTERED).cast::<i64>();
-        entered.write(ctx.steps_left);
         let row = functions
             .first()
             .cast_mut()
             .byte_add(func * layout::FUNCTION_SIZE);
         *row.byte_add(layout::FUNCTION_CALLS) += 1;
     }
-    (ctx.top, ctx.frame) = (new, r0);
+    (ctx.top, ctx.frame) = (record, r0);
     true
 }
 
@@ -349,7 +356,7 @@ pub fn pushes(list: u64, (tag, word): (u8, u64), room: impl FnOnce() -> u64) -> 
     unsafe {
         let len = list.byte_add(block::LIST_LEN).cast::<usize>();
         let n = len.read();
-        let is_full = n >= list.byte_add(block::LIST_ROOM).cast::<usize>().read();
+        let is_full = n >= list.byte_add(block::LIST_ROOM).cast::<u32>().read() as usize;
         let first = match is_full {
             true => room() as usize as *mut u8,
             false => list.byte_add(block::LIST_ITEMS).cast::<*mut u8>().read(),

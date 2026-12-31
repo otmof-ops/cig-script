@@ -32,7 +32,9 @@
 //! what it gives comes to [`Machine::walks_on`], which has the builtin do the rest.
 
 use super::feedback;
-use super::native::{self, has_body_room, Has};
+#[cfg(test)]
+use super::native;
+use super::native::{has_body_room, Has};
 use super::{
     broken, captures_of, fast_run, frame_r0, held_for_a_frame, overwrite, release, Bodied,
     BodyHost, Capture, CompiledFn, Entry, Fault, Left, Lent, Machine, OnTop, Plain, Program, Proto,
@@ -979,10 +981,13 @@ impl Machine<'_, Bodied> {
             return Lends::Not;
         };
         let calls = body.calls();
-        if calls.is_some_and(|calls| !self.has_room_in_place(calls, 0)) {
+        let regs = calls.map_or(0, |calls| calls.regs).max(proto.reg_count);
+        let has_room = calls.is_none_or(|calls| self.has_room_in_place(calls, 0));
+        let most = self.room_for_calls(program, regs);
+        let Some(most) = most.filter(|_| has_room) else {
             // The bytecode makes the call, which has each limit where it is.
             return Lends::Not;
-        }
+        };
         // The body finds nothing in any register: what an earlier call left there goes.
         for reg in self.stack.iter_mut().take(proto.reg_count) {
             overwrite(reg, Value::Null);
@@ -997,9 +1002,7 @@ impl Machine<'_, Bodied> {
         self.begins(of);
         // All of the calls have one share of steps, and what they have the VM run takes from it.
         let (budget, until) = body.share_of(self.interp);
-        let left = self.interp.calls_left();
-        let depth = i64::try_from(left).unwrap_or(i64::MAX);
-        let most = (self.frames.len()).saturating_add(left.min(native::bodies_that_fit()));
+        let depth = i64::try_from(self.interp.calls_left()).unwrap_or(i64::MAX);
         let (calls_now, loops) = self.interp.depth();
         let Some(frame) = self.frames.last_mut() else {
             return Lends::Not;

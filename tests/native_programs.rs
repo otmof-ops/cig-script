@@ -451,10 +451,10 @@ const AT_ZERO: &[u8] = &[0x31, 0xC0, 0xC3];
 /// How the body of a function that takes no call begins. Called, by the
 /// runtime or by another body, it is lent the arguments, which lie in none of its
 /// registers. This one answers `REFUSED` with nothing done, and the runtime puts them
-/// there and enters it at pc 0. A call has the highest bit of `esi` (`CALLED`):
-/// `cmp esi, 0; jge +8; mov rax, REFUSED; ret`.
+/// there and enters it at pc 0. A call has its record in `rcx`:
+/// `test rcx, rcx; je +8; mov rax, REFUSED; ret`.
 const REFUSES_CALLS: &[u8] = &[
-    0x83, 0xFE, 0x00, 0x7D, 0x08, 0x48, 0xC7, 0xC0, 0xEF, 0xFF, 0xFF, 0xFF, 0xC3,
+    0x48, 0x85, 0xC9, 0x74, 0x08, 0x48, 0xC7, 0xC0, 0xEF, 0xFF, 0xFF, 0xFF, 0xC3,
 ];
 
 /// A body that reports a defect at pc 3: `movabs rax, (2 << 32) | 3; ret`.
@@ -512,11 +512,6 @@ fn a_compiled_program_says_what_its_native_code_did_and_the_points_it_closed() {
     }
     assert_eq!(native::layout::CONTEXT_FLAGS, 20, "where the body writes");
     assert_eq!(native::Context::LEFT_ON_A_GUESS, 1 << 1, "the bit it sets");
-    assert_eq!(
-        native::layout::CALLED,
-        1 << 31,
-        "the bit that a call enters it with"
-    );
     assert_eq!(
         native::layout::REFUSED,
         -17_i64 as u64,
@@ -742,6 +737,154 @@ fn a_body_that_cannot_be_entered_is_not_used_and_is_damage_when_checked() {
         let err = text(&checked.stderr);
         assert!(err.contains("E1050") && err.contains(said), "{what}: {err}");
     }
+}
+
+/// On Linux a program's machine code comes a piece at a time, each checked when the first
+/// function in it is wanted (section `pieces`). So damage in one piece takes the machine code
+/// from the functions that lie in it, and from no others. Each body here reports a defect:
+/// that's how a run shows which one it entered.
+#[cfg(target_os = "linux")]
+#[test]
+fn damage_in_a_piece_of_the_code_is_damage_to_the_functions_in_it() {
+    if !NATIVE {
+        return;
+    }
+    let s = Sandbox::new();
+    let rest = "pull first() { snuff 1 }\npull second() { snuff 2 }\n\
+                exhale add(40, 2)\nexhale first()\nexhale second()\n";
+    let source = format!("{SCRIPT}{rest}");
+    let l = lower(&source);
+    let mut section = section(&source, &l);
+    let piece = cigscript::pieces::PIECE as usize;
+    // The typed entries lie in the first piece, `first`'s body in the second and the third,
+    // and `second`'s in the fourth.
+    for (name, at) in [("first", piece), ("second", 3 * piece)] {
+        section.code.resize(at, 0xCC);
+        section.code.extend([REFUSES_CALLS, DEFECT_AT_3].concat());
+        section.bodies.push(native::Body {
+            func: l.index[name],
+            offset: at as u32,
+            resumes: vec![0],
+            calls: vec![],
+        });
+    }
+    section.rule = native::Rule::Every;
+    let code = section.code.len();
+    let native = section.to_bytes().expect("a section");
+    let whole = s.compile("p", &source, &native, &l.module);
+    let bytes = fs::read(&whole).unwrap();
+    let read = program::read(&mut fs::File::open(&whole).unwrap());
+    let read = read.unwrap().expect("a program");
+    let of = |id: &str| (read.start + read.entry(id).expect(id).offset) as usize;
+    let (at, pieces) = (of(NATIVE_SECTION), of(cigscript::pieces::SECTION));
+    let defect = |name: &str| format!("the native body of fn{}", l.index[name]);
+    let (first, second) = (defect("first"), defect("second"));
+    // Which bytes are others, what is printed, and whose body the run ends in.
+    for (others, prints, ends_in) in [
+        (&[][..], "42\n", Some(&first)),
+        // Between the functions, or in the last bytes of a piece: it's a piece all the same.
+        (&[at + 2 * piece - 1], "42\n1\n", Some(&second)),
+        (&[at + 2 * piece + 5], "42\n1\n", Some(&second)),
+        (&[at + 3 * piece], "42\n", Some(&first)),
+        (&[at + piece, at + code - 1], "42\n1\n2\n", None),
+        // The entries: one may call any other, and without them there is no machine code.
+        (&[at + piece - 1], "42\n1\n2\n", None),
+        // The tables behind the code, and what the pieces are checked by.
+        (&[at + code + 8], "42\n1\n2\n", None),
+        (&[pieces + 41], "42\n1\n2\n", None),
+    ] {
+        let mut bytes = bytes.clone();
+        others.iter().for_each(|at| bytes[*at] ^= 0x10);
+        let exe = s.place("damaged", &bytes);
+        let out = s.prog(&exe, &[]);
+        assert_eq!(text(&out.stdout), prints, "{others:?}");
+        let err = text(&out.stderr);
+        assert_eq!(out.status.success(), ends_in.is_none(), "{others:?}: {err}");
+        assert!(
+            ends_in.is_none_or(|who| err.contains(who)),
+            "{others:?}: {err}"
+        );
+        // Whoever has a program checked is told, and nothing of it runs.
+        let checked = output(s.command(&exe).env(program::VALIDATE_ENV, "1")).unwrap();
+        let err = text(&checked.stderr);
+        assert_eq!(
+            err.contains("E1050"),
+            !others.is_empty(),
+            "{others:?}: {err}"
+        );
+    }
+    // Whoever changes a piece and its hash with it has changed section `pieces`, and the
+    // table has the hash of that.
+    let (mut bytes, second_piece) = (bytes, at + piece..at + 2 * piece);
+    bytes[second_piece.end - 1] ^= 0x10;
+    let hash = blake3::hash(&bytes[second_piece]);
+    bytes[pieces + 40 + 32..][..32].copy_from_slice(hash.as_bytes());
+    let exe = s.place("damaged", &bytes);
+    assert_eq!(text(&s.prog(&exe, &[]).stdout), "42\n1\n2\n");
+    let said = text(&s.prog(&exe, &["--explain-tiers"]).stderr);
+    let why = "section `pieces`' bytes do not match the sha256 in the section table";
+    assert!(said.contains(why), "{said}");
+}
+
+/// The code of a function that's first called late comes late, and still from the program that
+/// was started: whatever has its name by then. (Its file can't be written to while it runs, or
+/// where that's possible, `src/native.rs` has the test.)
+#[cfg(target_os = "linux")]
+#[test]
+fn code_that_comes_late_is_of_the_program_that_was_started() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    if !NATIVE {
+        return;
+    }
+    let s = Sandbox::new();
+    let rest = "pull first() { snuff 1 }\npull second() { snuff 2 }\nexhale 0\n\
+                while not fs.exists(\"go\") { time.sleep_ms(5) }\n\
+                exhale first()\nexhale second()\n";
+    let source = format!("{SCRIPT}{rest}");
+    let l = lower(&source);
+    let made = |second: &[u8]| {
+        let mut section = section(&source, &l);
+        for (name, code) in [("first", AT_ZERO), ("second", second)] {
+            let at = section.code.len().next_multiple_of(65_536);
+            section.code.resize(at, 0xCC);
+            section.code.extend([REFUSES_CALLS, code].concat());
+            section.bodies.push(native::Body {
+                func: l.index[name],
+                offset: at as u32,
+                resumes: vec![0],
+                calls: vec![],
+            });
+        }
+        section.rule = native::Rule::Every;
+        section.to_bytes().expect("a section")
+    };
+    // The program that's started reports a defect in `second`, and the other one doesn't.
+    let other = s.compile("other", &source, &made(AT_ZERO), &l.module);
+    let started = s.compile("p", &source, &made(DEFECT_AT_3), &l.module);
+    let mut run = s.command(&started);
+    run.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut run = loop {
+        // As `output` has it.
+        match run.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            run => break run.expect("it starts"),
+        }
+    };
+    let mut lines = BufReader::new(run.stdout.take().expect("its output")).lines();
+    let mut line = || lines.next().map(|line| line.expect("text"));
+    assert_eq!(line().as_deref(), Some("0"));
+    fs::rename(&other, &started).expect("another program has its name");
+    fs::write(s.path().join("go"), "").expect("lets it go on");
+    assert_eq!((line().as_deref(), line()), (Some("1"), None));
+    let out = run.wait_with_output().expect("it ends");
+    let err = text(&out.stderr);
+    let whose = format!("the native body of fn{}", l.index["second"]);
+    assert!(!out.status.success() && err.contains(&whose), "{err}");
+    // And the one that has the name now is another.
+    assert_eq!(text(&s.prog(&started, &[]).stdout), "0\n1\n2\n");
 }
 
 // ----- which code runs -------------------------------------------------
@@ -1388,9 +1531,15 @@ exhale \"ninth\"
                 .lines()
                 .find(|line| line.starts_with("  native code: "));
             let native = native.unwrap_or_else(|| panic!("byte {at}: {said}"));
+            // On Linux the code is held to section `pieces`, and the tables too.
+            let why = match (cfg!(target_os = "linux"), at < ADD.len() + STUB.len()) {
+                (true, true) => "a piece of the code is not as it was made",
+                (true, false) => "its tables do not match their hash in section `pieces`",
+                (false, _) => "do not match the sha256",
+            };
             assert!(
                 native.starts_with("  native code: none loaded, and the program ran on its bytecode: section `native` is damaged: ")
-                    && native.contains("do not match the sha256")
+                    && native.contains(why)
                     && native.ends_with(". A compiled program takes no samples, and its runs do not warm it."),
                 "byte {at}: {native}"
             );

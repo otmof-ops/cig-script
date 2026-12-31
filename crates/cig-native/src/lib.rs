@@ -25,7 +25,7 @@
 //!   [`cache::Header`], [`cache::Row`], [`cache::Versions`]). The layout,
 //!   and nothing that needs a key. An entry is hostile data to the
 //!   reader. No `unsafe`.
-//! - [`Context`]: the 192 bytes native code and the VM share for one
+//! - [`Context`]: the 184 bytes native code and the VM share for one
 //!   call (interface 2: with the frame, the helpers and the host added
 //!   for bodies; interface 7: with where a body is in its calls in place;
 //!   interface 11: with the calls' records, and what a body finds of each
@@ -148,6 +148,8 @@ pub mod loader;
 #[allow(unsafe_code)]
 pub mod place;
 pub mod profile;
+#[allow(unsafe_code)]
+pub mod room;
 pub mod tagset;
 #[allow(unsafe_code)]
 pub mod text;
@@ -162,6 +164,6 @@ pub use format::{
 };
 pub use frames::Frame;
 pub use loader::{
-    ByKey, Came, Code, Compare, Helpers, Host, InTurn, Item, Laid, LaidDown, Lies, MapError,
-    Mapped, Record, Stop,
+    ByKey, Came, Code, Compare, Helpers, Host, InFile, InTurn, Item, Laid, LaidDown, Lies,
+    MapError, Mapped, Record, Stop,
 };
