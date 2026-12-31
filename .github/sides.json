@@ -1,9 +1,16 @@
 [
-    {
-        "name": "f5-fixed",
-        "repository": "cig-compile",
-        "commit": "0a51f0a1b275fcf773aad0ad6faafafe40948c8f",
-        "bins": "cigcompile cig-runtime cig-cherry",
-        "trained": false
-    }
+  {
+    "name": "f5-cig-base",
+    "repository": "cig-script",
+    "commit": "4e6d17a4c9bde5d5deb063f61b162c9bbf60321f",
+    "bins": "cig",
+    "trained": false
+  },
+  {
+    "name": "f5-cig-fixed",
+    "repository": "cig-script",
+    "commit": "e5e3af73716b8fb8d2765461f71d66cf3655a7cc",
+    "bins": "cig",
+    "trained": false
+  }
 ]
