@@ -1,8 +1,8 @@
 [
   {
-    "name": "s55-ask",
+    "name": "s56-head",
     "repository": "cig-script",
-    "commit": "0fb420268dcde911a1d2ffd71552f2235800d86d",
+    "commit": "a0ea06b02ae5141c6fe64d4af2c4a7f419af8a9e",
     "bins": "cig",
     "trained": true,
     "layouts": {
