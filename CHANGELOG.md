@@ -33,6 +33,11 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Both engines say the same of where an error was** (#388, decision 0052). In `"x" >> int >> str`
+  it's `int` that fails. A script's first runs, on the tree walker, marked the whole pipe, and later
+  ones, on bytecode, the function. Both mark the function now, where that's all there is to the right
+  of the `>>`. And a line that is too long to be printed (`E514`) is marked at its `exhale`, where the
+  first runs had the value that was the last straw. A random program found it.
 - **The first run on a machine has its machine code sooner** (#388, decision 0015, section 3). Where
   no compiler is known yet, a run waited until the compiler had hashed its own file to say which one
   it is, while `cig` hashed the same file beside it. Now the compiler is told which file was
