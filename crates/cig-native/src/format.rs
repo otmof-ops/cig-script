@@ -124,7 +124,11 @@ pub const VERSION: u32 = 4;
 /// ([`layout::FIELD_FROM`](crate::layout::FIELD_FROM)), so a body gives a map its field by itself.
 /// Interface 19 has functions made with no frame, from what a body says that they capture
 /// ([`Helpers::new_function`](crate::Helpers::new_function)).
-pub const INTERFACE: u32 = 19;
+/// In interface 20 a list's block has a length for whole numbers, floats and bools each beside the
+/// one for values ([`block::LIST_INTS`](crate::block::LIST_INTS)), and how much room it has in the
+/// four bytes behind those ([`block::LIST_ROOM`](crate::block::LIST_ROOM)). No list has anything but
+/// values in it yet.
+pub const INTERFACE: u32 = 20;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64
