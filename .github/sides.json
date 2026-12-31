@@ -1,12 +1,50 @@
 [
   {
-    "name": "s51-cig",
+    "name": "s52-base",
     "repository": "cig-script",
-    "commit": "ba45b07d0a636c509d492317db755eaf1b7ef8ce",
+    "commit": "27216a2db8667d316557a79e98c6fe50fa6bad90",
     "bins": "cig",
     "trained": true,
     "layouts": {
-      "plain": []
+      "plain": [],
+      "n32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5"
+      ],
+      "l64": [
+        "-Cllvm-args=-align-loops=64"
+      ],
+      "n16-l32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=4",
+        "-Cllvm-args=-align-loops=32"
+      ],
+      "n32-l64": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5",
+        "-Cllvm-args=-align-loops=64"
+      ]
+    }
+  },
+  {
+    "name": "s52-head",
+    "repository": "cig-script",
+    "commit": "9134d4692da42ac7a45948858b32073e90106306",
+    "bins": "cig",
+    "trained": true,
+    "layouts": {
+      "plain": [],
+      "n32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5"
+      ],
+      "l64": [
+        "-Cllvm-args=-align-loops=64"
+      ],
+      "n16-l32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=4",
+        "-Cllvm-args=-align-loops=32"
+      ],
+      "n32-l64": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5",
+        "-Cllvm-args=-align-loops=64"
+      ]
     }
   }
 ]
