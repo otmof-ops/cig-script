@@ -241,7 +241,7 @@ fn the_layout_is_the_documents_byte_for_byte() {
 #[test]
 fn the_constants_are_the_layouts() {
     assert_eq!(&MAGIC, b"CIGNATV1");
-    assert_eq!((VERSION, INTERFACE), (4, 20));
+    assert_eq!((VERSION, INTERFACE), (4, 21));
     let rows = (ENTRY_LEN, SITE_LEN, BODY_LEN, PLACED_LEN);
     assert_eq!(rows, (24, 24, 24, 16));
     assert_eq!((RESUME_LEN, FOOTER_LEN), (4, 80));

@@ -553,6 +553,31 @@ pub struct Helpers {
     /// panic in it ends the process, since what it gives is an address that the body reads and
     /// writes.
     pub new_function: native!(fn(ctx: *mut Context, which: u32, n: u32, at: u64) -> u64),
+    /// Offset 208. `stored(ctx, what, receiver, given)`: the body put the value `given` into the list or
+    /// the map whose block is at `receiver`, which was there before. It says so right behind the
+    /// store, where the value is a list, a map or a function. Two or more of those may hold one
+    /// another from then on, and nobody but the runtime looks for that when they are let go of. Of
+    /// a list or a map that goes into itself it says so right in front of the store: its register
+    /// may be the only holder, and that one may go along.
+    ///
+    /// The kind of the value is `what` from [`layout::STORED_KIND`] on, and below that is which kind the
+    /// receiver is ([`layout::STORED_IN_A_MAP`]) and whether the body can say who holds it
+    /// ([`layout::STORED_BY_ITS_HOLDER`]).
+    ///
+    /// **The body needn't say it where it can tell that nothing comes of it.** That is so
+    ///
+    /// - if the receiver's state says [`block::WRITTEN`](crate::block::WRITTEN),
+    /// - if it says nothing ([`block::LEADS`](crate::block::LEADS)), and the value's says anything,
+    ///   or the body made the value a moment ago of numbers, texts and other such values,
+    /// - if it says nothing, and nobody has the receiver but the body's own register,
+    /// - or if the value lies in the receiver already.
+    ///
+    /// A receiver that says that it leads nowhere may be made to say nothing by the body, if nothing
+    /// counts on it ([`block::INSIDE`](crate::block::INSIDE)).
+    ///
+    /// This one asks nothing of the frame either, and runs none of a script's code. It may let go
+    /// of what nobody can ask for any more. A panic in it ends the process.
+    pub stored: native!(fn(ctx: *mut Context, what: u32, receiver: u64, given: u64)),
 }
 
 /// What [`Helpers::look`] found, as it answers.
@@ -613,6 +638,7 @@ const _: () = {
     assert!(core::mem::offset_of!(Helpers, at_key) == layout::HELPERS_AT_KEY);
     assert!(core::mem::offset_of!(Helpers, make_room) == layout::HELPERS_MAKE_ROOM);
     assert!(core::mem::offset_of!(Helpers, new_function) == layout::HELPERS_NEW_FUNCTION);
+    assert!(core::mem::offset_of!(Helpers, stored) == layout::HELPERS_STORED);
 
     // Every helper by name, with no `..`, as the context's fields are.
     const _: fn(&Helpers) = |it| {
@@ -643,6 +669,7 @@ const _: () = {
             at_key: _,
             make_room: _,
             new_function: _,
+            stored: _,
         } = it;
     };
 };
@@ -938,6 +965,9 @@ pub trait Host {
     ) -> Option<Self::Value> {
         None
     }
+    /// The body put `given` into `receiver`, a list or a map that was there before
+    /// ([`Helpers::stored`]). `by_its_holder`: one holder of the receiver is the body's register.
+    fn stored(_receiver: &Self::Value, _given: &Self::Value, _by_its_holder: bool) {}
     /// What the builtin that `which` names gives for these arguments, which it is lent
     /// ([`Helpers::builtin`]). An error stays with the host until the body has returned: the
     /// pc it returns with is the call's. The host stands where it stood, which may be
@@ -1522,6 +1552,7 @@ macro_rules! helpers_of {
             at_key: glue::at_key_c::<$host>,
             make_room: glue::make_room_c::<$host>,
             new_function: glue::new_function_c::<$host>,
+            stored: glue::stored_c::<$host>,
         }
     };
 }
@@ -2508,6 +2539,37 @@ mod glue {
                 // runs. The host is lent it, and it is not dropped here.
                 H::make_room(unsafe { &*core::ptr::from_ref(&list).cast::<H::Value>() })
             })
+        }
+    }
+
+    native! {
+        /// The glue for `Host::stored`.
+        pub(super) unsafe fn stored_c<H: Host>(
+            _ctx: *mut Context,
+            what: u32,
+            receiver: u64,
+            given: u64,
+        ) {
+            let kind = match what & layout::STORED_IN_A_MAP {
+                0 => value::LIST,
+                _ => value::MAP,
+            };
+            let receiver = Given::of(u32::from(kind), receiver);
+            let given = Given::of(what >> layout::STORED_KIND, given);
+            an_address(|| {
+                // As in `let_go_c`: no body knows the values of such a host.
+                assert!(value::is_laid_out::<H::Value>(), "a value of another host's");
+                // SAFETY: as in `compares_c`: both are values that somebody holds for as long as
+                // this looks at them. The host is lent them, and they are not dropped here.
+                let (receiver, given) = unsafe {
+                    (
+                        &*core::ptr::from_ref(&receiver).cast::<H::Value>(),
+                        &*core::ptr::from_ref(&given).cast::<H::Value>(),
+                    )
+                };
+                H::stored(receiver, given, what & layout::STORED_BY_ITS_HOLDER != 0);
+                0
+            });
         }
     }
 

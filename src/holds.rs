@@ -467,7 +467,7 @@ fn is_held_elsewhere(f: &Rc<Function>) -> bool {
 /// no release has) `CIG_LOOKS=always` does. If the search ever lets go of something that somebody
 /// still has, any program finds it that way, on a heap with a fence above all.
 #[cfg(any(test, feature = "bench-stats"))]
-fn looks_always() -> bool {
+pub(crate) fn looks_always() -> bool {
     #[cfg(test)]
     return tests::EAGER.get();
     #[cfg(not(test))]
@@ -475,6 +475,12 @@ fn looks_always() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ON.get_or_init(|| std::env::var("CIG_LOOKS").is_ok_and(|v| v == "always"))
     }
+}
+
+/// Whether a test wants to see what is there without any look.
+#[cfg(test)]
+pub(crate) fn is_off() -> bool {
+    tests::OFF.get()
 }
 
 #[inline(always)]
@@ -1103,6 +1109,8 @@ pub(crate) fn end_of_a_run(things: impl Iterator<Item = Thing>) {
     while look_at_all() {}
     let end = Look::Later(AT_THE_END);
     search(things, end, |thing| remember(thing, 0));
+    // And those that no function leads to.
+    crate::held::rings::look_at_all();
     // The next run doesn't pay for this one's end.
     by_the_clock((), |clock| clock.credit.set(0));
 }

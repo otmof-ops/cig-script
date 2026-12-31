@@ -136,6 +136,12 @@ pub struct Interp {
     /// Machine code leaves at this count, if it is in the middle of something then: the run
     /// has to come by ([`comes_by_at`](Self::comes_by_at)). `u64::MAX` for none.
     code_until: u64,
+    /// The count at which the clock asks for lists and maps that nothing holds but
+    /// themselves ([`crate::held::rings::by_the_clock`]), and the one at which that last
+    /// looked at them. Machine code doesn't leave for it: a program that was built has no way back
+    /// into the middle of a loop. So there it asks when the interpreter runs something next.
+    rings_at: u64,
+    rings_from: u64,
     /// The program the run samples, by the address its `Rc` points to:
     /// a sample that falls in another program is credited to no function.
     sampled: usize,
@@ -192,6 +198,10 @@ pub fn default_max_steps() -> u64 {
         .unwrap_or(10_000_000)
 }
 
+/// How many steps a run takes before the clock first asks for lists and maps that nothing holds
+/// but themselves. Most scripts have ended by then.
+const FIRST_RINGS: u64 = 1 << 20;
+
 /// The stop for a given budget: `u64::MAX` with none, the budget otherwise.
 /// The invariant [`Interp::left`] keeps is `left == stop.saturating_sub(steps)`
 /// at every writer boundary.
@@ -237,8 +247,8 @@ impl Interp {
             script_name: None,
             exit_requested: None,
             max_steps: default_max_steps(),
-            left: stop_from_max(default_max_steps()),
-            base: stop_from_max(default_max_steps()),
+            left: stop_from_max(default_max_steps()).min(FIRST_RINGS),
+            base: stop_from_max(default_max_steps()).min(FIRST_RINGS),
             point: u64::MAX,
             sample_at: u64::MAX,
             quantum: 0,
@@ -247,6 +257,8 @@ impl Interp {
             sample_owed: 0,
             sample_code: 0,
             code_until: u64::MAX,
+            rings_at: FIRST_RINGS,
+            rings_from: 0,
             sampled: 0,
             sampled_module: [0; 32],
             loop_depth: 0,
@@ -279,7 +291,39 @@ impl Interp {
         self.recs.clear();
         self.over = over::Over::default();
         self.point = u64::MAX;
+        (self.rings_at, self.rings_from) = (FIRST_RINGS, 0);
         self.set_steps(0);
+    }
+
+    /// The count has come to where the clock asks for rings of data, or it hasn't yet. The
+    /// countdown goes on to where it asks next.
+    #[inline(always)]
+    pub(crate) fn rings_by_the_clock(&mut self) {
+        if self.steps() >= self.rings_at {
+            self.looks_for_rings();
+        }
+    }
+
+    /// The clock never asks for rings in this run: for tests that say how far the countdown is from the
+    /// budget's end or from the point.
+    #[cfg(test)]
+    pub(crate) fn asks_for_no_rings(&mut self) {
+        let s = self.steps();
+        self.rings_at = u64::MAX;
+        self.set_steps(s);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn looks_for_rings(&mut self) {
+        let s = self.steps();
+        let since = s.saturating_sub(self.rings_from);
+        let (next, looked) = crate::held::rings::by_the_clock(s, since);
+        if looked {
+            self.rings_from = s;
+        }
+        self.rings_at = next.max(s.saturating_add(1));
+        self.set_steps(s);
     }
 
     /// The countdown stops at the count `at` too, on the tree-walker, which
@@ -360,11 +404,13 @@ impl Interp {
         self.base = s.wrapping_add(self.left);
     }
 
-    /// Where the countdown stops: the budget's end or the point, whichever
-    /// comes first. The invariant is `left == stop().saturating_sub(steps())`.
+    /// Where the countdown stops: the budget's end, the point or the clock of the rings,
+    /// whichever comes first. The invariant is `left == stop().saturating_sub(steps())`.
     #[inline(always)]
     fn stop(&self) -> u64 {
-        stop_from_max(self.max_steps).min(self.point)
+        stop_from_max(self.max_steps)
+            .min(self.point)
+            .min(self.rings_at)
     }
 
     /// Hold the point at the count: nothing is left, so every `steps` of
@@ -697,6 +743,7 @@ impl Interp {
         }
         self.left = self.stop().saturating_sub(s);
         self.base = s.wrapping_add(self.left);
+        self.rings_by_the_clock();
         self.look_whether_to_start_over(s, span)
     }
 

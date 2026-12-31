@@ -52,6 +52,7 @@ fn interp_in(mode: Mode) -> Interp {
     i.err = Box::new(std::io::sink());
     // It tries nothing before half a billion steps, but in `in_turns`.
     i.trying = Some(super::trying::tests::a_runs(|| true));
+    i.asks_for_no_rings();
     i.set_max_steps(0);
     i
 }
@@ -5457,6 +5458,7 @@ fn the_countdown_tracks_the_budget_through_every_writer() {
         i.debug_check_left();
     };
     let mut i = Interp::new(Kernel::ephemeral(Mode::Run));
+    i.asks_for_no_rings();
     // Construction: default budget; the count is zero whether or not a
     // budget is set.
     assert!(i.max_steps() > 0, "default budget is set");
@@ -5490,6 +5492,7 @@ fn the_countdown_tracks_the_budget_through_every_writer() {
     // holds at every state.
     const M: u64 = 7;
     i = Interp::new(Kernel::ephemeral(Mode::Run));
+    i.asks_for_no_rings();
     i.set_max_steps(M);
     for step in 1..=M {
         i.tick(Span::default()).expect("inside the budget");
@@ -5505,6 +5508,7 @@ fn the_countdown_tracks_the_budget_through_every_writer() {
 
     // Fast arm of Bx = 1 (one STEPS per step), M steps.
     i = Interp::new(Kernel::ephemeral(Mode::Run));
+    i.asks_for_no_rings();
     i.set_max_steps(M);
     for step in 1..=M {
         assert!(i.left >= 1, "the fast arm would take this one");
@@ -5515,6 +5519,7 @@ fn the_countdown_tracks_the_budget_through_every_writer() {
 
     // Fast arm of Bx = M (one STEPS that covers the whole budget).
     i = Interp::new(Kernel::ephemeral(Mode::Run));
+    i.asks_for_no_rings();
     i.set_max_steps(M);
     assert!(i.left >= M, "the fast arm would take this one");
     i.left -= M;
@@ -5522,6 +5527,7 @@ fn the_countdown_tracks_the_budget_through_every_writer() {
 
     // A paired-steps NOP of 3 (Bx=1 + Bx=2), budget M=3.
     i = Interp::new(Kernel::ephemeral(Mode::Run));
+    i.asks_for_no_rings();
     i.set_max_steps(3);
     assert!(i.left >= 3, "a pair of 3 fits in a budget of 3");
     i.left -= 3;
@@ -5530,6 +5536,7 @@ fn the_countdown_tracks_the_budget_through_every_writer() {
     // The no-budget starting state after `set_max_steps(0)` on a fresh
     // interp: `left == u64::MAX`, `steps() == 0`.
     i = Interp::new(Kernel::ephemeral(Mode::Run));
+    i.asks_for_no_rings();
     i.set_max_steps(0);
     check(&i, u64::MAX, 0, "no budget, fresh");
 }
@@ -13808,6 +13815,7 @@ fn the_countdown_tracks_the_budget_and_the_point_through_every_writer() {
         for held in [false, true] {
             let label = |what: &str| format!("budget {budget}, held {held}: {what}");
             let mut i = Interp::new(Kernel::ephemeral(Mode::Run));
+            i.asks_for_no_rings();
             i.set_max_steps(budget);
             if held {
                 i.hold_point();

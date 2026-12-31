@@ -128,7 +128,10 @@ pub const VERSION: u32 = 4;
 /// one for values ([`block::LIST_INTS`](crate::block::LIST_INTS)), and how much room it has in the
 /// four bytes behind those ([`block::LIST_ROOM`](crate::block::LIST_ROOM)). No list has anything but
 /// values in it yet.
-pub const INTERFACE: u32 = 20;
+/// In the one behind it a body says to the runtime where it put a list, a map or a function into a
+/// list or a map that was there ([`Helpers::stored`](crate::Helpers::stored)). That may have closed
+/// a ring of them, which the runtime looks for since then (cig-script's decision 0050).
+pub const INTERFACE: u32 = 21;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64

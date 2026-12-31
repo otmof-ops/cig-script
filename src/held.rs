@@ -419,6 +419,19 @@ impl<N: Width> Row<N> {
     /// The most values it can say it has.
     const MOST: usize = <N::Numbers as Numbers>::MOST;
 
+    /// How many values there are, for whoever doesn't look at them.
+    #[inline(always)]
+    fn many(&self) -> usize {
+        self.head.many()
+    }
+
+    /// How much memory the block has with all that is in this row.
+    #[inline(always)]
+    fn weighs(&self) -> usize {
+        let elsewhere = if self.is_own() { 0 } else { self.capacity() };
+        size_of::<Head<AList>>() + (self.head.own() + elsewhere) * size_of::<Value>()
+    }
+
     /// Whether the values lie in the block itself.
     #[inline(always)]
     fn is_own(&self) -> bool {
@@ -579,6 +592,14 @@ impl<N: Width> Row<N> {
         while self.len() > n {
             drop(self.pop());
         }
+    }
+
+    /// Where the first of the values lies that were here, and how many there were. The row has none
+    /// any more: whoever asks takes each out of its place, once, before anybody else comes to it.
+    fn leaves(&mut self) -> (*mut Value, usize) {
+        let (first, len) = (self.head.items().as_ptr(), self.head.many());
+        self.head.has_len(0);
+        (first, len)
     }
 
     /// No values. The room stays.
@@ -895,6 +916,7 @@ impl<N: Width> Row<N> {
             all.capacity() <= Self::MOST,
             "more values than a row can say"
         );
+        rings::takes_memory(all.capacity() * size_of::<Value>());
         if let Some(items) = NonNull::new(all.as_mut_ptr()) {
             self.head.lie_at(items);
             self.head.has_len(all.len());
@@ -1600,16 +1622,32 @@ impl<K: Kind> Held<K> {
     /// too.
     #[inline(always)]
     pub fn get_mut(this: &mut Held<K>) -> Option<&mut Part<K>> {
-        if Held::strong_count(this) != 1 {
+        if !Held::is_alone(this) {
             return None;
         }
-        if this.at.busy().get() != 0 {
-            make_plain(this.at).ok()?;
-        }
+        // SAFETY: nobody reads or changes it, and there is one holder.
+        rings::may_change(unsafe { this.at.state() });
         // SAFETY: `this` is the one holder, and it is borrowed for as long as what is
         // given out is: nobody can come to the block meanwhile. A guard borrows its
         // holder too, so there is none now (3).
         Some(unsafe { &mut *this.at.part() })
+    }
+
+    /// [`Held::get_mut`], for who puts nothing there that holds another, or only what is there
+    /// already: whatever the block says of where it leads ([`rings`]) is so as before.
+    #[inline(always)]
+    pub(crate) fn get_mut_alike(this: &mut Held<K>) -> Option<&mut Part<K>> {
+        if !Held::is_alone(this) {
+            return None;
+        }
+        // SAFETY: as in [`Held::get_mut`].
+        Some(unsafe { &mut *this.at.part() })
+    }
+
+    /// Whether nobody else holds the block, and it's plain.
+    #[inline(always)]
+    fn is_alone(this: &mut Held<K>) -> bool {
+        Held::strong_count(this) == 1 && (this.at.busy().get() == 0 || make_plain(this.at).is_ok())
     }
 
     /// Whether somebody reads or changes it just now.
@@ -1779,20 +1817,70 @@ impl<K: Kind> Drop for Held<K> {
 /// `at` is a block nobody holds any more, and nobody else calls this for it.
 #[inline(never)]
 unsafe fn last<K: Kind>(at: At<K>) {
+    const _: () = assert!(STATE == block::FUNCTIONS + 2 && block::FUNCTIONS % 4 == 0);
+    const _: () = assert!(block::WRITTEN == block::LEADS && block::LEADS.leading_ones() == 2);
+    // Mostly no function captured it and it isn't written down. The two lie side by side, so that's
+    // one question: how many functions did above, and below that its state, whose highest bits say
+    // the other.
+    // SAFETY: the block is there, and these are four bytes of its head.
+    let both = unsafe {
+        at.0.as_ptr()
+            .cast::<u8>()
+            .add(block::FUNCTIONS)
+            .cast::<u32>()
+            .read()
+    };
+    let both = match cfg!(target_endian = "little") {
+        true => both.rotate_left(16),
+        false => both,
+    };
+    // SAFETY: as whoever calls this says.
+    unsafe {
+        match both < u32::from(block::WRITTEN) {
+            true => ends::<K, false>(at),
+            false => last_of_one_with_more(at),
+        }
+    }
+}
+
+/// [`last`] of a block that functions captured, or that is written down ([`rings`]).
+///
+/// # Safety
+///
+/// As for [`last`].
+#[inline(never)]
+unsafe fn last_of_one_with_more<K: Kind>(at: At<K>) {
     if at.functions() > 0 {
         return only_functions_hold(at);
     }
+    // SAFETY: as whoever calls this says.
+    unsafe { ends::<K, true>(at) }
+}
+
+/// What is in the block at `at` is dropped, and it is given back. If it's written down, as `ASKS`
+/// says it may be, its memory stays for as long as that list leads there.
+///
+/// # Safety
+///
+/// As for [`last`].
+#[inline(always)]
+unsafe fn ends<K: Kind, const ASKS: bool>(at: At<K>) {
     let _level = drops::Level::new();
     /// Gives the block back when it is dropped, after what was in it: also where that
     /// fails.
-    struct Back<K: Kind>(At<K>, Layout);
-    impl<K: Kind> Drop for Back<K> {
+    struct Back<K: Kind, const ASKS: bool>(At<K>, Layout);
+    impl<K: Kind, const ASKS: bool> Drop for Back<K, ASKS> {
         #[inline(always)]
         fn drop(&mut self) {
+            drops::one_less();
+            // SAFETY: nobody has the block, and it is there.
+            let is_written = || rings::is_written(unsafe { self.0.state() }.get());
+            if ASKS && is_written() && rings::stays(At(self.0 .0.cast())) {
+                return;
+            }
             // SAFETY: the block came from the allocator with this layout, and nobody
             // comes to it any more.
             unsafe { dealloc(self.0 .0.as_ptr().cast(), self.1) };
-            drops::one_less();
         }
     }
     // SAFETY: the block is there until `_back` goes. The room it was made with is what
@@ -1800,7 +1888,7 @@ unsafe fn last<K: Kind>(at: At<K>) {
     // or changes what is in it (3), and it is dropped here only.
     unsafe {
         let own = (*at.part()).row.head.own();
-        let _back = Back(at, layout::<K>(own));
+        let _back = Back::<K, ASKS>(at, layout::<K>(own));
         if !drops::enter() {
             let part = &mut *at.part();
             drops::later(Box::new(part.let_go()));
@@ -1813,6 +1901,34 @@ unsafe fn last<K: Kind>(at: At<K>) {
         let row = &mut (*part).row;
         row.lets_all_go();
     }
+}
+
+/// Gives back the block at `at`, whose last holder went and took all that was in it.
+///
+/// # Safety
+///
+/// Nobody comes to the block any more.
+unsafe fn give_back<K: Kind>(at: At<K>) {
+    // SAFETY: what is asked for is where it was, since the block is there still. It came from
+    // the allocator with this layout.
+    unsafe {
+        let own = (*at.part()).row.head.own();
+        dealloc(at.0.as_ptr().cast(), layout::<K>(own));
+    }
+}
+
+/// Gives back the block at `at`, in which there are no values.
+///
+/// # Safety
+///
+/// Nobody holds the block, or comes to it any more.
+unsafe fn empty_goes<K: Kind>(at: At<K>) {
+    // SAFETY: the part is there still, and is dropped once.
+    unsafe {
+        at.part().drop_in_place();
+        give_back(at);
+    }
+    drops::one_less();
 }
 
 /// What [`At::captured`] says where the functions are counted among the others.
@@ -1861,10 +1977,20 @@ fn only_functions_hold<K: Kind>(at: At<K>) {
 /// at each value.)
 #[inline(always)]
 pub(crate) fn copy_of(value: &Value) -> Value {
+    copy_of_and(value, || ())
+}
+
+/// [`copy_of`], and `may_hold` first where it's a list, a map, a function or anything else that can
+/// hold others: for whoever puts it somewhere. (A number pays nothing for the question.)
+#[inline(always)]
+pub(crate) fn copy_of_and(value: &Value, may_hold: impl FnOnce()) -> Value {
     use cig_native::value::{LIST, MAP, OWNS, PAYLOAD, STR};
     const { assert!(OWNS == STR && LIST == STR + 1 && MAP == STR + 2) };
     let kind = value.tag();
     if kind >= OWNS {
+        if kind > STR {
+            may_hold();
+        }
         if kind <= MAP {
             // SAFETY: the word of a text, a list or a map is the address of its block,
             // which is there while it has a holder. The block begins with the count of
@@ -1949,6 +2075,8 @@ impl<K: Kind> Drop for Changing<'_, K> {
         self.at.busy().set(0);
     }
 }
+
+pub(crate) mod rings;
 
 #[cfg(test)]
 mod tests;
