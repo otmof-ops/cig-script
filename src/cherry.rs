@@ -6283,11 +6283,12 @@ mod tests {
     #[test]
     fn an_answer_is_taken_as_soon_as_it_is_whole_and_never_before() {
         use cig_native::fixture;
-        let Some(arch) = Arch::host() else {
+        // A machine with no loader has none, and nobody asks a compiler there.
+        let of = |arch| fixture::stopping_section(arch, [7; 32], &[0, 1]);
+        let Some(section) = Arch::host().and_then(of) else {
             return;
         };
         let dir = tempfile::tempdir().expect("tempdir");
-        let section = fixture::stopping_section(arch, [7; 32], &[0, 1]).expect("a loader here");
         let section = section.to_bytes().expect("a section");
         let (answer, go) = (dir.path().join("answer"), dir.path().join("go"));
         fs::write(&answer, &section).expect("writes");
