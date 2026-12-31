@@ -120,7 +120,7 @@
 //! what it may start, once, when the profile it keeps has settled, is
 //! `cig cherry __warm` ([`warm_unasked`]), a process of its own that does what
 //! is above with the compiler [`unasked`] names, asks with `--auto`, and
-//! says nothing.
+//! says nothing but, to a run that goes on, that its entry is kept.
 //!
 //! The compiler is given nothing but the text or the module, and the
 //! profile after it: it is started with an empty environment, so no path
@@ -757,6 +757,41 @@ fn read_most(pipe: Option<impl Read>, most: u64, drain: bool) -> (Vec<u8>, bool,
     (buf, over, read.is_err())
 }
 
+/// [`read_most`] of a compiler's answer, for whoever waits for that: as soon
+/// as what has come is whole ([`cig_native::is_whole`]) it goes to `whole`,
+/// and the pipe is read on to its end. An answer that is cut short never is.
+fn read_answer(
+    pipe: Option<impl Read>,
+    most: u64,
+    whole: mpsc::Sender<Vec<u8>>,
+) -> (Vec<u8>, bool, bool) {
+    let Some(mut pipe) = pipe else {
+        return (Vec::new(), false, false);
+    };
+    let mut whole = Some(whole);
+    let (mut buf, mut broken) = (Vec::new(), false);
+    let mut more = vec![0; 1 << 16];
+    while buf.len() as u64 <= most {
+        match pipe.read(&mut more) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&more[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                broken = true;
+                break;
+            }
+        }
+        if whole.is_some() && cig_native::is_whole(&buf) {
+            let _ = whole.take().map(|whole| whole.send(buf.clone()));
+        }
+    }
+    let over = buf.len() as u64 > most;
+    if over {
+        buf.truncate(most as usize);
+    }
+    (buf, over, broken)
+}
+
 /// A character `cig` does not pass on from another program: a control
 /// character, and the invisible ones that change how a line reads (the
 /// zero-width and direction marks, the embeddings, overrides and
@@ -822,7 +857,7 @@ fn talk(
         wall: limit,
         cpu: None,
     };
-    talk_within(compiler, args, input, within, most)
+    talk_within(compiler, args, input, within, most, None)
 }
 
 /// How long a compiler is given.
@@ -864,16 +899,22 @@ fn within(most: Duration, unasked: bool) -> Within {
     }
 }
 
-/// [`talk`]'s work, within both limits.
+/// Who takes a compiler's answer as soon as it is whole.
+type Soon<'a> = &'a dyn Fn(&[u8]);
+
+/// [`talk`]'s work, within both limits. With `soon` an answer that is a
+/// section goes there as soon as it is whole, while the compiler comes to
+/// its end.
 fn talk_within(
     compiler: &Path,
     args: &[&str],
     input: &[u8],
     within: Within,
     most: u64,
+    soon: Option<Soon>,
 ) -> std::io::Result<Answer> {
     use wait_timeout::ChildExt;
-    let limit = within.wall;
+    let (limit, begun) = (within.wall, std::time::Instant::now());
     let mut cmd = Command::new(compiler);
     cmd.args(args)
         .env_clear()
@@ -945,9 +986,14 @@ fn talk_within(
         })
         .map_err(passes)?;
     let (out_to, out_from) = mpsc::channel();
+    let (whole_to, whole_from) = mpsc::channel();
+    let whole_to = soon.map(|_| whole_to);
     thread("cherry-out")
         .spawn(move || {
-            let _ = out_to.send(read_most(stdout, most, false));
+            let _ = out_to.send(match whole_to {
+                Some(whole) => read_answer(stdout, most, whole),
+                None => read_most(stdout, most, false),
+            });
         })
         .map_err(passes)?;
     let (err_to, err_from) = mpsc::channel();
@@ -956,8 +1002,15 @@ fn talk_within(
             let _ = err_to.send(read_most(stderr, MOST_REPORT, true));
         })
         .map_err(passes)?;
+    // Where there is no whole answer the reader's end goes with the pipe's,
+    // and nothing comes.
+    if let (Some(soon), Ok(answer)) = (soon, whole_from.recv_timeout(limit)) {
+        soon(&answer);
+    }
     // Dropping `child` on any way out of here kills and reaps it.
-    let status = child.0.wait_timeout(limit)?;
+    let status = child
+        .0
+        .wait_timeout(limit.saturating_sub(begun.elapsed()))?;
     if status.is_none() {
         let _ = child.0.kill();
         let _ = child.0.wait();
@@ -1161,7 +1214,7 @@ pub(crate) fn versions(
 ) -> Result<(Versions, Vec<String>, Vec<u8>), Unanswered> {
     let within = within(VERSIONS_LIMIT, unasked);
     let limit = within.wall;
-    let answer = talk_within(compiler, &["--versions"], &[], within, MOST_VERSIONS)
+    let answer = talk_within(compiler, &["--versions"], &[], within, MOST_VERSIONS, None)
         .map_err(Unanswered::NotStarted)?;
     let failed = |what: String| Unanswered::Failed {
         what,
@@ -1293,6 +1346,9 @@ struct How<'a> {
     unasked: bool,
     /// The back end that was chosen: the command line ends with its name.
     by: Option<&'a str>,
+    /// Who takes the answer as soon as it is whole, where somebody waits for
+    /// that ([`talk_within`]). The answer is given at the end all the same.
+    soon: Option<Soon<'a>>,
 }
 
 /// [`ask`], put some way. With none said the command line is, byte for
@@ -1305,6 +1361,7 @@ fn ask_as(compiler: &Path, what: Ask<'_>, profile: Option<&[u8]>, how: How<'_>) 
         threads,
         unasked,
         by,
+        soon,
     } = how;
     let running = (auto && !running.is_empty()).then(|| listed(running));
     let tries = tries.filter(|_| auto).map(|func| func.to_string());
@@ -1353,7 +1410,7 @@ fn ask_as(compiler: &Path, what: Ask<'_>, profile: Option<&[u8]>, how: How<'_>) 
     if let Some(by) = by {
         args.extend(["--backend", by]);
     }
-    let answer = talk_within(compiler, &args, input, within, cache::MAX_SECTION)
+    let answer = talk_within(compiler, &args, input, within, cache::MAX_SECTION, soon)
         .map_err(Unanswered::NotStarted)?;
     if let (false, Some(status)) = (answer.over, answer.status) {
         match (what, status.code()) {
@@ -2250,9 +2307,9 @@ pub fn warm(script: &Path, profile: Asked<'_>, by: Option<&str>) -> Result<Warme
     warm_as(script, profile, by, crate::program::privileged())
 }
 
-/// A script as a warming reads it ([`checked`]).
+/// A script as a warming reads it ([`checked`], [`read_once`]).
 enum Checked {
-    /// Its text, read once and checked: what was read, and the text.
+    /// Its text, read once: what was read, and the text.
     Script {
         held: crate::script::ScriptText,
         source: String,
@@ -2261,12 +2318,34 @@ enum Checked {
     Nothing(String),
 }
 
-/// The one read of a script for a warming, by hand or unasked, and its
-/// check: the text that is checked is the text whose module is found. A
-/// stream is refused, a folder and a script pinned to another cig have
-/// nothing to warm, and a script that does not parse or check stops
+/// The one read of a script for a warming by hand, and its check: the text
+/// that is checked is the text whose module is found. What [`read_once`]
+/// refuses is refused, and a script that does not parse or check stops
 /// with what `cig run` says of it.
 fn checked(script: &Path) -> Result<Checked, Stopped> {
+    let read = read_once(script)?;
+    let Checked::Script { source, .. } = &read else {
+        return Ok(read);
+    };
+    // Checked before anything is kept or started: the compiler is never
+    // handed the module of a script `cig run` would refuse.
+    let unchecked = |errors, parsed| Stopped::Unchecked {
+        source: source.clone(),
+        errors,
+        parsed,
+    };
+    let program = crate::syntax::parse(source).map_err(|e| unchecked(vec![e], false))?;
+    let checked = crate::check::check(&program, &[]);
+    if !checked.ok() {
+        return Err(unchecked(checked.errors, true));
+    }
+    Ok(read)
+}
+
+/// The one read of a script for a warming, by hand or unasked. A stream is
+/// refused, and a folder and a script pinned to another cig have nothing
+/// to warm.
+fn read_once(script: &Path) -> Result<Checked, Stopped> {
     // A device, a pipe or a process substitution is read once: native
     // code kept for its text is found again only by a run that is given
     // the same text, and no later run can be told to read this one. It is
@@ -2319,26 +2398,6 @@ fn checked(script: &Path) -> Result<Checked, Stopped> {
                 pin.constraint
             )));
         }
-    }
-    // Checked before anything is kept or started: the compiler is never
-    // handed the module of a script `cig run` would refuse.
-    let program = match crate::syntax::parse(&source) {
-        Ok(program) => program,
-        Err(error) => {
-            return Err(Stopped::Unchecked {
-                source,
-                errors: vec![error],
-                parsed: false,
-            })
-        }
-    };
-    let checked = crate::check::check(&program, &[]);
-    if !checked.ok() {
-        return Err(Stopped::Unchecked {
-            source,
-            errors: checked.errors,
-            parsed: true,
-        });
     }
     Ok(Checked::Script { held, source })
 }
@@ -2726,6 +2785,12 @@ struct Question<'a> {
     /// there to be tried.
     tries: Option<u32>,
     earlier: Earlier,
+    /// Told when the entry is kept, where a run waits for it. That is as soon
+    /// as the answer is whole then: how the compiler ends is looked at
+    /// behind it.
+    tells: Option<&'a dyn Fn()>,
+    /// The memory there was, by the one look at it before anything is asked.
+    room: Room,
 }
 
 /// What became of a compiler's answer.
@@ -2777,22 +2842,60 @@ fn answered(question: &Question<'_>) -> Result<Answered, Stopped> {
         running,
         tries,
         earlier,
+        tells,
+        room,
     } = *question;
+    let not_started = |e: std::io::Error| Stopped::Missing(missing(Some((compiler, &e))));
+    let still_it = || match nativecache::Mark::of(compiler) {
+        Ok(now) if now == known.seen => Ok(()),
+        _ => Err(replaced(compiler, script)),
+    };
+    // The entry says which profile the compiler was handed: the hash of
+    // those bytes, and zeros for none. And which function's body is there
+    // to be tried, where the answer has that body and no typed entry of
+    // the function: a run can have a body off for a turn, and an entry it
+    // cannot leave.
+    let keep = |section: &[u8], tables: &Tables| {
+        let tried = tries.filter(|func| {
+            tables.bodies.iter().any(|body| body.func == *func)
+                && !tables.entries.iter().any(|entry| entry.func == *func)
+        });
+        nativecache::install_trying(
+            hash,
+            section,
+            tables,
+            &known.theirs,
+            &built_from,
+            &known.maker,
+            tried,
+        )
+    };
+    // Where a run waits, an answer that is whole and right is kept while the
+    // compiler comes to its end, and the run is told. A compiler that fails
+    // behind such an answer has failed, and is reported as any that does:
+    // the entry stays, since the run has it.
+    let kept = std::cell::Cell::new(false);
+    let soon = |section: &[u8]| {
+        let accepted = accept(section, module, Ask::Entries(source));
+        let (Ok(Some(tables)), Some(tells)) = (accepted, tells) else {
+            return;
+        };
+        if still_it().is_ok() && keep(section, &tables).is_ok() {
+            kept.set(true);
+            tells();
+        }
+    };
     let how = How {
         auto,
         running,
         tries,
         threads: match known.threads {
-            true => side_by_side(!running.is_empty(), room()),
+            true => side_by_side(!running.is_empty(), room),
             false => 1,
         },
         unasked: auto,
         by: known.by.as_deref(),
-    };
-    let not_started = |e: std::io::Error| Stopped::Missing(missing(Some((compiler, &e))));
-    let still_it = || match nativecache::Mark::of(compiler) {
-        Ok(now) if now == known.seen => Ok(()),
-        _ => Err(replaced(compiler, script)),
+        soon: tells.map(|_| &soon as Soon),
     };
     // Nothing is compiled. For a person who asked, an entry from an
     // earlier `warm` of the same module goes, so the script stays on the
@@ -2822,7 +2925,9 @@ fn answered(question: &Question<'_>) -> Result<Answered, Stopped> {
                 report,
             } => {
                 // Its last answer is in.
-                still_it()?;
+                if !kept.get() {
+                    still_it()?;
+                }
                 (section, tables, report, None)
             }
             // With `--auto`: nothing pays, said of the kept module. One
@@ -2836,6 +2941,9 @@ fn answered(question: &Question<'_>) -> Result<Answered, Stopped> {
             // entries.
             Typed::LoopsAlone(why) => {
                 let bodies = Ask::Bodies(module);
+                let how = How { soon: None, ..how };
+                // Whatever the first one left, this answer is the one to keep.
+                kept.set(false);
                 let (section, report) = ask_as(compiler, bodies, handed, how).map_err(|e| {
                     Unstarted::of(e, compiler, script, "it gave no answer to use")
                         .stopped(&not_started)
@@ -2851,30 +2959,14 @@ fn answered(question: &Question<'_>) -> Result<Answered, Stopped> {
                 (section, tables, report, why)
             }
         };
-    // The entry says which profile the compiler was handed: the hash of
-    // those bytes, and zeros for none. And which function's body is there
-    // to be tried, where the answer has that body and no typed entry of
-    // the function: a run can have a body off for a turn, and an entry it
-    // cannot leave.
-    let tried = tries.filter(|func| {
-        tables.bodies.iter().any(|body| body.func == *func)
-            && !tables.entries.iter().any(|entry| entry.func == *func)
-    });
-    nativecache::install_trying(
-        hash,
-        &section,
-        &tables,
-        &known.theirs,
-        &built_from,
-        &known.maker,
-        tried,
-    )
-    .map_err(|e| {
-        Stopped::Tin(format!(
-            "cannot keep the native code of {} in the tin: {e}",
-            script.display()
-        ))
-    })?;
+    if !kept.get() {
+        keep(&section, &tables).map_err(|e| {
+            Stopped::Tin(format!(
+                "cannot keep the native code of {} in the tin: {e}",
+                script.display()
+            ))
+        })?;
+    }
     // An entry that could never load is never reported as warmed.
     let bodies = prove(module).map_err(|why| {
         // An entry that does not read back under a record that names
@@ -3047,6 +3139,8 @@ pub(crate) fn warm_as(
         running: &[],
         tries: None,
         earlier: Earlier::Goes,
+        tells: None,
+        room: room(),
     });
     // A person had this compiler look at the script, whatever came of
     // it and whichever profile it was handed: the kept profile is judged
@@ -3134,13 +3228,20 @@ pub(crate) enum Looked {
 /// With `again` the run that starts it has ended and asked before, and the process of that
 /// question may be at work still. This one waits for it to end, and then looks at the profile
 /// as the run left it (decision 0015, section 5).
-pub(crate) fn warm_unasked(script: &Path, running: &[u32], again: bool) -> Looked {
+///
+/// `tells` is called once the entry is kept, where a run waits for that ([`Question::tells`]).
+pub(crate) fn warm_unasked(
+    script: &Path,
+    running: &[u32],
+    again: bool,
+    tells: Option<&dyn Fn()>,
+) -> Looked {
     if again && !nativecache::wait_until_free() {
         return Looked::NotAsked("another is at work");
     }
     // What is left of the memory is looked at behind that: a compiler that ended gave its own
     // back.
-    warm_unasked_as(script, crate::program::privileged(), room(), running)
+    warm_unasked_as(script, crate::program::privileged(), room(), running, tells)
 }
 
 /// [`warm_unasked`], told whether the process runs with more than its
@@ -3155,10 +3256,11 @@ pub(crate) fn warm_unasked(script: &Path, running: &[u32], again: bool) -> Looke
 ///    tried and not waited for. Held, this ends at once with no try
 ///    counted, and a later run asks again. A lock that cannot be taken
 ///    is another matter: see 6.
-/// 3. The script is read and checked as `cig cherry warm` reads it
-///    ([`checked`]). The module kept for that text is looked up and never
-///    made here: none kept, nothing to do. The profile kept for that
-///    module is read again: none, nothing to do.
+/// 3. The script is read as `cig cherry warm` reads it ([`read_once`]). The
+///    module kept for that text is looked up and never made here: none
+///    kept, nothing to do. One that is there says that this cig has
+///    checked the text. The profile kept for that module is read again:
+///    none, nothing to do.
 /// 4. **Which compiler:** [`unasked`], the one function the run asked
 ///    too. Where the profile's header holds a verdict of that compiler,
 ///    or says a process set out three times, there is nothing to do.
@@ -3178,7 +3280,13 @@ pub(crate) fn warm_unasked(script: &Path, running: &[u32], again: bool) -> Looke
 /// 8. A failure is kept as one line for `cig doctor`
 ///    ([`nativecache::note_failure`]); a look that did not fail removes
 ///    an earlier failure of the same compiler.
-pub(crate) fn warm_unasked_as(script: &Path, raised: bool, room: Room, running: &[u32]) -> Looked {
+pub(crate) fn warm_unasked_as(
+    script: &Path,
+    raised: bool,
+    room: Room,
+    running: &[u32],
+    tells: Option<&dyn Fn()>,
+) -> Looked {
     use crate::burn::profiles::{self, Judging, Verdict, MOST_TRIES};
     if raised {
         return Looked::NotAsked("raised rights");
@@ -3200,7 +3308,9 @@ pub(crate) fn warm_unasked_as(script: &Path, raised: bool, room: Room, running: 
     if let Ok(None) = lock {
         return Looked::NotAsked("another is at work");
     }
-    let Ok(Checked::Script { held, source }) = checked(script) else {
+    // Not checked once more: a module is kept only for a text that this very
+    // cig has checked, and its key names both.
+    let Ok(Checked::Script { held, source }) = read_once(script) else {
         return Looked::NotAsked("the script is not one to warm");
     };
     // The module a run of this text is on: the one the tin keeps under
@@ -3276,7 +3386,7 @@ pub(crate) fn warm_unasked_as(script: &Path, raised: bool, room: Room, running: 
     PASSES.with(|passes| passes.set(false));
     let text = &source;
     let Looking { tried, came } = look(
-        script, text, &module, &hash, &kept, &compiler, tried, running,
+        script, text, &module, &hash, &kept, &compiler, tried, running, tells, room,
     );
     let passed = PASSES.with(std::cell::Cell::get);
     // The word over the try: a verdict, whatever came of the look, by
@@ -3387,7 +3497,9 @@ pub(crate) fn try_unasked_as(
     let Ok(Some(_lock)) = nativecache::warming() else {
         return Looked::NotAsked("another is at work");
     };
-    let Ok(Checked::Script { held, source }) = checked(script) else {
+    // Not checked once more: a module is kept only for a text that this very
+    // cig has checked, and its key names both.
+    let Ok(Checked::Script { held, source }) = read_once(script) else {
         return Looked::NotAsked("the script is not one to warm");
     };
     let key = {
@@ -3457,6 +3569,8 @@ pub(crate) fn try_unasked_as(
         },
         tries: Some(func),
         earlier: Earlier::Stays,
+        tells: None,
+        room,
     });
     let passed = PASSES.with(std::cell::Cell::get);
     // Its mark says no: it is not asked about again.
@@ -3647,6 +3761,8 @@ fn look(
     compiler: &Unasked,
     tried: u8,
     running: &[u32],
+    tells: Option<&dyn Fn()>,
+    room: Room,
 ) -> Looking {
     use crate::burn::profiles::{self, By, Judging, Verdict, MOST_TRIES};
     let stop = |tried: u8, stopped: Stopped| Looking {
@@ -3745,6 +3861,8 @@ fn look(
             true => Earlier::Goes,
             false => Earlier::Stays,
         },
+        tells,
+        room,
     });
     Looking {
         tried,
@@ -4397,6 +4515,7 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
         },
         unasked: false,
         by: known.by.as_deref(),
+        soon: None,
     };
     let report = match typed(&start, script, &source, &module, profile, how)
         .map_err(|e| e.stopped(&not_started))?
@@ -6157,6 +6276,79 @@ mod tests {
         assert_eq!(unusable(&answer, Duration::from_secs(30), "1 MiB"), None);
     }
 
+    /// An answer that is whole is taken while its compiler is there: this one ends when it is
+    /// told to, and only whoever takes the answer does that. One that is cut short is never
+    /// taken, however the compiler ends behind it.
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_is_taken_as_soon_as_it_is_whole_and_never_before() {
+        use cig_native::fixture;
+        // A machine with no loader has none, and nobody asks a compiler there.
+        let of = |arch| fixture::stopping_section(arch, [7; 32], &[0, 1]);
+        let Some(section) = Arch::host().and_then(of) else {
+            return;
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let section = section.to_bytes().expect("a section");
+        let (answer, go) = (dir.path().join("answer"), dir.path().join("go"));
+        fs::write(&answer, &section).expect("writes");
+        let asks_for = |seconds: u64, body: &str| {
+            let within = Within {
+                wall: Duration::from_secs(seconds),
+                cpu: None,
+            };
+            let exe = stand_in(dir.path(), body);
+            let taken = std::cell::RefCell::new(Vec::new());
+            let takes = |section: &[u8]| {
+                taken.borrow_mut().push(section.to_vec());
+                fs::write(&go, "").expect("lets it go");
+            };
+            let came = talk_within(&exe, &["bodies"], &[], within, 1 << 20, Some(&takes));
+            (came.expect("starts"), taken.into_inner())
+        };
+        let asks = |body: &str| asks_for(60, body);
+        let waits = format!("while [ ! -e '{}' ]; do sleep 0.01; done", go.display());
+        let whole = format!("cat '{}'", answer.display());
+        // With how it ends behind that: its status is looked at all the same.
+        for ends in [0, 4] {
+            let _ = fs::remove_file(&go);
+            let (came, taken) = asks(&format!("{whole}\n{waits}\necho said >&2\nexit {ends}"));
+            assert_eq!(taken, std::slice::from_ref(&section));
+            assert_eq!(came.status.and_then(|s| s.code()), Some(ends));
+            assert_eq!(
+                (came.out.as_slice(), came.err.as_str()),
+                (&section[..], "said\n")
+            );
+        }
+        // Cut at any place, and the compiler ended there or not.
+        for cut in [
+            0,
+            1,
+            section.len() / 2,
+            section.len() - 80,
+            section.len() - 1,
+        ] {
+            for ends in ["kill -9 $$", "exit 0"] {
+                let some = format!("head -c {cut} '{}'\n{ends}", answer.display());
+                let (came, taken) = asks(&some);
+                assert!(taken.is_empty(), "{cut} of {} bytes, {ends}", section.len());
+                assert_eq!(came.out, section[..cut]);
+            }
+        }
+        // More behind it: whoever took it learns at the end that it was no answer.
+        let _ = fs::remove_file(&go);
+        let (came, _) = asks(&format!("{whole}\n{waits}\nprintf more"));
+        assert_eq!(came.out, [&section[..], b"more"].concat());
+        // One that stays behind it is stopped at its limit all the same. (A machine with much
+        // else to do may need a longer one for the answer.)
+        let stays = format!("{whole}\nexec sleep 600");
+        let mut came = [1, 5, 25].into_iter().map(|limit| asks_for(limit, &stays));
+        let came = came.find(|(_, taken)| !taken.is_empty());
+        let (came, taken) = came.expect("it answers within 25 seconds");
+        assert_eq!(taken, std::slice::from_ref(&section));
+        assert!(came.status.is_none(), "it never ended by itself");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_compiler_past_its_limit_is_killed_and_reaped() {
@@ -6735,6 +6927,7 @@ mod tests {
                 threads: 1,
                 unasked: auto,
                 by: None,
+                soon: None,
             };
             let (answer, _) = ask_as(&echo, what, profile, how).expect("answers");
             String::from_utf8(answer).expect("text")
@@ -7037,7 +7230,7 @@ mod tests {
         let script = home.tmp.path().join("s.cig");
         fs::write(&script, SCRIPT).expect("writes");
         assert_eq!(
-            warm_unasked_as(&script, true, Room::Many, &[]),
+            warm_unasked_as(&script, true, Room::Many, &[], None),
             Looked::NotAsked("raised rights")
         );
         assert!(!home.tmp.path().join("home").exists());
@@ -7045,12 +7238,12 @@ mod tests {
         // With ordinary rights and nothing kept for the script: the lock
         // is taken and let go, and nothing else is made.
         assert_eq!(
-            warm_unasked_as(&script, false, Room::One, &[]),
+            warm_unasked_as(&script, false, Room::One, &[], None),
             Looked::NotAsked("no module is kept")
         );
         // Without room for a compiler it goes no further than its settings.
         let full = Looked::NotAsked("there is too little memory left");
-        assert_eq!(warm_unasked_as(&script, false, Room::None, &[]), full);
+        assert_eq!(warm_unasked_as(&script, false, Room::None, &[], None), full);
         assert_eq!(try_unasked_as(&script, false, Room::None, &[], 0), full);
         // A process that a test beside this one starts has it too, until it is another program.
         let began = std::time::Instant::now();
@@ -7382,7 +7575,7 @@ mod tests {
             wall: Duration::from_secs(120),
             cpu: Some(60),
         };
-        let answer = talk_within(&this, &args, ASKED, within, 1 << 20).expect("starts");
+        let answer = talk_within(&this, &args, ASKED, within, 1 << 20, None).expect("starts");
         // The one who asks is in no job for it: what it was in, it is in.
         assert_eq!(crate::cli::own_job(), before, "the starter's own job");
         let said = String::from_utf8_lossy(&answer.out).to_string();
