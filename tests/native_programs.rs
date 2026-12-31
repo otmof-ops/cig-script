@@ -451,10 +451,10 @@ const AT_ZERO: &[u8] = &[0x31, 0xC0, 0xC3];
 /// How the body of a function that takes no call begins. Called, by the
 /// runtime or by another body, it is lent the arguments, which lie in none of its
 /// registers. This one answers `REFUSED` with nothing done, and the runtime puts them
-/// there and enters it at pc 0. A call has the highest bit of `esi` (`CALLED`):
-/// `cmp esi, 0; jge +8; mov rax, REFUSED; ret`.
+/// there and enters it at pc 0. A call has its record in `rcx`:
+/// `test rcx, rcx; je +8; mov rax, REFUSED; ret`.
 const REFUSES_CALLS: &[u8] = &[
-    0x83, 0xFE, 0x00, 0x7D, 0x08, 0x48, 0xC7, 0xC0, 0xEF, 0xFF, 0xFF, 0xFF, 0xC3,
+    0x48, 0x85, 0xC9, 0x74, 0x08, 0x48, 0xC7, 0xC0, 0xEF, 0xFF, 0xFF, 0xFF, 0xC3,
 ];
 
 /// A body that reports a defect at pc 3: `movabs rax, (2 << 32) | 3; ret`.
@@ -512,11 +512,6 @@ fn a_compiled_program_says_what_its_native_code_did_and_the_points_it_closed() {
     }
     assert_eq!(native::layout::CONTEXT_FLAGS, 20, "where the body writes");
     assert_eq!(native::Context::LEFT_ON_A_GUESS, 1 << 1, "the bit it sets");
-    assert_eq!(
-        native::layout::CALLED,
-        1 << 31,
-        "the bit that a call enters it with"
-    );
     assert_eq!(
         native::layout::REFUSED,
         -17_i64 as u64,
