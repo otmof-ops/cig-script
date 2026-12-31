@@ -2,8 +2,8 @@
   {
     "name": "learns",
     "repository": "cig-compile",
-    "commit": "12408b94c2e3a0b8f7ed6665e1ed255e7b60078f",
-    "os": "ubuntu-latest",
+    "commit": "5dc0246687bc3a835ec7ee1aacca3b51888dde2d",
+    "os": "ubuntu-24.04-arm",
     "minutes": 60,
     "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; sudo apt-get update -qq; sudo apt-get install -y -qq musl-tools > /dev/null; export T=$(uname -m)-unknown-linux-musl CC_x86_64_unknown_linux_musl=musl-gcc CC_aarch64_unknown_linux_musl=musl-gcc; rustup target add $T; lscpu | grep \"Model name:\"; cargo build --release --locked --target $T --bin cig-runtime --bin cig-cherry --bin cigcompile; cargo test --release --locked --target $T --test learns --test bench_front --no-run; cp target/$T/release/cig-runtime /tmp/plain-cig; for i in 1 2 3 4; do CIG_LEARNS_CIG=/tmp/plain-cig cargo test --release --locked --target $T --test learns -- --nocapture --test-threads=1 > one.log 2>&1 || echo \"RED plain $i\"; grep -E \"^learns|^test |panicked|asked|^  (left|right)\" one.log | cut -c1-600; done; cargo test --release --locked --target $T --test bench_front auto_ 2>&1 | tail -20; (cd $CIGSCRIPT_SRC; rustup target add $T; python3 scripts/build-release.py $T > /tmp/build.log 2>&1 || { tail -40 /tmp/build.log; exit 1; }; cp target/$T/release/cig /tmp/trained-cig); for i in 1 2 3 4; do CIG_LEARNS_CIG=/tmp/trained-cig cargo test --release --locked --target $T --test learns -- --nocapture --test-threads=1 > one.log 2>&1 || echo \"RED trained $i\"; grep -E \"^learns|^test |panicked|asked|^  (left|right)\" one.log | cut -c1-600; done"
   }
