@@ -33,6 +33,12 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Functions call each other for less in machine code** (#388, decision 0053). A call hands over
+  what the caller has in registers, and the registers and records of a run lie where they stay
+  until it's over, so nobody asks where they are. cig reserves up to 171 MiB of addresses for
+  that, and no memory for them. Under `ulimit -v` it's 16 MiB, or a 64th of the limit if that is
+  more, and a program that needs all of its limit but for that much may be refused memory now that
+  it got before.
 - **`m[k] = v` finds its key as a read does** (#388, decision 0034). Where the script had worked the
   key out and the map had it already, the store looked for it in the tree of shapes each time. Now
   the keys of such maps are put side by side at the first store, and the interpreter's fast loop
