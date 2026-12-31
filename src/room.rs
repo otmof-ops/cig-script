@@ -69,30 +69,41 @@ fn room_by(proc: &std::path::Path, groups: &std::path::Path) -> Room {
     };
     let machine = named(read(proc.join("meminfo")), "MemAvailable:");
     let mut left = machine.map_or(u64::MAX, |kb| kb.saturating_mul(1024));
-    let mut least = LEAST;
     // The second version of control groups has one line, `0::/path/of/the/group`. In a
     // container that is the root of what it sees. One outside of that has `..` in its path,
     // and then only the root is looked at.
     let own = read(proc.join("self/cgroup"));
     let own = own.lines().find_map(|line| line.strip_prefix("0::/"));
     let own = own.filter(|path| !path.split('/').any(|part| part == ".."));
-    let mut group = groups.join(own.unwrap_or_default());
-    loop {
-        let limit = number(read(group.join("memory.max")));
-        let used = number(read(group.join("memory.current")));
-        if let (Some(limit), Some(used)) = (limit, used) {
+    let own = groups.join(own.unwrap_or_default());
+    let all = || {
+        own.ancestors()
+            .take_while(|group| group.starts_with(groups))
+    };
+    // Each of these files is some work for the kernel, and a question waits for it. So nobody
+    // asks what a group without a limit uses, or for the files of one that has enough left.
+    for group in all() {
+        let Some(limit) = number(read(group.join("memory.max"))) else {
+            continue;
+        };
+        let Some(used) = number(read(group.join("memory.current"))) else {
+            continue;
+        };
+        let mut here = limit.saturating_sub(used);
+        if here < SIDE_BY_SIDE {
             let files = named(read(group.join("memory.stat")), "inactive_file").unwrap_or(0);
-            left = left.min(limit.saturating_sub(used.saturating_sub(files)));
-            if number(read(group.join("memory.oom.group"))) == Some(1) {
-                least = LEAST_WHERE_ALL_END;
-            }
+            here = limit.saturating_sub(used.saturating_sub(files));
         }
-        if group == groups || !group.pop() {
-            break;
-        }
+        left = left.min(here);
     }
+    // When the machine itself is full, a group without a limit ends as one as well.
+    let ends_as_one = |group: &std::path::Path| {
+        let one = number(read(group.join("memory.oom.group")));
+        one == Some(1)
+    };
     match left {
-        left if left < least => Room::None,
+        left if left < LEAST => Room::None,
+        left if left < LEAST_WHERE_ALL_END && all().any(ends_as_one) => Room::None,
         left if left < SIDE_BY_SIDE => Room::One,
         _ => Room::Many,
     }
@@ -225,6 +236,19 @@ mod tests {
                 Room::None,
                 "{used} MB used, and one ends alone"
             );
+        }
+    }
+
+    /// The machine is full, and not one of its groups.
+    #[test]
+    fn where_a_group_without_a_limit_ends_together_more_has_to_be_left() {
+        for (available, room) in [(127, Room::None), (128, Room::One), (256, Room::Many)] {
+            let machine = Machine::new(available, "0::/a/b\n");
+            machine.group("a/b", None, 10, 0);
+            machine.group("a", None, 10, 0);
+            assert_ne!(machine.room(), Room::None, "{available} MB, and one ends");
+            machine.write("groups/a/memory.oom.group", "1\n");
+            assert_eq!(machine.room(), room, "{available} MB, and all of a end");
         }
     }
 
