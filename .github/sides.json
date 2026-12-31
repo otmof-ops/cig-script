@@ -1,8 +1,8 @@
 [
     {
-        "name": "s30-writer",
+        "name": "s31-rings",
         "repository": "cig-compile",
-        "commit": "f10084db1b93509ea3bf74c8bb27401ecefa388f",
+        "commit": "00ce6f1ca1c67d82e98f3d47ca302ae3818108a2",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
