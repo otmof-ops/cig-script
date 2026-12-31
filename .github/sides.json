@@ -1,8 +1,8 @@
 [
     {
-        "name": "s29-writer",
+        "name": "s29-lists",
         "repository": "cig-compile",
-        "commit": "11c02e23bbc58385afc8c996643a4cef267d9a75",
+        "commit": "74b903c007e6c315b053720cbcb4eef15ae04db9",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
