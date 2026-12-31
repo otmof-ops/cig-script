@@ -1,8 +1,8 @@
 [
     {
-        "name": "s26-reader",
+        "name": "s26-key",
         "repository": "cig-compile",
-        "commit": "641565d584e2a411d9ceccde0bae3ed54fb9d719",
+        "commit": "33586327cda81062e2f8c3d3f869500d0fd3fbf7",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
