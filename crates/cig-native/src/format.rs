@@ -122,7 +122,9 @@ pub const VERSION: u32 = 4;
 /// that refuses the row, and with it the body. And the cell of an instruction that writes a
 /// field says which shape a map had before it got it
 /// ([`layout::FIELD_FROM`](crate::layout::FIELD_FROM)), so a body gives a map its field by itself.
-pub const INTERFACE: u32 = 18;
+/// Interface 19 has functions made with no frame, from what a body says that they capture
+/// ([`Helpers::new_function`](crate::Helpers::new_function)).
+pub const INTERFACE: u32 = 19;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64

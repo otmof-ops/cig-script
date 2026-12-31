@@ -300,8 +300,8 @@ pub const fn field_cell(shape: u32, offset: u16, from: u16) -> u64 {
         | (from as u64) << (8 * FIELD_FROM)
 }
 
-/// The size of the helpers' table: 23 function pointers of eight bytes each.
-pub const HELPERS_SIZE: usize = 200;
+/// The size of the helpers' table: 26 function pointers of eight bytes each.
+pub const HELPERS_SIZE: usize = 208;
 
 /// Where [`Helpers::run`](crate::Helpers::run) is.
 pub const HELPERS_RUN: usize = 0;
@@ -377,6 +377,9 @@ pub const HELPERS_AT_KEY: usize = 184;
 
 /// Where [`Helpers::make_room`](crate::Helpers::make_room) is.
 pub const HELPERS_MAKE_ROOM: usize = 192;
+
+/// Where [`Helpers::new_function`](crate::Helpers::new_function) is.
+pub const HELPERS_NEW_FUNCTION: usize = 200;
 
 /// What `at_key` is asked for: `m[k]`, to read it.
 pub const BY_KEY: u32 = 0;
@@ -528,7 +531,8 @@ const _: () = {
     assert!(HELPERS_BUILTIN == HELPERS_COMPARES + 8);
     assert!(HELPERS_AT_KEY == HELPERS_BUILTIN + 8);
     assert!(HELPERS_MAKE_ROOM == HELPERS_AT_KEY + 8);
-    assert!(HELPERS_SIZE == HELPERS_MAKE_ROOM + 8);
+    assert!(HELPERS_NEW_FUNCTION == HELPERS_MAKE_ROOM + 8);
+    assert!(HELPERS_SIZE == HELPERS_NEW_FUNCTION + 8);
     // A byte for each value's tag, and one for how many there are.
     assert!(BUILTIN_COUNT as usize == 8 * BUILTIN_TAKES);
 };

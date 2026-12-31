@@ -407,11 +407,18 @@ fn an_object_goes_with_its_last_holder_and_its_functions_with_it() {
 #[test]
 fn an_object_stays_for_whoever_has_one_of_its_functions() {
     // (What the program does, and whether it's certain that only a look can find it.)
-    const BODIES: [(&str, bool); 13] = [
+    const BODIES: [(&str, bool); 14] = [
         ("stick f = made(i).get; t += f() + f()", false),
-        // A function that isn't in it, and that calls one which is.
+        // A function that isn't in it, and that calls one which is. (The second object has the
+        // registers that the first one's functions were made in, so nobody but it has those.)
         (
-            "pull keeps(n) { stick o = made(n); snuff pack() => o.add(1).get() }; stick f = keeps(i); t += f() + f()",
+            "pull keeps(n) { stick o = made(n); made(0); snuff pack() => o.add(1).get() }; stick f = keeps(i); t += f() + f()",
+            false,
+        ),
+        // One of its own functions is over another map: it has as many as captured it, and they
+        // aren't the same ones.
+        (
+            "pull linked(n) { stick a = made(n); stick b = {n: n}; a.f = pack() => b.n; snuff a }; pull keeps(n) { stick o = linked(n); linked(0); snuff pack() => o.f() + o.get() }; stick f = keeps(i); t += f() + f()",
             false,
         ),
         // The register that it was made in has it still, and so has the call that it was given to.

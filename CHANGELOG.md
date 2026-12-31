@@ -33,6 +33,11 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Machine code has a function made with no frame** (#388, decision 0048, section 7): it hands
+  over what the function captures, and the runtime makes it from that
+  (`cig_native::Helpers::new_function`, interface 19). Compiled programs that make many functions
+  gain by it. In a build that counts its values (`bench-stats`, which no release has)
+  `CIG_LOOKS=always` has the search for rings look at everything it remembers each time.
 - **An object goes with its last holder, and its functions with it** (#388, decision 0027,
   section 7). `self.get = pack() => self.n` makes a ring: the object has the function, and the
   function has the object. cig found such rings by searching for them now and then, and with an

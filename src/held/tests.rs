@@ -362,11 +362,7 @@ fn it_is_changed_by_one_or_read_by_any_number() {
 /// they come and go.
 #[test]
 fn holders_that_functions_have_are_counted_beside_the_others() {
-    let captured = |map: &Map| {
-        let one = Map::clone(map);
-        Map::captured_once_more(&one);
-        one
-    };
+    let captured = |map: &Map| Map::captured(map);
     let goes = |one: Map| {
         Map::captured_once_less(&one);
         drop(one);

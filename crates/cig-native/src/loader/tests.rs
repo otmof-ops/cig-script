@@ -2524,6 +2524,19 @@ pub(crate) mod on_linux {
             asked_for("room", list.word << 8 | u64::from(list.tag));
             0x6000 + list.word
         }
+        fn new_function(&mut self, which: u32, laid: LaidDown<'_, Held>) -> Option<Held> {
+            asked_for("function", u64::from(which) << 8 | laid.count() as u64);
+            for it in laid.each() {
+                match it {
+                    Laid::Value(it) => asked_for("over", it.word << 8 | u64::from(it.tag)),
+                    Laid::Shared(at) => asked_for("shared", at),
+                }
+            }
+            (which != 9).then(|| Held {
+                tag: 7,
+                word: 0x7000 + u64::from(which),
+            })
+        }
         fn repeated(value: &mut Held, times: i64) -> bool {
             asked_for("repeated", value.word << 8 | times as u64);
             let is_list = value.tag == 6;
@@ -2827,6 +2840,43 @@ pub(crate) mod on_linux {
         let blew = ask(layout::EQUAL, (4, 1), (4, 0xBB)).0;
         assert_eq!(blew, layout::NO_ORDER);
         assert!(glue::take_panic().is_some());
+    }
+
+    /// A function is made over what the body has laid down for it, side by side: the host is lent
+    /// all of that, and what it gives is the body's. So nothing is dropped.
+    #[test]
+    fn a_function_is_made_over_a_row_that_the_body_lays_down() {
+        fn ask<H: Host>(
+            host: &mut H,
+            which: u32,
+            row: &[[u64; 2]],
+        ) -> (u64, Vec<(&'static str, u64)>) {
+            ASKED.with(|all| all.borrow_mut().clear());
+            let mut ctx = Context::new(100, 10);
+            ctx.host = std::ptr::from_mut(host).cast();
+            let (n, at) = (row.len() as u32, row.as_ptr() as usize as u64);
+            // SAFETY: the context has the host that this glue is for, and the row is as long as
+            // it says. Each of its places has the two words of a value of the host's, or says that
+            // the variable is a shared one.
+            let made = unsafe { (glue::new_function_c::<H>)(&mut ctx, which, n, at) };
+            (made, ASKED.with(|all| all.borrow_mut().drain(..).collect()))
+        }
+        let shared = u64::from(crate::block::SHARED);
+        let row = [[5, 0x11], [shared, 0x2200], [2, 0x33]];
+        let over = |n: usize| {
+            let all = [("over", 0x1105), ("shared", 0x2200), ("over", 0x3302)];
+            all[..n].to_vec()
+        };
+        for n in 0..=3 {
+            let (made, asked) = ask(&mut Making, 4, &row[..n]);
+            assert_eq!(made, 0x7004);
+            let this = vec![("function", 0x400 | n as u64)];
+            assert_eq!(asked, [this, over(n)].concat());
+        }
+        // One that the host has not got, and a host whose values lie otherwise.
+        assert_eq!(ask(&mut Making, 9, &row[..1]).0, 0);
+        let (made, asked) = ask(&mut Recording::unscripted(), 4, &row[..2]);
+        assert_eq!((made, asked), (0, vec![]));
     }
 
     #[test]

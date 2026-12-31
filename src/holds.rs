@@ -83,6 +83,7 @@ use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::hash::BuildHasherDefault;
+use std::mem::ManuallyDrop;
 use std::rc::{Rc, Weak};
 
 /// The most values one search looks at when a call, a block or a turn of a
@@ -393,9 +394,9 @@ pub(crate) fn later(thing: Thing, values: usize) {
 #[inline(always)]
 pub(crate) fn is_made(f: &Rc<Function>, values: usize) {
     look_if(by_the_clock(false, |clock| {
-        clock.goes_on(EARNED + by_values(values));
-        clock.takes_in(f);
-        (clock.gets(EARNED) && clock.is_due()) || clock.has_grown_up()
+        let now = clock.goes_on(values);
+        clock.takes_in(f, now + A_WHILE);
+        (clock.gets(EARNED) && clock.is_due()) || clock.may_have_grown_up(now)
     }));
 }
 
@@ -461,11 +462,26 @@ fn is_held_elsewhere(f: &Rc<Function>) -> bool {
     1 + found.sum::<usize>() < Rc::strong_count(f)
 }
 
+/// Whether all that is remembered is looked at wherever something could be, and not a little of
+/// it now and then. The tests say so, and in a build that counts its values (`bench-stats`, which
+/// no release has) `CIG_LOOKS=always` does. If the search ever lets go of something that somebody
+/// still has, any program finds it that way, on a heap with a fence above all.
+#[cfg(any(test, feature = "bench-stats"))]
+fn looks_always() -> bool {
+    #[cfg(test)]
+    return tests::EAGER.get();
+    #[cfg(not(test))]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("CIG_LOOKS").is_ok_and(|v| v == "always"))
+    }
+}
+
 #[inline(always)]
 fn look_if(looks: bool) {
     // Most often there is nothing to look at, and this is all.
-    #[cfg(test)]
-    let looks = looks || tests::EAGER.get();
+    #[cfg(any(test, feature = "bench-stats"))]
+    let looks = looks || looks_always();
     if looks {
         look_again();
     }
@@ -804,7 +820,10 @@ struct Clock {
     /// The young: closures since they were made, each with what [`Clock::moment`] says when its
     /// first while is over. That is the same length for all. So the first that came is the first
     /// to go on, and they have the places one after the other, round and round.
-    young: [(std::cell::Cell<Option<Weak<Function>>>, Moment); YOUNG],
+    young: [(Place, Moment); YOUNG],
+    /// Nobody's first while is over before this: when the first one's is that was there when
+    /// somebody looked.
+    until: Moment,
     /// Which of the places are taken, and how many were given out so far. Each closure knows its
     /// own and leaves it when it goes ([`leaves`]), so its block is free at once.
     taken: std::cell::Cell<u32>,
@@ -812,6 +831,10 @@ struct Clock {
 }
 
 type Moment = std::cell::Cell<u64>;
+
+/// (There is nothing to do for it when a thread ends, so the clock is there until the thread is
+/// gone. Whoever goes by then leaves its place as ever.)
+type Place = std::cell::Cell<Option<ManuallyDrop<Weak<Function>>>>;
 
 /// Twice as many as can come in one while, since each earns something.
 const YOUNG: usize = 2 * (A_WHILE / EARNED as u64) as usize;
@@ -824,15 +847,17 @@ impl Clock {
     /// Something with `values` in it has ended, or is remembered. Whether a
     /// search may be begun.
     fn earn(&self, values: usize) -> bool {
-        let earned = EARNED + by_values(values);
-        self.goes_on(earned);
-        self.gets(earned)
+        self.goes_on(values);
+        self.gets(EARNED + by_values(values))
     }
 
+    /// As much later as something with `values` in it brings. When it is by then.
     #[inline(always)]
-    fn goes_on(&self, earned: i32) {
-        self.moment
-            .set(self.moment.get() + u64::from(earned.unsigned_abs()));
+    fn goes_on(&self, values: usize) -> u64 {
+        const EACH: u64 = EARNED as u64;
+        let more = EARNED_A_VALUE as u64 * values.min(CREDIT as usize) as u64;
+        self.moment.set(self.moment.get() + EACH + more);
+        self.moment.get()
     }
 
     #[inline(always)]
@@ -849,18 +874,18 @@ impl Clock {
         self.due.get() <= self.earned.get()
     }
 
-    /// `f` was made just now, and has the next place.
+    /// `f` was made just now, and has the next place. Its first while is over at `until`.
     #[inline(always)]
-    fn takes_in(&self, f: &Rc<Function>) {
-        let at = self.given.get() as usize % YOUNG;
-        debug_assert!(
-            self.taken.get() >> at & 1 == 0,
-            "the first of so many is still young"
-        );
-        let (place, until) = &self.young[at];
-        place.set(Some(Rc::downgrade(f)));
-        until.set(self.moment.get() + A_WHILE);
-        self.taken.set(self.taken.get() | 1 << at);
+    fn takes_in(&self, f: &Rc<Function>, until: u64) {
+        let (at, taken) = (self.given.get() as usize % YOUNG, self.taken.get());
+        debug_assert!(taken >> at & 1 == 0, "the first of so many is still young");
+        let (place, its_until) = &self.young[at];
+        place.set(Some(ManuallyDrop::new(Rc::downgrade(f))));
+        its_until.set(until);
+        if taken == 0 {
+            self.until.set(until);
+        }
+        self.taken.set(taken | 1 << at);
         self.given.set(self.given.get().wrapping_add(1));
         if let Some(its) = place_of(f) {
             its.set(at as u16 + 1);
@@ -872,13 +897,21 @@ impl Clock {
     fn takes_out(&self, at: usize) -> Option<Weak<Function>> {
         let (place, _) = self.young.get(at)?;
         self.taken.set(self.taken.get() & !(1 << at));
-        place.take()
+        place.take().map(ManuallyDrop::into_inner)
     }
 
-    /// Whether the first while of a closure is over that is still there.
+    /// Whether the first while of a closure is over that is still there, now that it is `now`.
     #[inline(always)]
+    fn may_have_grown_up(&self, now: u64) -> bool {
+        self.until.get() <= now && self.has_grown_up()
+    }
+
+    #[cold]
+    #[inline(never)]
     fn has_grown_up(&self) -> bool {
-        self.taken.get() != 0 && self.the_first().is_some_and(|at| self.is_over(at))
+        let first = self.the_first().map(|at| self.young[at].1.get());
+        self.until.set(first.unwrap_or(u64::MAX));
+        self.until.get() <= self.moment.get()
     }
 
     fn is_over(&self, at: usize) -> bool {
@@ -908,7 +941,8 @@ thread_local! {
             moment: Moment::new(0),
             due: Moment::new(u64::MAX),
             credit: std::cell::Cell::new(0),
-            young: [const { (std::cell::Cell::new(None), Moment::new(0)) }; YOUNG],
+            young: [const { (Place::new(None), Moment::new(0)) }; YOUNG],
+            until: Moment::new(u64::MAX),
             taken: std::cell::Cell::new(0),
             given: std::cell::Cell::new(0),
         }
@@ -917,7 +951,8 @@ thread_local! {
 
 #[inline(always)]
 fn by_the_clock<T>(or: T, f: impl FnOnce(&Clock) -> T) -> T {
-    // At a thread's end it has stopped, and nothing is looked at any more.
+    // (Where a target keeps it behind a key, that may be gone at a thread's end. Nothing is
+    // looked at any more then.)
     CLOCK.try_with(f).unwrap_or(or)
 }
 
@@ -1028,8 +1063,8 @@ fn remember(thing: Thing, age: usize) {
 /// credit. There is never much more here that nobody can ask for than what
 /// somebody can: only looks at the latter are charged.
 fn look_again() {
-    #[cfg(test)]
-    if tests::EAGER.get() {
+    #[cfg(any(test, feature = "bench-stats"))]
+    if looks_always() {
         look_at_all();
         return;
     }

@@ -1101,7 +1101,7 @@ impl<K: Kind> At<K> {
         unsafe { &(*self.0.as_ptr()).state }
     }
 
-    /// How many functions hold it that aren't in [`At::count`] ([`Held::captured_once_more`]),
+    /// How many functions hold it that aren't in [`At::count`] ([`Held::captured`]),
     /// or [`AMONG_OTHERS`].
     #[inline(always)]
     fn captured(&self) -> &Cell<u16> {
@@ -1329,23 +1329,27 @@ impl<K: Kind> Held<K> {
         this.at.count().get() + this.at.functions()
     }
 
-    /// `this` is the holder that a function has from here on, which captured it.
+    /// A holder for a function that captures it.
     ///
     /// Such holders are counted by themselves. An object and its functions hold each other, so
     /// with one count for all it would never come to nothing. This way it does as soon as nobody
     /// but functions holds the thing, and that's when somebody looks whether they are all its
     /// own ([`only_functions_hold`]).
     #[inline(always)]
-    pub(crate) fn captured_once_more(this: &Held<K>) {
+    pub(crate) fn captured(this: &Held<K>) -> Held<K> {
         let functions = this.at.captured().get();
-        if functions < AMONG_OTHERS - 1 {
-            this.at.captured().set(functions + 1);
-            this.at.count().set(this.at.count().get() - 1);
+        if functions >= AMONG_OTHERS - 1 {
+            return Held::clone(this);
+        }
+        this.at.captured().set(functions + 1);
+        Held {
+            at: this.at,
+            own: PhantomData,
         }
     }
 
-    /// The function goes that has the holder `this`: whoever lets go of that next finds it
-    /// counted as any other is.
+    /// The function goes that has the holder `this` ([`Held::captured`]): whoever lets go of that
+    /// next finds it counted as any other is.
     #[inline(always)]
     pub(crate) fn captured_once_less(this: &Held<K>) {
         if let Some(functions) = this.at.functions().checked_sub(1) {

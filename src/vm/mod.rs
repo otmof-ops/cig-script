@@ -119,7 +119,7 @@ use cig_native::frames::{Frame, Frames, Functions, BUILD, HERE, IN_PLACE, NEW, N
 use cig_native::layout::{self, field_cell, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED};
 use cig_native::{
     ByKey as NativeByKey, Came as NativeCame, Compare as NativeCompare, Context as NativeCtx, Host,
-    Lies as NativeLies,
+    Laid as NativeLaid, LaidDown as NativeLaidDown, Lies as NativeLies,
 };
 use cig_native::{Item as NativeItem, Record, Stop as NativeStop};
 
@@ -876,6 +876,71 @@ pub(crate) fn place_of(f: &Function) -> Option<&std::cell::Cell<u16>> {
         FnBody::Compiled(cf) => Some(&cf.place),
         FnBody::Walked(_) => None,
     }
+}
+
+/// What a new function is given of a variable that it captures: the value, which it gets a copy
+/// of, or the cell that it shares.
+enum Caught<'a> {
+    Value(&'a Value),
+    Cell(&'a Cell),
+}
+
+/// A value of the program's function `child`, over what `take` gives for each variable that it
+/// captures (null where that is nothing): one block, with the one variable in it that most
+/// closures capture. The name is shared with the function's head.
+///
+/// Every function that a script makes while it runs is made here, whether the bytecode asks or
+/// machine code does ([`Host::new_function`]). So each map knows of it, and so does the search.
+#[inline(always)]
+fn function_over<'a>(
+    program: &Rc<Program>,
+    child: usize,
+    of: &Head,
+    mut take: impl FnMut(&UpvalDesc) -> Option<Caught<'a>>,
+) -> Value {
+    // The block is there first, so that each part goes straight to its place in it.
+    // A whole that is made on the stack is written there word by word and copied two
+    // words at a time, and the processor waits for that.
+    let room = crate::value::Room::new();
+    // A list or a map can come to hold the closure that captured it. A
+    // cell can too, and there its frame sees to it when it ends.
+    let (mut may_be_held, mut values) = (false, of.upvalues.len());
+    let captures = Captures::of(&of.upvalues, |u| {
+        let v = match take(u) {
+            Some(Caught::Cell(cell)) => return Capture::Cell(Rc::clone(cell)),
+            Some(Caught::Value(v)) => v,
+            None => &Value::Null,
+        };
+        if matches!(v, Value::Map(_) | Value::List(_)) {
+            may_be_held = true;
+            values += crate::holds::values_in(v);
+        }
+        Capture::Value(match v {
+            Value::Map(map) => Value::Map(Map::captured(map)),
+            v => v.copy(),
+        })
+    });
+    // (Among the young it gets its place when it's there.)
+    let place = if may_be_held {
+        crate::holds::GROWN_UP
+    } else {
+        0
+    };
+    let f = Value::Func(room.with(Function {
+        row: program.functions.row(child),
+        name: of.label.clone(),
+        body: FnBody::Compiled(CompiledFn {
+            program: Rc::clone(program),
+            index: child as u32,
+            arity: of.arity as u16,
+            place: std::cell::Cell::new(place),
+            captures,
+        }),
+    }));
+    if let (true, Value::Func(f)) = (may_be_held, &f) {
+        crate::holds::is_made(f, values);
+    }
+    f
 }
 
 /// What the closure `f` captured.
@@ -3360,6 +3425,33 @@ impl Host for $Host<'_, '_, '_> {
         }
     }
 
+    fn new_function(&mut self, which: u32, laid: NativeLaidDown<'_, Value>) -> Option<Value> {
+        let of = self.program.heads.get(which as usize)?;
+        if laid.count() != of.upvalues.len() {
+            return None;
+        }
+        // The cell that the register at this address carries.
+        let stack = self.m.stack.as_ptr() as usize;
+        let cell = |at: u64| {
+            let r = (at as usize).wrapping_sub(stack) / std::mem::size_of::<Value>();
+            self.m.cells.get(r)?.as_ref()
+        };
+        let (mut each, mut are_there) = (laid.each(), true);
+        let take = |_: &UpvalDesc| {
+            let it = match each.next() {
+                Some(NativeLaid::Value(v)) => Some(Caught::Value(v)),
+                Some(NativeLaid::Shared(at)) => cell(at).map(Caught::Cell),
+                None => None,
+            };
+            // Where a register carries none it's the bytecode's to make, and what comes of this
+            // goes again.
+            are_there &= it.is_some();
+            it
+        };
+        let made = function_over(self.program, which as usize, of, take);
+        are_there.then_some(made)
+    }
+
     fn builtin(&mut self, which: u32, args: &[Value]) -> NativeCame<Value> {
         if let Some(parts) = crate::stdlib::parts_by_their_number(which) {
             let made = made_text(self.program, parts, args);
@@ -5647,73 +5739,36 @@ impl<T: Tier> Machine<'_, T> {
         })
     }
 
-    /// What a new closure has of its upvalue `d` in the frame at `base`,
-    /// which [`Machine::can_capture`] said it can capture: a register's
-    /// cell where it carries one and a copy of its value where not, and an
+    /// What a new closure is given for its upvalue `d` in the frame at
+    /// `base`, which [`Machine::can_capture`] said it can capture: a
+    /// register's cell where it carries one and its value where not, and an
     /// upvalue as the frame's own closure has it.
     #[inline(always)]
-    fn capture(&self, base: usize, d: &UpvalDesc) -> Capture {
-        let nothing = || Capture::Value(Value::Null);
+    fn capture(&self, base: usize, d: &UpvalDesc) -> Option<Caught<'_>> {
         match d.kind {
             UpvalKind::ParentLocal => {
                 let i = base.saturating_add(usize::from(d.index));
                 if let Some(Some(cell)) = self.cells.get(i) {
-                    return Capture::Cell(Rc::clone(cell));
+                    return Some(Caught::Cell(cell));
                 }
-                (self.stack.get(i)).map_or_else(nothing, |v| Capture::Value(v.copy()))
+                self.stack.get(i).map(Caught::Value)
             }
             UpvalKind::ParentUpvalue => {
-                let own = self.frame_captures().get(usize::from(d.index));
-                own.cloned().unwrap_or_else(nothing)
+                let own = self.frame_captures().get(usize::from(d.index))?;
+                Some(match own {
+                    Capture::Value(v) => Caught::Value(v),
+                    Capture::Cell(cell) => Caught::Cell(cell),
+                })
             }
         }
     }
 
     /// The value `closure` makes of the program's function `child` in the
-    /// frame at `base`: one block, with the one variable most closures
-    /// capture in it. The name is shared with the function's head.
-    /// [`Machine::can_capture`] said it can take its upvalues there.
+    /// frame at `base`. [`Machine::can_capture`] said it can take its
+    /// upvalues there.
     #[inline(always)]
     fn closure(&self, program: &Rc<Program>, child: usize, of: &Head, base: usize) -> Value {
-        // The block is there first, so that each part goes straight to its place in it.
-        // A whole that is made on the stack is written there word by word and copied two
-        // words at a time, and the processor waits for that.
-        let room = crate::value::Room::new();
-        // A list or a map can come to hold the closure that captured it. A
-        // cell can too, and there its frame sees to it when it ends.
-        let (mut may_be_held, mut values) = (false, of.upvalues.len());
-        let captures = Captures::of(&of.upvalues, |u| {
-            let c = self.capture(base, u);
-            if let Capture::Value(v @ (Value::Map(_) | Value::List(_))) = &c {
-                may_be_held = true;
-                values += crate::holds::values_in(v);
-                if let Value::Map(map) = v {
-                    Map::captured_once_more(map);
-                }
-            }
-            c
-        });
-        // (Among the young it gets its place when it's there.)
-        let place = if may_be_held {
-            crate::holds::GROWN_UP
-        } else {
-            0
-        };
-        let f = Value::Func(room.with(Function {
-            row: program.functions.row(child),
-            name: of.label.clone(),
-            body: FnBody::Compiled(CompiledFn {
-                program: Rc::clone(program),
-                index: child as u32,
-                arity: of.arity as u16,
-                place: std::cell::Cell::new(place),
-                captures,
-            }),
-        }));
-        if let (true, Value::Func(f)) = (may_be_held, &f) {
-            crate::holds::is_made(f, values);
-        }
-        f
+        function_over(program, child, of, |u| self.capture(base, u))
     }
 
     /// Run the frame on top, and those it goes back to, until the first one returns. `from`
