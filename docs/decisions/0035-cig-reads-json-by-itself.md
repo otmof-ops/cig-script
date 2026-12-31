@@ -161,7 +161,7 @@ A parse holds as much memory at its peak as before or less, 2 to 4 MB less for a
 - A value of 100,000 levels, indented: the bytes are counted.
 - A million levels, right and wrong.
 - `chunk.rs`: every byte at every place, by the processor's instructions and by words. A text that ends where the memory ends, at every place among sixteen bytes.
-- 44 planted mistakes, each seen by a test.
+- 44 planted mistakes, each seen by a test, and sixteen in the writer of section 10, each seen as well.
 - Section 10: `serde_json` writes the same values, and every byte has to be the same. Each ASCII byte stands at every place of texts of up to 70 characters, two special ones wherever they lie around the ends of sixteen bytes, and characters of several bytes beside them. Short values of each length go behind keys of each length. Records of up to three times as many kinds as the writer keeps go through it a thousand at a time, and a list that is in itself on both sides of level 32. Of the floats there are all thousandths up to 20, the first and the last of each number of digits, others between them, and for each the two floats beside it, which have more digits and mustn't go the short way. Another 350 million went through a program written for that, 167 million of them the short way. 15 more planted mistakes, each seen by a test.
 
 ## What would undo it
