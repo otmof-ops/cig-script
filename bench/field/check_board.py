@@ -27,6 +27,7 @@ import tomllib
 # (key, title, unit, rule) in the board's order
 TABLE = (
     ("warmed", "time, warmed", "ns", "gate"), ("first", "time, first run", "ns", "gate"),
+    ("short", "time, first run of a short job", "ns", "gate"), ("piped", "time, first run into a pipe", "ns", "gate"),
     ("second", "time, second run", "ns", "startup"), ("peak", "peak memory", "kB", "gate"),
     ("cpu", "processor time, all processes", "us", "shown"),
     ("after", "still running after its end", "ns", "shown"),
@@ -189,7 +190,7 @@ def gather(rows):
                 whole[machine] = session
     data = {"got": {}, "side": {}, "kind": {}, "extra": {}, "day": {}, "starts": {}, "asked": {}, "coarse": set(),
             "unread": set(), "conditions": {}, "floor": {}, "dry": set(), "rows": rows, "twins": twins, "pick": pick, "cpu": {}, "single": set(),
-            "typed": {}}
+            "typed": {}, "builds": {(r["machine"], r["language"], r["mode"]) for r in rows if r["part"] == "build"}}
 
     def put(r, dim, value):
         if value is None:
@@ -247,9 +248,9 @@ def gather(rows):
                 put(r, "cpu", r.get("cpu_us"))
                 for dim in COUNTED + ("minor_faults", "major_faults"):
                     put(r, dim, r.get(dim))
-            elif r["reading"] == "second":
-                put(r, "second", r["wall_ns"])
-                put(r, "size_left", r.get("home_bytes"))
+            elif r["reading"] in ("short", "piped", "second"):
+                put(r, r["reading"], r["wall_ns"])
+                put(r, "size_left", r.get("home_bytes"))            # only the second run has one
             elif r["reading"] == "rounds":
                 key = (spot, r["language"], r["mode"], r["pass"])
                 if key not in final or final[key]["attempt"] < r["attempt"]:
@@ -294,8 +295,24 @@ def middle_ratio(ours, theirs):
     return str(t // 1000) + "." + str(t % 1000).rjust(3, "0")
 
 
+def seen_from(rows, about):
+    """Copies of the rows with other words for who is looked at: `about` says which sides, by language or by language and mode."""
+    copies = []
+    for row in rows:
+        copy = dict(row)
+        if "language" in copy:
+            home = copy["bar"] if copy.get("tier") == "ours" else copy.get("tier")
+            copy.pop("bar", None)
+            copy.pop("beside", None)
+            copy["tier"] = home
+            if any(words in ([copy["language"]], [copy["language"], copy["mode"]]) for words in (name.split(" ", 1) for name in about)):
+                copy["bar"], copy["tier"], copy["judged"] = home, "ours", "all"
+        copies.append(copy)
+    return copies
+
+
 def cells_of(data, least, beside=False):
-    """cig's cells: (spot, language, mode, dim) -> dict, against the side's bar, or against the tier beside it."""
+    """The cells of who is looked at: (spot, language, mode, dim) -> dict, against the side's bar, or against the tier beside it."""
     cells = {}
     for (machine, language, mode), side in data["side"].items():
         tier = side.get("beside" if beside else "bar")
@@ -312,7 +329,7 @@ def cells_of(data, least, beside=False):
                 asked = side.get("judged")
                 judged = rule != "shown" and not (rule == "startup" and data["kind"].get(spot) not in ("startup", "whole")) \
                     and (asked == "all" or (isinstance(asked, list) and dim in asked)) \
-                    and not (rule == "builds" and machine not in data["single"])
+                    and not (rule == "builds" and (machine not in data["single"] or (machine, language, mode) not in data["builds"]))
                 if beside and not judged:
                     continue
                 cell = {"judged": judged, "best": best, "ratio": "", "from": "", "to": ""}
@@ -415,7 +432,7 @@ def title_of(dim):
 
 
 def tier_text(data, cells, held, machine, spots, mine):
-    """The table of these sides of cig's on one machine, and what it comes to."""
+    """The table of these sides on one machine, and what it comes to."""
     out, columns = [], []
     for dim in KEYS:
         for language, mode in mine:
@@ -516,7 +533,7 @@ def twice_text(data, held, machine, least):
 
 
 def alone_text(data, machine, ours):
-    """The tables of cig's sides against one other side each."""
+    """The tables of the sides that are looked at against one other side each."""
     out = []
     for language, mode in ours:
         side, got = data["side"][(machine, language, mode)], {}
@@ -548,7 +565,7 @@ def alone_text(data, machine, ours):
         return []
     return ["No single side is the best in every column of the tables above, and nobody can install them all. Here each "
             "stands alone, all its dimensions beside each other. A number is the geometric mean, over the programs both "
-            "have, of cig's median over the other's; under 1.000 cig's is the smaller. How many programs stands in the "
+            "have, of its median over the other's; under 1.000 its own is the smaller. How many programs stands in the "
             "column's head, and behind a number that has fewer. It's a look and no verdict: a side that was out after the "
             "first passes has three values a program.", ""] + out
 
@@ -588,8 +605,11 @@ def held_now(holdout):
 
 def board_text(data, cells, other, held, least, spent=()):
     out = top_lines(data, "The board")
-    out.append("Each cell is cig's median over the median of the best side of its tier, the interval that ratio lies in, "
-               "that side, and the verdict (`SPEC.md`, B5). Under 1.000 cig's is the smaller. A cell is `ahead`, `level` or "
+    seen = " and ".join(sorted({side.get("name") or language for (_, language, _), side in data["side"].items() if side.get("tier") == "ours"}))
+    made = f"The makers of this tool make {' and '.join(data['makers'])}. " if data["makers"] else ""
+    out += [f"**This board is about {seen}.** {made}`field.py board --about SIDE` makes the same board about any other side, from the same rows.", ""]
+    out.append("Each cell is the median of the side in its column over that of the best other side of its tier, the interval that "
+               "ratio lies in, the other side, and the verdict (`SPEC.md`, B5). Under 1.000 its own is the smaller. A cell is `ahead`, `level` or "
                "`behind` only where the whole interval says so; `not decided` is open. `(h)` is the hold-out set, `+` a program "
                "that is not in the repository, `~` a start that never settled, `v` one that slowed down. "
                "Every number of every side is in `data/field/board.csv`.")
@@ -612,9 +632,12 @@ def board_text(data, cells, other, held, least, spent=()):
             profiles = sorted({r["profile"] or "none" for r in timed})
             unread = lambda what: "not readable" if (machine, what) in data["unread"] else "read"
             place = f"pinned to core {c['core']}" if "core" in c else f"every program on cores {c['cores']}"
+            short = {r["program"]: " ".join([r["program"], *r["args"][1:]]) for r in timed if r["reading"] == "short" and "args" in r}
+            short = ("Short jobs, each a tenth of the full one or the nearest size that its program can check: "
+                     f"{', '.join(short[name] for name in sorted(short))}. ") if short else ""
             text = (f"{chip}; kernel {c['kernel']}; {place} ({c['core_kind']}). "
                     f"Passes: {max([r['pass'] for r in timed] or [0])}; rounds asked: {c['rounds']}; size: {c['size']}; "
-                    f"a verdict needs {least} values a side. "
+                    f"a verdict needs {least} values a side. {short}"
                     f"Power profile: {', '.join(profiles)}; load average from {loads[0]:.2f} to {loads[-1]:.2f}; "
                     f"network: {c['network']}; clock source: {c['clocksource']}; addresses randomized: "
                     + ("yes" if c.get("aslr") == "2" else f"no ({c.get('aslr')})") + ". "
@@ -742,14 +765,16 @@ def gaps_text(data, cells, other, held, notes):
     return "\n".join(out) + "\n"
 
 
-def three(paths, holdout, gaps, least):
+def three(paths, holdout, gaps, least, about=()):
     """{relative path: text} of the three files."""
     rows = read_rows(paths)
     if not any(r["part"] == "time" for r in rows):
         raise SystemExit("check_board.py: the rows hold no measurement")
-    data = gather(rows)
+    makers = {row.get("name") or row["language"] for row in rows if row.get("tier") == "ours"}
+    data = gather(seen_from(rows, about) if about else rows)
+    data["makers"] = sorted(makers)
     held = held_now(holdout)
-    notes = {gap["cell"]: gap for gap in read_toml(gaps, "gap")}
+    notes = {} if about else {gap["cell"]: gap for gap in read_toml(gaps, "gap")}
     least = least or (7 if data["dry"] else 11)
     cells, other = cells_of(data, least), cells_of(data, least, beside=True)
     return {os.path.join("data", "field", "board.csv"): csv_text(data, cells, other, held),
@@ -766,10 +791,11 @@ def main(argv=None):
     ap.add_argument("--holdout", default=os.path.join(here, "holdout.toml"))
     ap.add_argument("--gaps", default=os.path.join(here, "gaps.toml"))
     ap.add_argument("--least", type=int)
+    ap.add_argument("--about", action="append", default=[])
     a = ap.parse_args(argv)
     if not a.out and not a.against:
         ap.error("--out DIR or --against DIR")
-    files = three(a.rows, a.holdout, a.gaps, a.least)
+    files = three(a.rows, a.holdout, a.gaps, a.least, a.about)
     status = 0
     for rel, text in files.items():
         if a.out:

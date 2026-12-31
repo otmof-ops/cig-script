@@ -1067,9 +1067,10 @@ def side_commands(field, suite, prog, name, mode, size, rounds=None, at=None, so
     # A further folder's own program may have the name of one of the suite's (a harness of all its
     # programs), so what is built of it lies apart, and {suite} is the folder it lies in.
     apart = "+" if kind == "ours" and folder != suite.folder else ""
-    # Where the side can build one program alone, what's built lies by the program's name and not by the harness's.
-    alone = prog if "{only}" in mode.get("build", []) and side.get("only") else None
+    # What is built of one program alone lies by the program's name. Its file's name won't do: a harness has all the
+    # programs in one file, and C# has a folder for each with a `Main.cs` in it, so ten programs once ran as the first.
     shared = kind != "ours" or sum(p["where"].get(source) == where for p in suite.programs.values()) > 1
+    alone = prog if not shared or "{only}" in mode.get("build", []) and side.get("only") else None
     places = field.places(name, mode["name"], program, suite.name + apart, alone)
     places.update(src=suite.src(field), suite=folder if kind == "ours" else side.get("folder", folder))
     env = field.child_env(name, dict(places, **(source_at or {})), {**side.get("env", {}), **mode.get("env", {})})
@@ -1087,7 +1088,7 @@ def side_commands(field, suite, prog, name, mode, size, rounds=None, at=None, so
         cmd_run += args
     edited = fill(side["edit"], words) if "edit" in side else None
     return {"program": program, "build": cmd_build, "run": cmd_run, "env": env, "places": places, "args": args,
-            "alone": alone is not None or not shared, "edit": edited, "comment": side.get("comment", "//")}
+            "alone": alone is not None, "edit": edited, "comment": side.get("comment", "//")}
 
 
 # ---- the hold-out set ----------------------------------------------------------
@@ -1179,11 +1180,13 @@ def board_files(a, field):
     import board
     rows = a.rows or [os.path.join(field.root, "run", "rows")]
     out = os.path.abspath(a.out or os.path.join(HERE, "..", ".."))
-    made = board.make(rows, out, a.holdout, a.gaps, a.least)
+    if a.about:                             # beside the makers' own, never in its place
+        out = os.path.join(out, "about", "-".join(name.replace(" ", "-") for name in a.about))
+    made = board.make(rows, out, a.holdout, a.gaps, a.least, a.about)
     again = tempfile.mkdtemp(prefix="check-board-", dir=field.tmp)
     try:
         cmd = [sys.executable, os.path.join(HERE, "check_board.py"), "--out", again, "--holdout", a.holdout,
-               "--gaps", a.gaps, *(["--least", str(a.least)] if a.least else []), "--rows", *rows]
+               "--gaps", a.gaps, *(["--least", str(a.least)] if a.least else []), *(f"--about={name}" for name in a.about), "--rows", *rows]
         got = subprocess.run(cmd, capture_output=True, text=True)
         if got.returncode != 0:
             raise Refuse(f"check_board.py did not make the board: {got.stderr.strip()[-600:]}")
@@ -1213,7 +1216,7 @@ def main(argv=None):
                     help="the field's folder (CIG_FIELD, or $XDG_CACHE_HOME/cig-field)")
     ap.add_argument("--versions", default=os.path.join(HERE, "versions.toml"))
     ap.add_argument("--ours", default=os.environ.get("CIG_FIELD_OURS"),
-                    help="the folder that holds cig, cig-cherry, cigcompile, cig-runtime and cigar (CIG_FIELD_OURS)")
+                    help="the folder that holds cig, cig-cherry, cigcompile and cigar (CIG_FIELD_OURS)")
     ap.add_argument("--ours-toml", default=os.path.join(HERE, "ours.toml"), help=argparse.SUPPRESS)
     ap.add_argument("--programs", action="append", default=[], metavar="DIR",
                     help="a further folder with a suite.toml; its programs join the suite of the same name (repeatable)")
@@ -1269,6 +1272,9 @@ def main(argv=None):
             p.add_argument("--out", help="where data/field and docs/field are written (default: the repository)")
             p.add_argument("--gaps", default=os.path.join(HERE, "gaps.toml"))
             p.add_argument("--least", type=int, help="values a side a verdict needs (11; 5 in a dry run)")
+            p.add_argument("--about", action="append", default=[], metavar="SIDE",
+                           help="a board about this side (`node`, or `\"node jit\"`; several times for several) and not about the makers' own: "
+                                "in <out>/about/SIDE")
         if word in ("board", "holdout", "measure", "limits", "all"):
             p.add_argument("--holdout", default=os.path.join(HERE, "holdout.toml"))
         if word == "holdout":

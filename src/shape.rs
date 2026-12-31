@@ -914,6 +914,7 @@ pub enum AMap {}
 
 impl Kind for AMap {
     type Beside = Beside;
+    type State = Cell<u16>;
     type Width = u32;
 
     #[inline(always)]
@@ -1902,6 +1903,12 @@ impl Entries {
         let len = self.row().len();
         match child::<MAKE>(self.shape(), name, held, len) {
             Given::Had(at) => {
+                // Whoever writes under a key that he has worked out, and that's there, does it
+                // again. With the shape's keys in a list the next write doesn't ask the tree
+                // ([`Entries::slot_there`]).
+                if !MAKE {
+                    keys_of(self.shape());
+                }
                 let slot = self.field_mut(at);
                 (at, slot.map(|slot| std::mem::replace(slot, value)))
             }
@@ -3624,8 +3631,6 @@ mod tests {
             let to = e.shape();
             for key in &held {
                 assert!(e.add_field(key, Value::Null).is_some());
-                assert!(e.set(key, Value::Null).is_some());
-                assert!(e.insert(Text::from(&**key), Value::Null).is_some());
             }
             let mut computed = Entries::new();
             for key in &held {
@@ -3679,8 +3684,14 @@ mod tests {
             none("a drop");
 
             // Who wants the keys has a list made of them, one for each shape,
-            // and has the same one from there on.
-            let e = record(&["x", "y", "z"]);
+            // and has the same one from there on. One who writes under a key
+            // that he has worked out, and that's there, is such a one.
+            let mut e = record(&["x", "y", "z"]);
+            for key in &held {
+                assert!(e.set(key, Value::Null).is_some());
+                assert!(e.insert(Text::from(&**key), Value::Null).is_some());
+                assert_eq!(lists_made(), 1);
+            }
             assert!(e.keys().eq(&held));
             assert_eq!(lists_made(), 1);
             let list = keys_of(to);
@@ -4453,6 +4464,26 @@ mod tests {
         assert_eq!(e.shape(), NONE);
         e.read_by_name();
         assert_eq!(e.shape(), written);
+    }
+
+    /// A write under a key that is there has the shape's keys listed, as a read by a key has. So
+    /// the next one finds the key among them and doesn't walk the tree. A field that the script
+    /// names itself, and a key that's new, list nothing.
+    #[test]
+    fn a_key_that_is_written_again_is_found_without_the_tree() {
+        let mut e = record(&["written", "again"]);
+        let shape = e.shape();
+        e.add_field("again", Value::Int(4));
+        assert!(keys_at_hand(shape).is_none(), "nobody has asked for them");
+        let had = e.set(&Key::from("again"), Value::Int(5));
+        assert!(matches!(had, Some(Value::Int(4))));
+        assert!(keys_at_hand(shape).is_some());
+        assert_eq!(e.shape(), shape);
+        assert!(matches!(e.get("again"), Some(Value::Int(5))));
+        let mut e = record(&["one", "more"]);
+        let shape = e.shape();
+        assert!(e.set(&Key::from("than that"), Value::Null).is_none());
+        assert!(keys_at_hand(shape).is_none());
     }
 
     /// `one.merge(other)`: a record that gets the keys of another is a record still. The first of

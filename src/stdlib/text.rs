@@ -9,7 +9,7 @@ use super::alone;
 use super::pieces::within;
 use crate::diagnostics::{runtime, Diagnostic};
 use crate::syntax::span::Span;
-use crate::value::{expect_map, expect_str, expect_text, Builtin, Text, Value};
+use crate::value::{expect_map, expect_str, expect_text, Builtin, Found, Text, Value};
 use pattern::{Form, Pattern};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -134,9 +134,9 @@ fn find(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 fn find_all(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "text.find_all", s)?;
     let re = pattern(a, 1, "text.find_all", s)?;
-    let mut found = Vec::new();
+    let mut found = Found::new();
     form(&re, text, s)?.each(text, |at| found.push(part(text, at)));
-    Ok(Value::list(found))
+    found.list("text.find_all", s)
 }
 
 /// What the first match and each group in it have, `[whole, group1, group2, ...]`, with null
@@ -147,6 +147,9 @@ fn captures(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let Some(groups) = form(&re, text, s)?.groups(text) else {
         return Ok(Value::Null);
     };
+    // One group may lie in another, and each has its own text.
+    let all = groups.iter().flatten().map(|at| at.len() as u128).sum();
+    crate::value::check_room(all, "text.captures", s)?;
     let group = |at: Option<Range<usize>>| at.map_or(Value::Null, |at| part(text, at));
     Ok(Value::list(groups.into_iter().map(group).collect()))
 }
@@ -155,6 +158,15 @@ fn replace(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "text.replace", s)?;
     let re = pattern(a, 1, "text.replace", s)?;
     let repl = expect_str(a, 2, "text.replace", s)?;
+    // There is a match at each character at the most, and a group in what comes instead has no
+    // more than its match.
+    let groups = repl.matches('$').count() as u128 * text.len() as u128;
+    let longest = |places: u128| text.len() as u128 + groups + places * repl.len() as u128;
+    if longest(text.len() as u128 + 1) > crate::value::max_alloc() as u128 {
+        let mut places = 0;
+        form(&re, text, s)?.each(text, |_| places += 1);
+        crate::value::check_room(longest(places), "text.replace", s)?;
+    }
     Ok(match form(&re, text, s)?.replaced(text, repl) {
         // Nothing was found: the text itself.
         None => a[0].clone(),
@@ -165,13 +177,13 @@ fn replace(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 fn split(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "text.split", s)?;
     let re = pattern(a, 1, "text.split", s)?;
-    let (mut parts, mut from) = (Vec::new(), 0);
+    let (mut parts, mut from) = (Found::new(), 0);
     form(&re, text, s)?.each(text, |at| {
         parts.push(part(text, from..at.start));
         from = at.end;
     });
     parts.push(part(text, from..text.len()));
-    Ok(Value::list(parts))
+    parts.list("text.split", s)
 }
 
 /// `{{name}}` substitution from a map; unknown names are an error so typos
@@ -181,14 +193,30 @@ fn template(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let vars = expect_map(a, 1, "text.template", s)?;
     let places = r"\{\{\s*([A-Za-z_][A-Za-z0-9_.]*)\s*\}\}";
     let re = KEPT.with(|kept| kept.borrow_mut().lent(places));
-    let mut missing = None;
+    let (mut missing, mut is_too_long) = (None, false);
+    // How long it may get before somebody asks for memory, and how long it is by now.
+    let (mut most, mut long) = (crate::value::max_alloc(), text.len());
     let out = form(&re, text, s)?.filled(text, |key| match vars.borrow().get(key) {
-        Some(v) => v.display(),
+        Some(_) if is_too_long => String::new(),
+        Some(v) => {
+            let mut said = String::new();
+            is_too_long = !v.write_display(&mut said);
+            long = long.saturating_add(said.len());
+            if long > most {
+                let next = crate::value::may_go_on(long, None);
+                is_too_long |= next.is_none();
+                most = next.unwrap_or(most);
+            }
+            said
+        }
         None => {
             missing.get_or_insert_with(|| key.to_string());
             String::new()
         }
     });
+    if is_too_long {
+        return Err(crate::value::too_long(s));
+    }
     if let Some(key) = missing {
         return Err(runtime(format!("text.template: no value for `{{{{{key}}}}}`")).at(s));
     }

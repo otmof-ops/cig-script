@@ -180,6 +180,16 @@ const MOST_REPORT: u64 = 1024 * 1024;
 /// holds a pipe, and `warm` does not wait on that.
 const STREAMS_END: Duration = Duration::from_secs(2);
 
+/// What a reader hands over at its end, waited for as long as [`STREAMS_END`].
+///
+/// That time is taken in steps. A machine that has no processor to give for some seconds, or whose
+/// processes are held for a moment, takes one of them away. By the clock alone the reader would
+/// have had its time, without having run at all, and a good answer was lost.
+fn comes<T>(from: &mpsc::Receiver<T>) -> Option<T> {
+    const STEPS: u32 = 40;
+    (0..STEPS).find_map(|_| from.recv_timeout(STREAMS_END / STEPS).ok())
+}
+
 /// How long `warm` waits for a lowering of the same script that another
 /// process has claimed.
 const CLAIM_WAIT: Duration = Duration::from_secs(3);
@@ -1022,9 +1032,8 @@ fn talk_within(
     }
     // The compiler is gone, so its pipes have ended, unless something it
     // started holds one: the readers are waited for only so long.
-    let out = out_from.recv_timeout(STREAMS_END);
-    let err = err_from.recv_timeout(STREAMS_END);
-    let open = out.is_err() || err.is_err();
+    let (out, err) = (comes(&out_from), comes(&err_from));
+    let open = out.is_none() || err.is_none();
     let (out, over, broken) = out.unwrap_or_default();
     let (err, _, _) = err.unwrap_or_default();
     Ok(Answer {
@@ -6675,6 +6684,27 @@ mod tests {
         let answer = talk(&exe, &["bodies"], &[], Duration::from_secs(30), 1000).expect("starts");
         assert!(answer.status.is_some_and(|s| s.success()));
         assert_eq!(answer.err.len() as u64, MOST_REPORT);
+    }
+
+    #[test]
+    fn a_reader_has_its_time_in_steps() {
+        let (to, from) = mpsc::channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(STREAMS_END / 4);
+            let _ = to.send(7);
+            // Held for as long as anybody waits: no answer comes, and no end of it.
+            std::thread::sleep(3 * STREAMS_END);
+        });
+        assert_eq!(comes(&from), Some(7));
+        let begun = std::time::Instant::now();
+        assert_eq!(comes(&from), None);
+        assert!(begun.elapsed() >= STREAMS_END * 9 / 10);
+        // Whoever is gone isn't waited for.
+        let (to, from) = mpsc::channel::<i32>();
+        drop(to);
+        let begun = std::time::Instant::now();
+        assert_eq!(comes(&from), None);
+        assert!(begun.elapsed() < STREAMS_END);
     }
 
     #[cfg(unix)]
