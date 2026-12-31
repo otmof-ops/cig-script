@@ -294,10 +294,14 @@ fn a_methods_registers_hold_nothing_that_was_there() {
 /// What a function had is gone soon after it returned, and not only when another one is called
 /// there: a sample lets go of it, on a machine with bodies and on one without. (The registers
 /// it was in are used again behind that, and to the same depth.)
+///
+/// The first call leaves three hundred rows, and the loop behind it makes six hundred of its own.
+/// Those were nine hundred at a time. (The rows have their last use in a loop. A list whose last
+/// use lies behind one is handed over there, and the call would leave nothing.)
 #[test]
 fn a_sample_lets_go_of_what_a_call_has_left() {
     use super::super::feedback::TestSampling;
-    let src = "pull rows(n) {\n  roll all = []\n  for i in 0..n { all.push([i]) }\n  snuff all.len()\n}\npull deep(n, l) {\n  if n > 0 { snuff deep(n - 1, [n]) }\n  snuff rows(300)\n}\nroll sum = deep(40, [])\nstick here = []\nfor i in 0..300 { here.push([i]) }\nsum += here.len()\nsum += deep(40, [])\nexhale sum\n";
+    let src = "pull rows(n) {\n  roll all = []\n  for i in 0..n { all.push([i]) }\n  snuff n\n}\npull deep(n, l) {\n  if n > 0 { snuff deep(n - 1, [n]) }\n  snuff rows(300)\n}\nroll sum = deep(40, [])\nroll here = []\nfor i in 0..600 { here.push([i]) }\nsum += here.len()\nhere = null\nsum += deep(40, [])\nexhale sum\n";
     for bodied in [false, true] {
         let p = script_program(src);
         p.has_bodies.set(bodied);
@@ -306,13 +310,17 @@ fn a_sample_lets_go_of_what_a_call_has_left() {
         i.out = Box::new(buf.clone());
         crate::drops::most_alive();
         let before = crate::drops::alive();
-        let (end, _) = sampled(TestSampling::every(50, 16), || run_script(&mut i, &p));
+        // Each function is settled, so no sample asks for a recording. That would put the frames
+        // on another machine, which takes nothing with it that no frame has.
+        let mut plan = TestSampling::every(50, 16);
+        let known = ["rows", "deep"].map(|name| func_named(&p, name));
+        plan.kept = Some(kept_of(&p, 50, 16, &[0, known[0], known[1]]));
+        let (end, plan) = sampled(plan, || run_script(&mut i, &p));
         let most = crate::drops::most_alive() - before;
+        assert!(plan.at.len() > 20 && made(&i) == 0);
         assert!(end.is_ok(), "{:?}", end.err().map(|e| e.message));
-        assert_eq!(buf.text(), "900\n");
-        // One of the three lists of three hundred rows is always there behind the first, and
-        // each of the forty calls has a list of its own.
-        assert!((641..680).contains(&most), "{most} with bodies: {bodied}");
+        assert_eq!(buf.text(), "1200\n");
+        assert!((601..660).contains(&most), "{most} with bodies: {bodied}");
     }
 }
 
