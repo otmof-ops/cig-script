@@ -1,8 +1,8 @@
 [
     {
-        "name": "s34-rings",
+        "name": "s35-before",
         "repository": "cig-compile",
-        "commit": "0458feb1fb58a50fe4fca19640577bd3d315ea85",
+        "commit": "6189f0bbd7e626398cd93d5106b39e3a03f2b299",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
