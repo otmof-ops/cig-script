@@ -30,6 +30,42 @@ use std::path::Path;
 /// Deepest nesting of script calls before the interpreter refuses.
 pub const MAX_CALL_DEPTH: usize = 4000;
 
+/// How far apart a run's samples lie, in its own steps, and what each counts (decision 0004,
+/// section 1). The first lies `far` off, so many as `nears` then lie `near` to each other, and
+/// from there on they are `far` apart.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Apart {
+    pub(crate) far: (u64, u32),
+    pub(crate) near: (u64, u32),
+    pub(crate) nears: u32,
+}
+
+impl Apart {
+    /// Every sample the same number of steps apart, and each counts one: for the suites.
+    pub(crate) fn always(steps: u64) -> Apart {
+        Apart {
+            far: (steps, 1),
+            ..Apart::default()
+        }
+    }
+
+    /// The steps to a sample that is to come now, and what it counts.
+    #[inline(always)]
+    fn now(&self) -> (u64, u32) {
+        match self.nears {
+            0 => self.far,
+            _ => self.near,
+        }
+    }
+
+    /// The same, and it is one of them.
+    fn next(&mut self) -> (u64, u32) {
+        let now = self.now();
+        self.nears = self.nears.saturating_sub(1);
+        now
+    }
+}
+
 pub struct Interp {
     /// Builtins and `args`: what a top-level `roll` may shadow.
     prelude: Env,
@@ -86,8 +122,12 @@ pub struct Interp {
     /// made from this whenever it is not held, so a recording neither
     /// loses the sample point nor moves it.
     sample_at: u64,
-    /// The steps between two samples: 0 in a run that was never armed.
+    /// The steps that one count of a sample stands for: 0 in a run that was never armed.
     quantum: u64,
+    /// How far apart the run's samples lie ([`Apart`]).
+    apart: Apart,
+    /// What the sample that is due next counts.
+    sample_counts: u32,
     /// How many of the VM's own steps were to come when the sample point
     /// was last set, and how many machine code has counted since
     /// ([`sample_is_the_vms`](Self::sample_is_the_vms)).
@@ -201,6 +241,8 @@ impl Interp {
             point: u64::MAX,
             sample_at: u64::MAX,
             quantum: 0,
+            apart: Apart::default(),
+            sample_counts: 1,
             sample_owed: 0,
             sample_code: 0,
             code_until: u64::MAX,
@@ -356,27 +398,48 @@ impl Interp {
         }
     }
 
-    /// Arm the run's sample point `quantum` steps from the count (decision
-    /// 0004, section 1), for `program` (the address its `Rc` points to),
-    /// whose module's hash is `module`. Once a run: a run that is armed
-    /// keeps the point it has, and a quantum of 0 arms nothing. Where a
-    /// `cig run` starts on the VM is the one caller outside tests;
+    /// Arm the run's sample point (decision 0004, section 1), as far from
+    /// the count as the first sample lies (`apart`), for `program` (the
+    /// address its `Rc` points to), whose module's hash is `module`. One
+    /// count of a sample stands for `quantum` steps. Once a run: a run that
+    /// is armed keeps the point it has, and a quantum of 0 arms nothing.
+    /// Where a `cig run` starts on the VM is the one caller outside tests;
     /// [`Interp::new`] arms nothing.
-    pub(crate) fn arm_samples(&mut self, quantum: u64, program: usize, module: [u8; 32]) {
+    pub(crate) fn arm_samples(
+        &mut self,
+        (quantum, apart): (u64, Apart),
+        program: usize,
+        module: [u8; 32],
+    ) {
         if quantum == 0 || self.quantum != 0 {
             return;
         }
         self.quantum = quantum;
+        self.apart = apart;
         self.sampled = program;
         self.sampled_module = module;
-        self.sample_from_here();
+        // The first one lies as far off as any.
+        let (steps, counts) = apart.far;
+        self.sample_counts = counts;
+        self.sample_after(steps);
     }
 
-    /// The next sample is due a quantum of steps on from the count. A
-    /// held point stays held: the recording's point comes first, and
+    /// A sample is taken: what it counts. The next one is due as far on
+    /// from the count as they lie now. A held point stays held: the
+    /// recording's point comes first, and
     /// [`release_point`](Self::release_point) finds the sample point.
-    pub(crate) fn sample_from_here(&mut self) {
-        self.sample_after(self.quantum);
+    pub(crate) fn sample_from_here(&mut self) -> u32 {
+        let taken = self.sample_counts;
+        let (steps, counts) = self.apart.next();
+        self.sample_counts = counts;
+        self.sample_after(steps);
+        taken
+    }
+
+    /// A sample is taken of calls that count no step ([`samples_of`](Self::samples_of)): what it
+    /// counts. The next sample of steps stays where it is.
+    pub(crate) fn sample_of_calls(&mut self) -> u32 {
+        self.apart.next().1
     }
 
     /// The count has reached the sample point: have a quantum of the VM's
@@ -484,8 +547,20 @@ impl Interp {
         self.sampled
     }
 
-    /// What the run was armed with: the quantum, the program's address
-    /// and its module's hash. `None` for a run that was never armed.
+    /// The steps from one sample to the next as they lie now, while the run takes any of the
+    /// program at `address`.
+    #[inline(always)]
+    pub(crate) fn samples_of(&self, address: usize) -> Option<u64> {
+        (self.sampled == address && self.sample_at != u64::MAX).then(|| self.apart.now().0)
+    }
+
+    /// The steps between two samples, but for the first ones of a run.
+    pub(crate) fn samples_apart(&self) -> u64 {
+        self.apart.far.0
+    }
+
+    /// What the run was armed with: the steps that a sample's count stands for, the program's
+    /// address and its module's hash. `None` for a run that was never armed.
     pub(crate) fn sampling(&self) -> Option<(u64, usize, [u8; 32])> {
         (self.quantum != 0).then_some((self.quantum, self.sampled, self.sampled_module))
     }

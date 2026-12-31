@@ -85,6 +85,14 @@ the release does not publish without one (`tests/release_corpus.rs`,
   of its code after up to nine runs. Now the run asks once more at its end. Nobody waits for
   that, and a script that was cut short asks nothing. `cig run --explain-tiers` says so
   (`asked-again`).
+- **A sort key, and what `map` and the like are given, become machine code in `cig run`** (#388,
+  decision 0004, amended). `people.sort_by(pack(p) => [p.city, p.name])` calls a function that
+  counts no step, so cig never found out that it's hot. Now a builtin's calls count. A script
+  that sorts records takes 0.92 of the time from its third run on.
+- **So does a loop that only calls what is hot** (#388, decision 0004, amended). `for i in
+  0..20000 { advance(0.01) }` stayed bytecode, and each turn went into machine code from there,
+  for some 850 instructions. Now cig counts that, and the next build has the loop. `nbody` of
+  the compute programs takes 0.75 of the time, and is no slower than compiled.
 - **In how many loops a frame is, its place in the code says** (#388, decision 0018,
   amended). Machine code wrote that down at each loop and before each call, and only an error
   that ends a script's steps asked for it. Now a function with a loop can be in place of its

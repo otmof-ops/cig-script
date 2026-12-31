@@ -2355,7 +2355,7 @@ impl Watch for Explaining {
 /// [`warm_after`]). How hot a function has to be for that goes by the
 /// script's length, `bytes` (`profiles::ask_bucket`).
 ///
-/// Or it asks once more for what turned warm since it asked while it ran
+/// Or it asks once more for what it found and nobody was asked about
 /// ([`has_more_to_ask`]), where the script came to its own end (`ended`). One that was cut
 /// short is about to be changed, or run once more by somebody who knows why.
 ///
@@ -2374,9 +2374,17 @@ fn keep_and_ask<W: Watch>(
     watch: &mut W,
 ) -> bool {
     let ask = crate::burn::profiles::ask_bucket(bytes);
-    let found = crate::vm::feedback::found(interp, module, built, ask);
+    let found = crate::vm::feedback::found_at_the_end(interp, module, built, ask);
     watch.found(interp, module, found.as_ref());
-    if let Some(found) = found {
+    if let Some(mut found) = found {
+        // What it asks about once more has all in it that took a sample at all.
+        let mut more = has_more_to_ask(interp, &found).filter(|_| ended);
+        if more.is_some() {
+            if let Some(all) = crate::vm::feedback::found_at_all(interp, module, built, ask) {
+                more = crate::vm::feedback::stands(interp, all.news.as_ref());
+                found = all;
+            }
+        }
         // Kept first, where there is something to keep: the process
         // the ask starts judges the profile as this run leaves it.
         let kept = match &found.news {
@@ -2384,7 +2392,7 @@ fn keep_and_ask<W: Watch>(
             None => true,
         };
         let mut left = kept && found.news.is_some();
-        let more = has_more_to_ask(interp, &found).filter(|_| kept && ended);
+        let more = more.filter(|_| kept);
         // A process the run started is at work for this script still, and
         // one works at a time.
         if crate::vm::asking::is_awaited(interp) {
@@ -2416,9 +2424,10 @@ fn keep_and_ask<W: Watch>(
 }
 
 /// The profile as it stands after a run that asked while it ran, where a function turned warm
-/// since it did: the run was over before it would have asked again. It doesn't wait for a run
-/// that agrees (decision 0015, section 5). Only a run that began without native code asks so,
-/// and that's one for a script's text and its compiler.
+/// since it did, or called machine code from its bytecode all the time: the run was over before
+/// it would have asked again. It doesn't wait for a run that agrees (decision 0015, section 5).
+/// Only a run that began without native code asks so, and that's one for a script's text and its
+/// compiler.
 fn has_more_to_ask(
     interp: &Interp,
     found: &crate::vm::feedback::Found,
@@ -2615,6 +2624,10 @@ fn asks_while_it_runs(
         // The compiler reads the whole script. With a processor of its own that's no time of the
         // run's, which would only wait for its code the longer.
         first: asks_after(0).saturating_mul(times),
+        a_count: match std::env::var_os(crate::cherry::ONE_BY_ONE_ENV) {
+            None => crate::burn::profiles::A_COUNT,
+            Some(_) => 0,
+        },
         alone: costs.saturating_mul(times),
         a_try: costs.saturating_mul(crate::vm::trying::BUDGET),
         built,
@@ -3859,9 +3872,11 @@ fn run_source_inner(
             let tries = attached.as_ref().and_then(|a| a.tries);
             if let (Some(late), Some(hash)) = (late, kept_module) {
                 let program = std::rc::Rc::as_ptr(module) as usize;
-                interp.arm_samples(late.every, program, hash);
+                let apart = crate::interp::Apart::always(late.every);
+                interp.arm_samples((late.every, apart), program, hash);
                 interp.asks = Some(crate::vm::asking::Asks {
                     first: late.first,
+                    a_count: 0,
                     alone: 0,
                     a_try: 0,
                     built: None,

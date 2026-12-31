@@ -6,7 +6,7 @@
 - Status: accepted
 - Date: 2026-12-23
 - Amends: 0009 (section 8: what the `warm` setting turns off; native code that is there is used unless the script's runs were slower with it)
-- Amended: 2026-12-30 (section 1: a run is held to parts of itself, and none is on the bytecode only to find out; otmof-ops/cig-script#388)
+- Amended: 2026-12-30 (section 1: a run is held to parts of itself, and none is on the bytecode only to find out; otmof-ops/cig-script#388); 2026-12-31 (section 1: a step without native code is held to one right in front of it; #388)
 - Issue: otmof-ops/cig-script#339, phase 3b
 
 ## Context
@@ -38,8 +38,8 @@ A **sample** is one run: its steps, the CPU time of its process up to the end of
 
 **No run is on the bytecode only to find out** (amended on 30 December 2026). Until then a script with no whole run on the bytecode got one behind its three checks. Where the native code is good, that run is the script's worst: in the first twenty runs of 47 programs it was twice as long as the others or longer in 16, eight times in Json of Are We Fast Yet, and 33 times in Queens. So a run of the checks finds out by itself, in the way a long run tries its functions ([0017](0017-a-run-that-lasts-tries-its-native-code.md), section 6):
 
-- **In parts.** Now and then all of its native code is off for some 25,000 steps, a quarter to a half of a millisecond, and the last third of that is timed. The places are drawn. Between two of them the run has fifty times as long for itself as one cost it, or an eighth of its time so far where that is more, give or take half of it. So the check is a fiftieth of a run at the most.
-- **What the run would have taken on the bytecode:** each step since the last stretch as long as a step in this one. A script may parse first and count later, and both are in. What the steps took with the native code the run knows of itself.
+- **In parts.** Now and then all of its native code is off for some 25,000 steps, a quarter to a half of a millisecond, and the last third of that is timed, in eight parts. As many steps right in front of it are timed in the same way, with the native code. The places are drawn. Between two of them the run has fifty times as long for itself as one cost it, or an eighth of its time so far where that is more, give or take half of it. So the check is a fiftieth of a run at the most.
+- **What the run would have taken on the bytecode:** each step since the last stretch so much longer as a step in this one is than a step right in front of it, by the middle one of eight parts on either side. A script may parse first and count later, and both are in. (Amended on 31 December 2026. Until then a step of the stretch was held to what the steps since the last one had taken in all. That had every sort and every long search in it, whose time is the same on both paths, and the middle part has none. So a script with half of its time in `sort` looked quicker on its bytecode than it was, by just that half: one had two whole runs there that took 1.38 times as long.)
 - **Three such runs are held to that as they are to whole ones:** each under nine tenths of the least that any of them would have taken, and the native code is plainly faster.
 - **A run that is over before 10 to 30 milliseconds** has no such part. The script's first run says it then: it was on its bytecode until its native code came, a hundred stretches of 16,381 steps or more. The middle one of these is what a step takes. (The middle one, since a run that first reads its input has a step that takes as long as thousands.) What a script does first may still take longer a step than the rest. So by this the native code has to be twice as fast. If it isn't, the next run is on the bytecode: at the most twice as long as one of a few hundredths of a second.
 - **Where parts of three runs don't say it,** it's asked in up to twelve. After that the middle ones count.

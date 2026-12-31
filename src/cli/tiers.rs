@@ -28,14 +28,14 @@
 //! | `native.asked` | the questions this run asked a compiler while it ran, where it asked any: `at` (the steps it had counted) and `took` (the steps it had counted when it took native code for an answer, or null) |
 //! | `native.entered`, `.steps`, `.closed` | in this run: the functions whose native code was loaded, the steps that code counted, and the ways in it gave back to the bytecode where its guesses failed |
 //! | `timing` | null where the run found no native code, or with the `warm` setting off and nothing decided; else `state` (`checking`, `trial`, `faster`, `same`, `slower`), `run` (`native` or `bytecode`: what this run was told to run on), `timed` (this run's time counts), `native_runs`, `bytecode_runs`, `held_to` (what the native code's runs are held to: `runs` on the bytecode, `parts` of themselves for which it was off, the `beginning` of a run that got it on its way, or null where there is nothing yet) and `ratio` (the native code's time over the bytecode's; null before a verdict), `decided` (RFC 3339, or null) and `text` |
-//! | `functions[]` | one for each function that was warm in this run or has native code: `index`, `name`, `line`, `samples`, `steps` (on the bytecode: the samples times 16,381), `body` (`ran`, `loaded`, `not-entered`, `unused` or null), `native_steps`, `entries`, `closed`, `leaves`, `held` (`lost`, `closed`, `left` from earlier runs, or null), `tried` (what the run found when it had the function on its native code and on its bytecode in turns: `at`, the steps it had counted then, `ratio`, its time with the native code over its time without, and `given_up`; or null) and `text` |
+//! | `functions[]` | one for each function that was warm in this run or has native code: `index`, `name`, `line`, `samples`, `steps` (on the bytecode: what its samples count times 2,039), `body` (`ran`, `loaded`, `not-entered`, `unused` or null), `native_steps`, `entries`, `closed`, `leaves`, `held` (`lost`, `closed`, `left` from earlier runs, or null), `tried` (what the run found when it had the function on its native code and on its bytecode in turns: `at`, the steps it had counted then, `ratio`, its time with the native code over its time without, and `given_up`; or null) and `text` |
 //! | `next[]` | `what` (a word) and `text` for each thing that follows from this run |
 
 use super::run::{AutoLower, ChoiceOutcome, EngineArg};
 use crate::config::Warm;
 use crate::pace::{Held, Path, Stage, Standing, Verdict, CHECKS, MOST};
 use crate::vm::asking::During;
-use crate::vm::feedback::{Body, Profiled, Ran, Told, QUANTUM, WARM};
+use crate::vm::feedback::{Body, Profiled, Ran, Told, KEPT, QUANTUM};
 use crate::vm::{Unit, Worked};
 
 /// What kind of run it was.
@@ -307,7 +307,7 @@ fn counted(n: u64, one: &str, many: &str) -> String {
     }
 }
 
-/// The steps `samples` samples stand for.
+/// The steps that a function's samples stand for, by what they count.
 fn steps_of(samples: u64) -> u64 {
     samples.saturating_mul(QUANTUM)
 }
@@ -736,15 +736,20 @@ fn native(seen: &Seen) -> Said {
             "none: this run took no samples, so it learned nothing of what is hot.".to_string(),
         );
     };
-    let warm_steps = about(steps_of(u64::from(WARM)));
-    if told.hottest < WARM {
+    if told.hottest < KEPT {
+        let busiest = match told.hottest {
+            0 => "no function enough of them to be seen".to_string(),
+            counts => {
+                let steps = about(steps_of(u64::from(counts)));
+                format!("its busiest function about {steps}")
+            }
+        };
         return said(
             "no-warm-function",
             format!(
-                "none: no function ran long enough to be looked at. A function is sampled each {} steps and is warm at {WARM} samples in one run (about {warm_steps} steps of its own); this run took {} steps in all, and its busiest function {}.",
-                grouped(QUANTUM),
+                "none: no function ran long enough to be looked at. That's about {} steps of its own in one run; this run took {} in all, and {busiest}.",
+                about(steps_of(u64::from(KEPT))),
                 about(told.steps),
-                counted(u64::from(told.hottest), "sample", "samples"),
             ),
         );
     }
@@ -786,7 +791,7 @@ fn native(seen: &Seen) -> Said {
         return said(
             "not-hot-enough",
             format!(
-                "none: its runs agree, and no function is hot enough to ask a compiler about. For a script of {} bytes a function has to take {need} samples in one run (about {} steps), and none has taken {below} (about {}).",
+                "none: its runs agree, and no function is hot enough to ask a compiler about. For a script of {} bytes that takes about {} steps of its own in one run, and none has taken {}.",
                 grouped(seen.bytes as u64),
                 about(steps_of(need)),
                 about(steps_of(below)),
@@ -1071,7 +1076,7 @@ fn next(seen: &Seen) -> Vec<Said> {
     let sampled = seen
         .told
         .as_ref()
-        .filter(|told| told.sampled && told.hottest >= WARM);
+        .filter(|told| told.sampled && told.hottest >= KEPT);
     let again = match seen.entry {
         Entry::Used(_) => " again",
         _ => "",
@@ -1100,7 +1105,7 @@ fn next(seen: &Seen) -> Vec<Said> {
         };
         out.push(said(
             "asked-again",
-            format!("a function turned warm after this run last asked, so {started}: where something pays, the next run finds it compiled."),
+            format!("this run found something to compile that cig-cherry wasn't asked about before, so {started}: where something pays, the next run finds it compiled."),
         ));
     }
     if let Some(Asked::Trying { func, waited }) = &seen.asked {
@@ -1493,7 +1498,7 @@ mod tests {
             hottest,
             kept_hottest: None,
             functions: match hottest {
-                0..WARM => Vec::new(),
+                0..KEPT => Vec::new(),
                 _ => vec![sum(hottest)],
             },
         }
@@ -1528,8 +1533,8 @@ mod tests {
             began_on: None,
             warm: Warm::On,
             profile_on: true,
-            told: Some(told(Profiled::NotRead, 2)),
-            ask_bucket: 2,
+            told: Some(told(Profiled::NotRead, 16)),
+            ask_bucket: 5,
             agreed: false,
             asked: None,
             unloaded: None,
@@ -1794,11 +1799,11 @@ mod tests {
             why(&seen()),
             (
                 "no-warm-function",
-                "none: no function ran long enough to be looked at. A function is sampled each 16,381 steps and is warm at 4 samples in one run (about 66,000 steps of its own); this run took 500,000 steps in all, and its busiest function 2 samples.".to_string()
+                "none: no function ran long enough to be looked at. That's about 65,000 steps of its own in one run; this run took 500,000 in all, and its busiest function about 33,000.".to_string()
             )
         );
         let with = |profile: Profiled| Seen {
-            told: Some(told(profile, 30)),
+            told: Some(told(profile, 240)),
             ..seen()
         };
         has(
@@ -1820,31 +1825,31 @@ mod tests {
         for profile in [Profiled::Settled, Profiled::Same] {
             let mild = Seen {
                 told: Some(Told {
-                    kept_hottest: Some(2),
-                    ..told(profile, 7)
+                    kept_hottest: Some(5),
+                    ..told(profile, 56)
                 }),
                 bytes: 100_100,
-                ask_bucket: 3,
+                ask_bucket: 6,
                 ..seen()
             };
             assert_eq!(
                 why(&mild),
                 (
                     "not-hot-enough",
-                    "none: its runs agree, and no function is hot enough to ask a compiler about. For a script of 100,100 bytes a function has to take 8 samples in one run (about 130,000 steps), and none has taken 8 (about 130,000).".to_string()
+                    "none: its runs agree, and no function is hot enough to ask a compiler about. For a script of 100,100 bytes that takes about 130,000 steps of its own in one run, and none has taken 130,000.".to_string()
                 )
             );
             // The profile's own count is what stands where it is the
             // higher: a run before this one took more.
             let was_hotter = Seen {
                 told: Some(Told {
-                    kept_hottest: Some(4),
-                    ..told(profile, 7)
+                    kept_hottest: Some(7),
+                    ..told(profile, 56)
                 }),
-                ask_bucket: 6,
+                ask_bucket: 9,
                 ..seen()
             };
-            has(&was_hotter, "not-hot-enough", "has to take 64 samples in one run (about 1 million steps), and none has taken 32 (about 520,000)");
+            has(&was_hotter, "not-hot-enough", "that takes about 1 million steps of its own in one run, and none has taken 520,000");
             let unwritten = Seen {
                 agreed: true,
                 ..with(profile)
@@ -2103,7 +2108,7 @@ mod tests {
             let explained = explain(&Seen {
                 what,
                 worked,
-                told: Some(told(Profiled::First, 30)),
+                told: Some(told(Profiled::First, 240)),
                 ..seen()
             });
             assert_eq!(explained.functions, Vec::new(), "{what:?}");
@@ -2262,7 +2267,7 @@ mod tests {
         // It ended before there was an answer.
         let explained = explain(&Seen {
             during: vec![during(None)],
-            told: Some(told(Profiled::Same, 64)),
+            told: Some(told(Profiled::Same, 512)),
             asked: Some(Asked::Before),
             ..seen()
         });
@@ -2393,7 +2398,7 @@ mod tests {
                 ratio,
                 at: 2_400_000,
             }),
-            ..sum(30)
+            ..sum(240)
         };
         assert_eq!(word(&came(true, 240)), Some("faster"));
         assert!(
@@ -2416,7 +2421,7 @@ mod tests {
         let stands = |stands: Option<Stands>| Ran {
             to_try: true,
             refused: stands,
-            ..sum(30)
+            ..sum(240)
         };
         assert_eq!(word(&stands(None)), Some("waits"));
         assert!(line(&stands(None)).contains("this run did not come to it"));
@@ -2428,7 +2433,7 @@ mod tests {
         let kept = |kept_tried: Tried, refused: Option<Stands>| Ran {
             kept_tried,
             refused,
-            ..sum(30)
+            ..sum(240)
         };
         for ran in [
             kept(Tried::Yes, Some(Stands::Held(true))),
@@ -2451,8 +2456,8 @@ mod tests {
         // still holds the body, and a function nothing is known of says
         // nothing.
         assert_eq!(word(&kept(Tried::Unanswered(2), None)), None);
-        assert_eq!(word(&sum(30)), None);
-        assert!(!line(&sum(30)).contains("rule"));
+        assert_eq!(word(&sum(240)), None);
+        assert!(!line(&sum(240)).contains("rule"));
     }
 
     #[test]
@@ -2472,20 +2477,20 @@ mod tests {
             left_at: usize::from(leaves > 0),
         };
         assert_eq!(
-            function(&sum(30), false),
+            function(&sum(240), false),
             "sum (line 1): about 490,000 steps on the bytecode."
         );
         assert_eq!(
-            function(&sum(30), true),
+            function(&sum(240), true),
             "sum (line 1): about 490,000 steps on the bytecode; it has no native code."
         );
         let ran = Ran {
             native: body(held(4_095_250, 0, 0), 0),
-            ..sum(4)
+            ..sum(32)
         };
         assert_eq!(
             function(&ran, true),
-            "sum (line 1): about 4.1 million steps in native code; about 66,000 steps on the bytecode."
+            "sum (line 1): about 4.1 million steps in native code; about 65,000 steps on the bytecode."
         );
         let gave_up = Ran {
             native: body(held(900, 1, 128), 0),
@@ -2504,19 +2509,19 @@ mod tests {
                 ratio,
                 at: 540_000_000,
             }),
-            ..sum(4)
+            ..sum(32)
         };
         assert_eq!(
             function(&tried(true, 1_183), true),
-            "sum (line 1): about 9 million steps in native code; about 66,000 steps on the bytecode; this run tried it both ways and took 1.18 times as long with its native code, so from step 540 million on it is on its bytecode."
+            "sum (line 1): about 9 million steps in native code; about 65,000 steps on the bytecode; this run tried it both ways and took 1.18 times as long with its native code, so from step 540 million on it is on its bytecode."
         );
         assert_eq!(
             function(&tried(false, 836), true),
-            "sum (line 1): about 9 million steps in native code; about 66,000 steps on the bytecode; this run tried it both ways and took 0.84 of the time with its native code."
+            "sum (line 1): about 9 million steps in native code; about 65,000 steps on the bytecode; this run tried it both ways and took 0.84 of the time with its native code."
         );
         let idle = Ran {
             native: body(held(0, 0, 0), 2),
-            ..sum(8)
+            ..sum(64)
         };
         assert_eq!(
             function(&idle, true),
@@ -2533,7 +2538,7 @@ mod tests {
         let unused = |why: Option<&str>| Ran {
             native: body(Body::Unused(why.map(str::to_string)), 0),
             held: Some((1, 0, 0)),
-            ..sum(5)
+            ..sum(40)
         };
         assert_eq!(
             function(&unused(Some("the system refused the mapping")), true),
@@ -2557,14 +2562,14 @@ mod tests {
         let top = Ran {
             index: 0,
             name: None,
-            ..sum(4)
+            ..sum(32)
         };
         assert!(function(&top, false).starts_with("the top level (line 1): "));
         let lambda = Ran {
             index: 3,
             name: None,
             line: None,
-            ..sum(4)
+            ..sum(32)
         };
         assert!(function(&lambda, false).starts_with("a function with no name: "));
     }
@@ -2623,7 +2628,7 @@ mod tests {
         // function was warm.
         let lowered = Seen {
             module: Some("lowered"),
-            told: Some(told(Profiled::First, 30)),
+            told: Some(told(Profiled::First, 240)),
             ..seen()
         };
         assert_eq!(words(&lowered), ["module-kept", "profile-kept"]);
@@ -2642,13 +2647,13 @@ mod tests {
         // No function warm: no profile was kept, whatever the run read.
         assert_eq!(
             words(&Seen {
-                told: Some(told(Profiled::First, 3)),
+                told: Some(told(Profiled::First, 24)),
                 ..lowered
             }),
             ["module-kept"]
         );
         let changed = Seen {
-            told: Some(told(Profiled::Changed, 30)),
+            told: Some(told(Profiled::Changed, 240)),
             ..seen()
         };
         assert_eq!(
@@ -2664,7 +2669,7 @@ mod tests {
             .ends_with("cig-cherry is asked again."));
         // The run that asks.
         let asked = |before: u8, waited: bool| Seen {
-            told: Some(told(Profiled::Settled, 30)),
+            told: Some(told(Profiled::Settled, 240)),
             agreed: true,
             asked: Some(Asked::Started { before, waited }),
             ..seen()
@@ -2710,7 +2715,7 @@ mod tests {
                 ratio: 840,
                 at: 540_000_000,
             }),
-            ..sum(4)
+            ..sum(32)
         };
         let seen = Seen {
             entry: Entry::Used(made(1, 1, From::OwnRuns)),
@@ -2720,8 +2725,8 @@ mod tests {
                 ..worked(1, 4_095_250)
             }),
             told: Some(Told {
-                functions: vec![ran, sum(30)],
-                ..told(Profiled::Changed, 30)
+                functions: vec![ran, sum(240)],
+                ..told(Profiled::Changed, 240)
             }),
             ..seen()
         };
@@ -2733,7 +2738,7 @@ mod tests {
         assert!(said[2].starts_with(
             "  native code: 2 functions (1 loop body and 1 typed entry), 4,120 bytes, made on or before "
         ));
-        assert!(said[3].starts_with("  sum (line 1): about 4.1 million steps in native code; about 66,000 steps on the bytecode; it has 1 typed entry"));
+        assert!(said[3].starts_with("  sum (line 1): about 4.1 million steps in native code; about 65,000 steps on the bytecode; it has 1 typed entry"));
         assert_eq!(
             said[4],
             "  sum (line 1): about 490,000 steps on the bytecode; it has no native code."
@@ -2775,8 +2780,8 @@ mod tests {
                 "index": 1,
                 "name": "sum",
                 "line": 1,
-                "samples": 4,
-                "steps": 65_524,
+                "samples": 32,
+                "steps": 65_248,
                 "body": "ran",
                 "native_steps": 4_095_250,
                 "entries": 1,
@@ -2791,7 +2796,7 @@ mod tests {
         assert_eq!(tiers["functions"][1]["body"], serde_json::Value::Null);
         assert_eq!(tiers["functions"][1]["held"], serde_json::Value::Null);
         assert_eq!(tiers["functions"][1]["tried"], serde_json::Value::Null);
-        assert_eq!(tiers["functions"][1]["steps"], 491_430);
+        assert_eq!(tiers["functions"][1]["steps"], 489_360);
         assert_eq!(
             tiers["next"],
             serde_json::json!([{

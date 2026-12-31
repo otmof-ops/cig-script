@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 mod corpus_run;
 use corpus_run::{sandboxed, Tin};
 
-/// `sum` turns its loop 250,000 times: 30 samples in one run.
+/// `sum` turns its loop 250,000 times: 500,000 steps in one run.
 const HOT: &str =
     "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(250000)\n";
 
@@ -52,15 +52,19 @@ const HOT: &str =
 const HOT_TOO: &str =
     "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(250001)\n";
 
-/// `sum` takes seven samples in one run: enough for a script this short.
+/// `sum` takes 120,000 steps in one run: enough for a script this short.
 const MILD: &str =
     "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(60000)\n";
+
+/// Its time is in a builtin: each of its 90,000 steps takes as long as many of [`HOT`]'s. By its
+/// steps it's over before it would ask a compiler.
+const HEAVY: &str = "pull long(n) {\n  stick text = \"a-b \".repeat(300)\n  roll t = 0\n  for i in 0..n {\n    t += text.replace(\"-\", \"+\").len()\n  }\n  snuff t\n}\nexhale long(30000)\n";
 
 /// No function of it takes a sample.
 const COLD: &str = "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(10)\n";
 
 /// [`MILD`] after 100 kB of comments: a script that long is asked about
-/// where a function took eight samples in one run, and `sum` takes seven.
+/// where a function took 130,000 steps in one run, and `sum` takes 120,000.
 fn mild_and_long() -> String {
     after_comments(100_000, MILD)
 }
@@ -165,6 +169,9 @@ impl Place {
             .args(args)
             .env("PATH", self.at("path"))
             .env("CIG_INTERNAL_WARM_LOG", self.at("warm-log"))
+            // By its clock a run of a test's build would ask as soon as it has begun, and these
+            // tests count what a compiler is asked, in order.
+            .env("CIG_INTERNAL_ONE_BY_ONE", "1")
             .env_remove("CIG_PROFILE")
             .env_remove("CIG_WARM")
             .env_remove("CIG_NATIVE")
@@ -405,6 +412,80 @@ fn asked(log: &[String]) -> bool {
         if versions == "--versions"
             && first.starts_with(&entries) && first.ends_with(" --auto")
             && second.starts_with(&bodies) && second.ends_with(" --auto"))
+}
+
+/// In a home that trusts no compiler yet the first question is put beside the two looks that
+/// say who the compiler is (decision 0015, section 2). Its answer is taken where the question
+/// is the one that is due then, and only from this cig's own compiler.
+#[test]
+fn a_new_home_puts_its_first_question_before_it_knows_to_whom() {
+    if std::thread::available_parallelism().map_or(1, |n| n.get()) < 2 {
+        return;
+    }
+    let warm = |place: &Place| {
+        let mut command = place.command(&["cherry", "__warm", "--", "s.cig"], &[]);
+        let out = command.env_remove("CIG_INTERNAL_ONE_BY_ONE").output();
+        assert!(out.expect("cig runs").status.success());
+        let mut started = place.started();
+        started.sort();
+        (started, place.ended())
+    };
+    let is_entries = |line: &str| line.starts_with("entries --arch ");
+    // Its runs agree before there is a compiler.
+    let settled = || {
+        let place = Place::new(HOT);
+        place.settle();
+        place
+    };
+    // Each of the two waits until the other has begun: they are there at one time, and nothing
+    // else is asked.
+    let place = settled();
+    let meets = |own: &str, other: &str| {
+        let (own, other) = (place.at(own), place.at(other));
+        format!(
+            "touch '{}'\nn=0\nwhile [ ! -e '{o}' ] && [ $n -lt 500 ]; do sleep 0.02; n=$((n + 1)); done\n[ -e '{o}' ] || exit 1\n",
+            own.display(),
+            o = other.display()
+        )
+    };
+    let takes_all = format!("{}\nrunning 1\nthreads 1", versions(true));
+    place.stand_in_in(
+        &place.own_bin(),
+        "started",
+        &(meets("said", "asked") + &print(&takes_all)),
+        &(meets("asked", "said") + &place.answer(&stopping(HOT))),
+        "exit 1",
+    );
+    let (started, ended) = warm(&place);
+    assert_eq!(started.len(), 2, "{started:?}");
+    assert!(started[0] == "--versions" && is_entries(&started[1]));
+    assert_eq!(ended, ["Kept"]);
+    assert_eq!(place.entries().len(), 1);
+    // One that doesn't take what this cig's own does is asked again, as it takes it.
+    let place = settled();
+    place.good_stand_in(&stopping(HOT));
+    let (started, ended) = warm(&place);
+    assert_eq!(started.len(), 4, "{started:?}");
+    assert_eq!(ended, ["Kept"], "{started:?}");
+    // And of another cig's compiler no answer is taken.
+    let place = settled();
+    let other = takes_all.replace("lowering ", "lowering 9");
+    assert_ne!(other, takes_all);
+    let answer = place.answer(&stopping(HOT));
+    place.stand_in_in(
+        &place.own_bin(),
+        "started",
+        &print(&other),
+        &answer,
+        &answer,
+    );
+    let (started, ended) = warm(&place);
+    assert_eq!(started.len(), 2, "{started:?}");
+    assert!(
+        ended.len() == 1 && ended[0].starts_with("Failed"),
+        "{ended:?}"
+    );
+    assert_eq!(place.entries().len(), 0);
 }
 
 #[test]
@@ -1434,9 +1515,11 @@ fn the_run_that_asks_is_byte_for_byte_the_run_that_does_not() {
         )
     };
     let (first_asking, second_asking, started) = runs("wait");
-    assert_eq!(
-        started, 3,
-        "the second run asked, and the compiler was started"
+    // What it is, `entries` and `bodies`. And with more than one processor `entries` once before
+    // that, as only this cig's own compiler takes it.
+    assert!(
+        (3..=4).contains(&started),
+        "the second run asked, and the compiler was started: {started}"
     );
     let (first_plain, second_plain, started) = runs("0");
     assert_eq!(started, 0);
@@ -2584,8 +2667,7 @@ fn the_process_a_run_leaves_behind_shows_as_cig_and_says_what_it_does() {
 
 // ----- native code in the run that asked for it (decision 0015) -----
 
-/// `sum` turns its loop two million times: 244 samples in one run, where a
-/// script this short asks after 36.
+/// `sum` turns its loop two million times, where a run asks after 600,000 steps at the latest.
 const LONG: &str =
     "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(2000000)\n";
 
@@ -2667,6 +2749,98 @@ fn a_run_asks_once_more_at_its_end_for_what_turned_warm_since_it_asked() {
     let out = place.cig(&args, &[("CIG_WARM", "wait")]);
     assert_eq!(tiers_object(&out)["native"]["why"], "loaded");
     assert_eq!(place.processes(), 2);
+}
+
+/// A run asks when it has taken as long as a question will, and its clock says that too
+/// (decision 0015, section 2). It asks no more often for it: the next question comes when as
+/// much has been taken again, by the same measure, and that's so with a compiler that never has
+/// an answer.
+#[test]
+fn a_run_whose_steps_are_heavy_asks_by_its_clock() {
+    let run = |by_steps: bool, answers: bool| {
+        let place = Place::new(HEAVY);
+        match answers {
+            true => place.good_stand_in(&stopping(HEAVY)),
+            false => place.stand_in(&print(&versions(true)), "exit 1"),
+        }
+        let args = ["run", "--explain-tiers", "--json", "s.cig"];
+        let mut command = place.command(&args, &[("CIG_WARM", "wait")]);
+        if !by_steps {
+            command.env_remove("CIG_INTERNAL_ONE_BY_ONE");
+        }
+        let out = command.output().expect("cig runs");
+        assert!(text(&out.stdout).starts_with("36000000\n"), "{out:?}");
+        let said = tiers_object(&out);
+        let asked = said["native"]["asked"].as_array().map_or(0, Vec::len);
+        (asked, said)
+    };
+    let (asked, said) = run(true, true);
+    assert_eq!(asked, 0, "{said}");
+    let (asked, said) = run(false, true);
+    assert!((1..=4).contains(&asked), "{asked}: {said}");
+    assert_eq!(said["native"]["why"], "came", "{said}");
+    let (asked, said) = run(false, false);
+    assert!((1..=8).contains(&asked), "{asked}: {said}");
+}
+
+/// What it asks about then has each function in it that took a sample at all. `few` has two or
+/// three: had it been left out, the next run would have it as bytecode, for as long as it takes
+/// there.
+#[test]
+fn the_question_at_the_end_has_what_took_a_sample_or_two() {
+    let few = "pull few(n) {\n  roll t = 2\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\n";
+    let kept_of = |source: &str| {
+        let place = Place::new(source);
+        place.good_stand_in(&stopping(source));
+        let run = place.cig(&["run", "s.cig"], &[("CIG_WARM", "wait")]);
+        assert_eq!(run.status.code(), Some(0), "{}", text(&run.stderr));
+        let kept = place.cig(&["__feedback", "--kept", "s.cig"], &[]);
+        let kept = text(&kept.stdout);
+        let its = kept.lines().find(|line| line.contains("few"));
+        (place.processes(), its.map(str::to_string))
+    };
+    let asks_again = format!("{few}{LATER}exhale few(20000)\n");
+    let (asked, its) = kept_of(&asks_again);
+    assert_eq!(asked, 2);
+    let its = its.expect("a record of it");
+    assert!(its.contains("samples=2^4"), "{its}");
+    // One that is over before the first sample is in no question.
+    let asks_once = format!("{few}exhale few(4000)\n{LONG}");
+    let (asked, its) = kept_of(&asks_once);
+    assert_eq!((asked, its), (1, None));
+}
+
+/// A loop that only calls what is hot, `turns` times: three steps a turn, and 203 in what it
+/// calls. The run asks at some 2,900 turns, and the loop has a sample or two at the end.
+fn calls_only(turns: u32) -> String {
+    format!(
+        "pull step(n) {{\n  roll t = 0\n  for i in 0..100 {{\n    t += i\n  }}\n  snuff t + n\n}}\n\
+         roll s = 0\nfor i in 0..{turns} {{\n  s = step(s) % 1000\n}}\nexhale s\n"
+    )
+}
+
+/// The bytecode calls machine code in a loop that has no sample to speak of. The run that got
+/// the code while it ran asks once more at its end, if it went on for long enough. Otherwise the
+/// next has it in the profile, and it's asked about when a run agrees. Then nobody asks again.
+#[test]
+fn a_run_whose_bytecode_calls_machine_code_all_the_time_asks_for_the_caller() {
+    let args = ["run", "--explain-tiers", "--json", "s.cig"];
+    // How many processes there were behind each of four runs. The second one makes all of the
+    // calls into machine code, more than any before it. That's another profile, and the third
+    // agrees with it.
+    for (turns, asked) in [(9_000, [2, 2, 3, 3]), (6_000, [1, 1, 2, 2])] {
+        let source = calls_only(turns);
+        let place = Place::new(&source);
+        place.good_stand_in(&stopping(&source));
+        for (behind, asked) in asked.into_iter().enumerate() {
+            let said = tiers_object(&place.cig(&args, &[("CIG_WARM", "wait")]));
+            let why = if behind == 0 { "came" } else { "loaded" };
+            assert_eq!(said["native"]["why"], why, "{said}");
+            let once_more = said["next"].to_string().contains("asked-again");
+            assert_eq!(once_more, (behind, asked) == (0, 2), "{said}");
+            assert_eq!(place.processes(), asked, "run {} of {turns}", behind + 1);
+        }
+    }
 }
 
 /// What keeps a run from asking at all keeps it from asking once more.
@@ -3347,7 +3521,7 @@ fn explain_tiers_says_of_each_run_what_that_run_was() {
             "tiers of s.cig, this run:".to_string(),
             "  engine: the bytecode VM: `--engine vm` asks for it, and this run lowered the script itself and kept the module.".to_string(),
             "  native code: none yet: the profile has not settled. This is the first run that kept one, and a compiler is asked when a later run agrees with it.".to_string(),
-            "  sum (line 1): about 490,000 steps on the bytecode.".to_string(),
+            "  sum (line 1): about 500,000 steps on the bytecode.".to_string(),
             "  next: the module is kept, so the next run starts on the VM without lowering anything.".to_string(),
             "  next: this run kept a first profile of the script; when a later run agrees with it, cig-cherry is asked what pays.".to_string(),
         ]
@@ -3365,7 +3539,7 @@ fn explain_tiers_says_of_each_run_what_that_run_was() {
             "tiers of s.cig, this run:",
             "  engine: the bytecode VM, on the module the tin keeps for this text (an earlier run made it).",
             "  native code: none in this run: every step of it ran on the bytecode.",
-            "  sum (line 1): about 490,000 steps on the bytecode.",
+            "  sum (line 1): about 500,000 steps on the bytecode.",
             "  next: two runs agree now, so cig-cherry was asked and this run waited for it (warm = wait): where something pays, the next run finds it compiled.",
         ]
     );
@@ -3384,7 +3558,7 @@ fn explain_tiers_says_of_each_run_what_that_run_was() {
     );
     assert_eq!(third[3], "  its timing: whether it is faster is being timed: 0 of 3 runs so far, held to the script's runs from before it was there.");
     assert_eq!(third[4], "  the top level (line 1): no sample fell on its bytecode; its native code was loaded and counted no step.");
-    assert_eq!(third[5], "  sum (line 1): about 490,000 steps on the bytecode; its native code was loaded and counted no step.");
+    assert_eq!(third[5], "  sum (line 1): about 500,000 steps on the bytecode; its native code was loaded and counted no step.");
     assert_eq!(place.processes(), 1, "the third run asks nothing");
     // The same as one object on standard output, after the run's own.
     let out = place.cig(
@@ -3437,10 +3611,10 @@ fn explain_tiers_says_of_each_run_what_that_run_was() {
     // This run is checked. Now and then it goes without its native code for some thousand steps,
     // and takes no sample meanwhile (decision 0017, section 6). How often that is hangs on how
     // fast the machine is. But for each it has five times as many steps for itself, so most of
-    // the 30 are there on any.
+    // its 500,000 steps are in its samples on any.
     let samples = object["functions"][1]["samples"].as_u64();
     let samples = samples.expect("a number");
-    assert!((16..=30).contains(&samples), "{samples}");
+    assert!((128..=246).contains(&samples), "{samples}");
     assert_eq!(object["functions"][1]["body"], "loaded");
     assert_eq!(object["next"], serde_json::json!([]));
     // Native code turned off for one run: it is there, and not used.
@@ -3478,8 +3652,8 @@ fn explain_tiers_says_why_a_script_has_no_native_code() {
     assert_eq!(text(&out.stdout), "45\n");
     assert_eq!(cold.len(), 4, "{cold:?}");
     assert!(
-        cold[2].starts_with("  native code: none: no function ran long enough to be looked at. A function is sampled each 16,381 steps and is warm at 4 samples in one run (about 66,000 steps of its own); this run took ")
-            && cold[2].ends_with(" steps in all, and its busiest function 0 samples."),
+        cold[2].starts_with("  native code: none: no function ran long enough to be looked at. That's about 65,000 steps of its own in one run; this run took ")
+            && cold[2].ends_with(" in all, and no function enough of them to be seen."),
         "{cold:?}"
     );
     assert_eq!(
@@ -3502,7 +3676,7 @@ fn explain_tiers_says_why_a_script_has_no_native_code() {
     assert_eq!(
         mild[2],
         format!(
-            "  native code: none: its runs agree, and no function is hot enough to ask a compiler about. For a script of {} bytes a function has to take 8 samples in one run (about 130,000 steps), and none has taken 8 (about 130,000).",
+            "  native code: none: its runs agree, and no function is hot enough to ask a compiler about. For a script of {} bytes that takes about 130,000 steps of its own in one run, and none has taken 130,000.",
             {
                 let n = mild_and_long().len().to_string();
                 format!("{},{}", &n[..n.len() - 3], &n[n.len() - 3..])
@@ -3516,7 +3690,7 @@ fn explain_tiers_says_why_a_script_has_no_native_code() {
         + 1;
     assert_eq!(
         mild[3],
-        format!("  sum (line {line}): about 110,000 steps on the bytecode.")
+        format!("  sum (line {line}): about 120,000 steps on the bytecode.")
     );
     assert_eq!(mild.len(), 4, "{mild:?}");
     place.untouched("a script that is not hot enough");
@@ -3661,7 +3835,7 @@ fn explain_tiers_says_what_a_compiler_made_of_the_script() {
         lost[2].contains(" by cig-cherry 0.0.0, from another profile than the one kept now (a file somebody named, or the kept one before it changed). In this run "),
         "{lost:?}"
     );
-    assert_eq!(lost[4], "  sum (line 1): about 490,000 steps on the bytecode; its native code was loaded and counted no step; from earlier runs the profile holds against it 1 build of it that lost, 1 way in that closed.");
+    assert_eq!(lost[4], "  sum (line 1): about 500,000 steps on the bytecode; its native code was loaded and counted no step; from earlier runs the profile holds against it 1 build of it that lost, 1 way in that closed.");
     assert_eq!(lost[5], "  next: two runs agree now, so cig-cherry was asked and this run waited for it (warm = wait): where something pays, the next run finds it compiled.");
     assert_eq!(place.processes(), 2, "{:?}", place.ended());
 }
@@ -4005,7 +4179,7 @@ fn why_says_what_the_compiler_makes_of_the_kept_profile_and_changes_no_file() {
         place.why(),
         [
             "no profile is kept for s.cig as it is now, so there is nothing to weigh yet.",
-            "  what it lacks: a run on the VM in which one of its functions is warm. A function is sampled each 16,381 steps, and 4 samples in one run make it warm (about 66,000 steps of its own). A run that finds one keeps a profile, and when a later run agrees with it, cig-cherry is asked what pays.",
+            "  what it lacks: a run on the VM in which one of its functions takes about 65,000 steps of its own (or as many calls by builtins, where it counts none). Such a run keeps a profile, and when a later run agrees with it, cig-cherry is asked what pays. A run that goes on asks by itself.",
             "  cig run --explain-tiers s.cig says what one run of it does.",
         ]
     );
@@ -4297,7 +4471,7 @@ fn a_script_that_was_slower_with_its_native_code_runs_without_until_something_ch
         assert_eq!(said[3], format!("  its timing: {slower}"));
         assert_eq!(
             said[4],
-            "  sum (line 1): about 490,000 steps on the bytecode."
+            "  sum (line 1): about 500,000 steps on the bytecode."
         );
         assert_eq!(said.len(), 5, "{said:?}");
     }

@@ -824,10 +824,11 @@ open. A lowering writes to them.
 - **What a run records of itself.** A `steps` is also where a `cig run`
   samples itself (decision 0004): the countdown the fast loop keeps for
   the budget stops one step short of the next sample point as well, each
-  16,381 steps, and the `steps` that reaches it credits one sample to the
-  function on top and to its own pc. A function with four samples in a
-  run is recorded for 256 steps on the general path, and again at each
-  doubling of its samples (decision 0003). What the run found (a bucket
+  16,381 steps, and each 2,039 for the first few hundred. The `steps`
+  that reaches it credits one sample to the function on top and to its
+  own pc, which counts for the steps before it. A function with some
+  8,000 to 16,000 steps in a run is recorded for 256 steps on the general
+  path, and again at each doubling (decision 0003). What the run found (a bucket
   of samples a warm function and a `steps` instruction in one, what its
   sites saw, and what native code left) is kept in the tin for `cig
   cherry warm`. A sample counts no step, and nothing of it is written

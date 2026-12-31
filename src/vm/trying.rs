@@ -135,7 +135,7 @@ const LAST_LOOK: usize = 14;
 /// stops more (the one that ends it comes up to a sample late, and one more
 /// passes before the other side's code is all that runs).
 pub(crate) const A_WHOLE_TRIAL: u64 =
-    RULE.soon + 2 * (LAST_LOOK as u64) * (RULE.turn as u64 + 2 * super::feedback::QUANTUM);
+    RULE.soon + 2 * (LAST_LOOK as u64) * (RULE.turn as u64 + 2 * super::feedback::APART);
 
 /// A run of `steps` steps holds a whole trial twice: one as long has a trial's
 /// answer by its middle, and is on the faster path for the rest. A try is asked
@@ -161,8 +161,12 @@ const MOST_CHECKED: u32 = 1 << 17;
 const FIRST_STRETCH: f64 = 10.0;
 
 /// A stretch times so many parts of so many steps, and the middle one of them counts. A step
-/// that takes as long as thousands of others is work of the runtime's, which takes as long with
-/// the native code. The bytecode is not to look dearer for it.
+/// that takes as long as thousands of others is work of the runtime's, a sort say, which takes
+/// as long with the native code. The bytecode is not to look dearer for it.
+///
+/// Nor is the native code. So its steps are timed in the same way right in front, before
+/// anything is off, and what counts is how far the two middle ones are apart. (What the run has
+/// taken for all of its steps holds every sort there was, and the middle part none.)
 ///
 /// The steps have to be the same count wherever a stretch begins: if it went by the clock, or by
 /// what a step took just before, the dear steps would speak for more than there are of them.
@@ -173,7 +177,7 @@ const PART: u64 = 1 << 10;
 const LONGEST: f64 = 0.3;
 const FEWEST: u64 = 1 << 5;
 
-/// In front of them so many parts go by untimed. The native code had the caches for
+/// In front of the bytecode's so many parts go by untimed. The native code had the caches for
 /// itself, and the bytecode's own code and data have to come back: a step takes twice as long at
 /// first, and still a fifth longer after 8,000 steps where a script does many different things.
 const UNTIMED: u64 = 16;
@@ -221,14 +225,14 @@ struct Check {
     /// steps may have got much dearer. 0 before the run was looked at, and no count before
     /// [`FIRST_STRETCH`].
     due: (u64, u64),
-    off: Option<Stretch>,
-    /// What the next sample was owed when that began.
+    on: Option<Stretch>,
+    /// What the next sample was owed when its functions went off.
     owed: u64,
-    /// The count and the clock at the first look, and at the end of the last stretch.
+    /// The count and the clock at the first look, and the count at the end of the last stretch.
     began: (u64, u64),
-    until: (u64, u64),
-    /// How much longer the time between the two would have been without native code, by the
-    /// stretches in it, and how many these are.
+    until: u64,
+    /// How much longer the steps between the two would have taken without native code, by the
+    /// stretches in them, and how many these are.
     longer: f64,
     stretches: usize,
     /// The run goes on for so long that it tries its functions one by one from here on, or it
@@ -236,12 +240,13 @@ struct Check {
     is_over: bool,
 }
 
-/// A stretch of a run without its native code.
+/// A stretch of a run: a moment as it is, and one without its native code.
 struct Stretch {
-    /// The functions that are off.
+    /// The functions that are off, once they are.
     funcs: Vec<usize>,
-    /// The count and the clock when they went off.
-    off: (u64, u64),
+    /// The count and the clock when they went off, and what a step had taken in the middle one
+    /// of the parts before that. `None` while these are timed.
+    off: Option<((u64, u64), f64)>,
     /// The steps of a part.
     part: u64,
     /// The count and the clock where this part began. What ran before the first belongs to
@@ -652,12 +657,12 @@ impl Check {
                     false => (u64::MAX, from + first),
                 },
                 began: (steps, now),
-                until: (steps, now),
+                until: steps,
                 ..Check::default()
             };
             return false;
         }
-        let Some(stretch) = &mut self.off else {
+        let Some(stretch) = &mut self.on else {
             let a_step = self.takes((steps, now));
             if !rule.whole {
                 goes_by_time(a_step, program);
@@ -680,22 +685,26 @@ impl Check {
             }
             #[cfg(test)]
             tests::LATE.with(|all| all.borrow_mut().push(steps.saturating_sub(self.due.0)));
-            program.all_run_native(&funcs, None);
             let fits = LONGEST * crate::burn::paces::A_MILLISECOND as f64 / a_step;
-            self.off = Some(Stretch {
+            // A suite has them off at once: it's their turn, and it times nothing.
+            if rule.whole {
+                program.all_run_native(&funcs, None);
+            }
+            self.on = Some(Stretch {
                 funcs,
-                off: (steps, now),
+                off: rule.whole.then_some(((steps, now), a_step)),
                 part: PART.min(fits as u64 / PARTS).max(FEWEST),
                 since: None,
                 paces: Vec::new(),
                 counted: (0, 0),
             });
-            return true;
+            return rule.whole;
         };
         let Some((from, then)) = stretch.since else {
             stretch.counted = (steps, program.counted_by_all(&stretch.funcs));
             // The count itself takes a little, where there are many functions.
-            stretch.since = clock(steps, false).map(|now| (steps, now));
+            let has_code = stretch.off.is_none();
+            stretch.since = clock(steps, has_code).map(|now| (steps, now));
             return false;
         };
         // The run comes by behind a part ([`Check::stops_after`]), or later.
@@ -711,22 +720,29 @@ impl Check {
         }
         stretch.paces.sort_by(f64::total_cmp);
         let middle = (stretch.paces.len() - 1) / 2;
-        let without = stretch.paces.get(middle).copied().unwrap_or(pace);
+        let middle = stretch.paces.get(middle).copied().unwrap_or(pace);
+        let Some((off, with)) = stretch.off else {
+            // So much for the run as it is, and now without.
+            program.all_run_native(&stretch.funcs, None);
+            stretch.off = Some(((steps, now), middle));
+            stretch.since = None;
+            stretch.paces.clear();
+            return true;
+        };
+        let without = middle;
         let (from, before) = stretch.counted;
         let ran = steps.saturating_sub(from);
         #[cfg(test)]
         tests::STRETCHES.with(|all| all.borrow_mut().push(ran));
         let counted = program.counted_by_all(&stretch.funcs);
         if counted.saturating_sub(before) <= ran / 10 {
-            let (steps_before, before) = self.until;
-            let took = now.saturating_sub(before) as f64;
-            self.longer += steps.saturating_sub(steps_before) as f64 * without - took;
-            self.until = (steps, now);
+            // Those that were on the bytecode have taken that long.
+            self.longer += off.0.saturating_sub(self.until) as f64 * (without - with);
+            self.until = steps;
             self.stretches += 1;
         }
         program.all_run_native(&stretch.funcs, Some(program.slice.get()));
-        let off = stretch.off;
-        self.off = None;
+        self.on = None;
         self.due = match rule.whole {
             true => (steps.saturating_add(u64::from(rule.turn)), u64::MAX),
             false => self.rests(off, (steps, now)),
@@ -754,7 +770,11 @@ impl Check {
     /// does then. A stretch that was due and could not begin, since no function had been in its
     /// machine code, holds none of them back: the run looks again in a while.
     fn has_to_come_by(&self, steps: u64, rule: &Rule) -> Option<u64> {
-        let waits = !self.is_over && self.off.is_none() && self.due.0 != u64::MAX;
+        // The parts in front of a stretch are the machine code's.
+        if let Some(stretch) = self.on.as_ref().filter(|stretch| stretch.off.is_none()) {
+            return Some(steps.saturating_add(stretch.part));
+        }
+        let waits = !self.is_over && self.on.is_none() && self.due.0 != u64::MAX;
         let a_while = match rule.whole {
             true => rule.turn,
             false => CHECKED,
@@ -767,13 +787,15 @@ impl Check {
 
     /// All of the native code is off.
     fn is_off(&self) -> bool {
-        self.off.is_some()
+        self.on
+            .as_ref()
+            .is_some_and(|stretch| stretch.off.is_some())
     }
 
     /// How many steps the run goes on for before it comes by again while its native code is off.
     /// `None` while it's on.
     fn stops_after(&self, rule: &Rule) -> Option<u64> {
-        let stretch = self.off.as_ref()?;
+        let stretch = self.on.as_ref().filter(|stretch| stretch.off.is_some())?;
         Some(match (rule.whole, stretch.since) {
             (true, _) => u64::from(rule.turn),
             (false, None) => stretch.part * UNTIMED,
@@ -816,9 +838,8 @@ pub(super) fn has_all_off(interp: &Interp) -> bool {
 /// without: nanoseconds, or on Windows cycles. `None` where it had none.
 pub(crate) fn longer_without(interp: &Interp) -> Option<f64> {
     let check = interp.trying.as_ref()?.check.as_ref()?;
-    let now = clock(interp.steps(), !check.is_off())?;
-    let known = check.until.1.saturating_sub(check.began.1) as f64;
-    let all = now.saturating_sub(check.began.1) as f64;
+    let known = check.until.saturating_sub(check.began.0) as f64;
+    let all = interp.steps().saturating_sub(check.began.0) as f64;
     (check.stretches != 0 && known > 0.0).then(|| check.longer * all / known)
 }
 
@@ -962,6 +983,7 @@ pub(crate) mod tests {
         closed: u64,
         at: (u64, u64),
         asked: u64,
+        dear: (u64, u64),
     }
 
     thread_local! {
@@ -973,6 +995,9 @@ pub(crate) mod tests {
             const { std::cell::RefCell::new(Vec::new()) };
         /// What [`drawn_below`] draws on this thread, where a test says.
         pub(crate) static DRAWN: Cell<Option<u64>> = const { Cell::new(None) };
+        /// One step of so many takes so much longer on a test's clock, with native code or not:
+        /// a sort, say.
+        pub(crate) static DEAR: Cell<(u64, u64)> = const { Cell::new((u64::MAX, 0)) };
         static CLOCK: Cell<Option<Clock>> = const { Cell::new(None) };
         static RULE_NOW: Cell<Option<Rule>> = const { Cell::new(None) };
     }
@@ -990,7 +1015,9 @@ pub(crate) mod tests {
         // turns are quite the same.
         let slow = if clock.asked % 14 == 0 { 2 } else { 1 };
         let took = (steps - clock.at.0) * pace * slow + clock.asked % 3;
-        clock.at = (steps, clock.at.1 + took);
+        let (one_of, takes) = clock.dear;
+        let dear = (steps / one_of - clock.at.0 / one_of) * takes;
+        clock.at = (steps, clock.at.1 + took + dear);
         CLOCK.with(|c| c.set(Some(clock)));
         Some(clock.at.1)
     }
@@ -1049,6 +1076,7 @@ pub(crate) mod tests {
             closed,
             at: (0, 0),
             asked: 0,
+            dear: DEAR.with(Cell::get),
         };
         CLOCK.with(|c| c.set(Some(clock)));
         let out = f();
@@ -1099,7 +1127,7 @@ pub(crate) mod tests {
     #[test]
     fn the_shortest_run_a_try_is_asked_of_holds_a_whole_trial_twice() {
         // The wait and 28 turns, with two stops' slack each.
-        let turn = u64::from(RULE.turn) + 2 * crate::vm::feedback::QUANTUM;
+        let turn = u64::from(RULE.turn) + 2 * crate::vm::feedback::APART;
         assert_eq!(A_WHOLE_TRIAL, RULE.soon + 28 * turn);
         assert_eq!(A_WHOLE_TRIAL, 5_635_928);
         let twice = |steps: u64| holds_a_trial_twice(steps);

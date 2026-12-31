@@ -116,7 +116,10 @@
 //!
 //! - a **loop** ([`Loop`]): the samples that fell at this `steps`
 //!   instruction, as a bucket, which says where in a function its
-//!   samples were taken;
+//!   samples were taken. At any other instruction it is how often the
+//!   bytecode ran that one, as a bucket too: a call that went into
+//!   machine code, or the first instruction of a function that counts
+//!   no step and that builtins call;
 //! - a **left** ([`Left`]): how often native code left on a guess at
 //!   this pc in one run, counted in windows of [`LEFT_WINDOW`] leaves.
 //!   Fewer than one window is no record;
@@ -391,7 +394,8 @@ pub struct Function {
     /// pc.
     pub sites: Vec<Site>,
     /// Where its samples fell: a record for each `steps` instruction
-    /// one fell at. Written by ascending pc; no two may have one pc.
+    /// one fell at, and for each other instruction that was counted
+    /// ([`Loop`]). Written by ascending pc; no two may have one pc.
     pub loops: Vec<Loop>,
     /// The pcs at which its native code left on a guess, a window of
     /// leaves or more in one run. Written by ascending pc; no two may
@@ -528,14 +532,24 @@ pub struct Site {
     pub seen: Seen,
 }
 
-/// The samples that fell at one `steps` instruction of a function.
+/// How hot one place of a function is: the samples that fell at a `steps`
+/// instruction, or how often a run's bytecode ran another one, whose count
+/// the steps don't have.
+///
+/// - **A call that went into machine code.** A loop that only calls what is
+///   hot counts two steps a turn and has hardly a sample. While it is bytecode
+///   each turn goes into machine code and comes out again.
+/// - **The first instruction of a function that counts no step**
+///   (`pack(p) => p.name`), called by a builtin as often as this says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Loop {
-    /// The `steps` instruction's pc in the function.
+    /// The instruction's pc in the function.
     pub pc: u32,
-    /// The most samples one run took there, as the exponent a
-    /// [`Bucket::Samples`] holds: at least `2^bucket` and fewer than
-    /// twice that. At most [`Bucket::MOST`]. A pc no sample fell at has
+    /// The most samples one run took there, or the most times one run's
+    /// bytecode ran the instruction where it is no `steps`: as the
+    /// exponent a [`Bucket::Samples`] holds, so at least `2^bucket` and
+    /// fewer than twice that. At most [`Bucket::MOST`]. A pc no sample
+    /// fell at, and an instruction that was run too seldom to matter, has
     /// no record.
     pub bucket: u8,
 }

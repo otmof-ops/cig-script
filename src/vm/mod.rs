@@ -371,6 +371,16 @@ struct Proto {
     /// How often the calls that builtins make of it weren't the fast loop's alone
     /// ([`again::STRAYS`]).
     strays: std::cell::Cell<u32>,
+    /// It counts no step, as a function of one expression: the run's count of steps says
+    /// nothing of how often it is called.
+    uncounted: bool,
+    /// Where it is so: how often builtins had the bytecode run it, and how many of these calls
+    /// there were since its last sample ([`feedback::sample_of_calls`]).
+    called_back: std::cell::Cell<u32>,
+    since_sampled: std::cell::Cell<u32>,
+    /// By pc: how often the bytecode made the call there and went into machine code for it.
+    /// Made where the first one does ([`Proto::goes_into_code`]).
+    into_code: OnceCell<Box<[std::cell::Cell<u32>]>>,
     /// Per pc, what a `getfield` or `setfield` there last found of a map
     /// that has a shape: the shape, how far the field's value lies from
     /// the map's first, and the field's place ([`learn`], [`shaped`]).
@@ -452,6 +462,18 @@ impl Proto {
             .heads
             .get(func)
             .map_or(0, |head| head.upvalues.len())
+    }
+
+    /// The bytecode makes the call at `pc`, of a function that has machine code: some 850
+    /// instructions for a body and 220 for a typed entry, where machine code makes the same
+    /// call in thirty. The profile keeps how often ([`feedback::into_code`]), so that the
+    /// caller is machine code in the next build.
+    fn goes_into_code(&self, pc: u32) {
+        let made = || self.code.iter().map(|_| std::cell::Cell::new(0));
+        let all = self.into_code.get_or_init(|| made().collect());
+        if let Some(times) = all.get(pc as usize) {
+            times.set(times.get().saturating_add(1));
+        }
     }
 
     /// How many loops the function is in when it comes to the instruction at `pc`: what the
@@ -3448,9 +3470,10 @@ fn build(
             label,
         });
     }
-    let (mut celled, mut ret) = (Vec::new(), None);
+    let (mut celled, mut ret, mut uncounted) = (Vec::new(), None, true);
     for d in code.iter().flatten() {
         match d.op {
+            Op::STEPS if d.b_u > 0 => uncounted = false,
             Op::CALLB | Op::CALLB_L if d.b_u as usize >= known.builtins => {
                 return Err(refused("unknown-builtin", index, d.pc));
             }
@@ -3506,6 +3529,10 @@ fn build(
         nests: OnceCell::new(),
         native: std::cell::Cell::new(Has::NEITHER.with_cells(!celled.is_empty())),
         strays: std::cell::Cell::new(0),
+        uncounted,
+        called_back: std::cell::Cell::new(0),
+        since_sampled: std::cell::Cell::new(0),
+        into_code: OnceCell::new(),
         hints: (0..f.instrs.len())
             .map(|_| std::cell::Cell::new(0))
             .collect(),
@@ -4817,6 +4844,7 @@ impl Machine<'_, $Tier> {
         let Some(pair) = body.pair(0) else {
             return Ok(Called::Not);
         };
+        proto.goes_into_code(d.pc);
         if !proto.plain {
             // The result goes to a register, and to no cell one carries.
             if self.cells.get(reg).is_some_and(Option::is_some) {
@@ -5537,10 +5565,10 @@ impl<T: Tier> Machine<'_, T> {
 
     /// The recording that is due, carried with every error on the way
     /// offered to the tries, until the driver has the frames again: the
-    /// recording has ended, or the entry frame is about to return. The
-    /// tests' two starts come here: a plan that asked at once, and the
-    /// driver's hook.
-    #[cfg(test)]
+    /// recording has ended, or the entry frame is about to return. A
+    /// builtin's call of a function that counts no step comes here, and
+    /// the tests' two starts: a plan that asked at once, and the driver's
+    /// hook.
     fn recorded(&mut self, program: &Rc<Program>) -> Result<(), Fault> {
         loop {
             match T::carry(self, program) {
@@ -7389,6 +7417,7 @@ impl<T: Tier> Machine<'_, T> {
             true => native.late_unit()?,
         };
         native.opens_entry(coded, &program.functions, func, entry);
+        proto.goes_into_code(d.pc);
         if let Err(e) = self.interp.enter_call(Span::default()) {
             return Some(Err(e.at(span_at(proto, d.pc)).into()));
         }

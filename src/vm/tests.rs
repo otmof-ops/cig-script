@@ -8,6 +8,7 @@ use super::native::{Calling, Placing};
 use super::*;
 use crate::burn::{Kernel, Mode};
 use crate::diagnostics::Kind;
+use crate::interp::Apart;
 use crate::syntax::ast::Stmt;
 use crate::value::Map;
 use cig_bytecode::{
@@ -34,6 +35,7 @@ mod loops;
 mod methods;
 /// Functions whose tries need no record.
 mod quiet;
+mod uncounted;
 mod walks;
 
 // ----- builders --------------------------------------------------------------------
@@ -12712,12 +12714,11 @@ fn a_callee_a_recording_passes_through_writes_its_own_record() {
 }
 
 #[test]
-fn a_callback_that_counts_no_step_is_not_recorded() {
+fn a_callback_that_counts_no_step_is_recorded_by_its_calls() {
     // A lambda that is one expression counts no step (it is `addk; ret`,
     // as the tree-walker counts none for it), so its machine never comes
-    // to a `steps` and never joins the recording that is open: it runs as
-    // it always has, and the record says nothing of it. A limit of the
-    // recorder (decision 0003, section 4), held here until it is closed.
+    // to a `steps`. The builtin that calls it carries its calls through the
+    // recording that is open (decision 0004, section 2).
     for plan in [false, true] {
         let p = script_program(S7);
         let mut i = interp();
@@ -12739,7 +12740,11 @@ fn a_callback_that_counts_no_step_is_not_recorded() {
         let others: Vec<&Proto> = (1..p.heads.len()).filter_map(|f| p.funcs.get(f)).collect();
         assert_eq!(others.len(), 1, "the lambda ran");
         assert!(!others[0].code.iter().flatten().any(|d| d.op == Op::STEPS));
-        assert!(others[0].recorded().is_none());
+        let sum = seen_at(others[0], &[Op::ADDK]);
+        assert!(
+            matches!(sum[..], [Seen::Operands { left, .. }] if left == TagSet::INT),
+            "{sum:?}"
+        );
         let p = script_program(S7);
         let mut bare_i = interp();
         let bare = run(&mut bare_i, &p);
@@ -14578,7 +14583,7 @@ fn the_steps_machine_code_counts_bring_no_sample() {
         taken
     };
     let mut i = interp();
-    i.arm_samples(100, 1, [0; 32]);
+    i.arm_samples((100, Apart::always(100)), 1, [0; 32]);
     i.add_steps(40);
     i.add_steps_of_code(500);
     assert!(
@@ -14623,13 +14628,13 @@ fn a_run_that_was_not_armed_takes_no_sample() {
 #[test]
 fn the_sample_point_is_armed_once_and_a_recording_neither_loses_nor_moves_it() {
     let mut i = interp();
-    i.arm_samples(61, 1, [0; 32]);
+    i.arm_samples((61, Apart::always(61)), 1, [0; 32]);
     // The countdown stops a step short of the point: the `steps` that
     // brings the count to it is the one that reaches the cold function.
     assert_eq!((i.sample_at_for_tests(), i.left), (61, 60));
     i.add_steps(5);
     // Armed again: the point stays where it was.
-    i.arm_samples(7, 2, [1; 32]);
+    i.arm_samples((7, Apart::always(7)), 2, [1; 32]);
     assert_eq!((i.sample_at_for_tests(), i.left), (61, 55));
     assert_eq!(i.sampling(), Some((61, 1, [0; 32])));
     i.debug_check_left();
@@ -15446,6 +15451,7 @@ fn asking_beside(
     let mut i = interp();
     i.asks = Some(Asks {
         first: 4,
+        a_count: 0,
         alone: 0,
         a_try: 0,
         built: None,
@@ -15512,8 +15518,9 @@ fn a_run_that_shares_its_processor_asks_when_it_has_taken_as_long_as_the_compile
         (least..=most).contains(&alone[0]),
         "{least} {most} {alone:?}"
     );
-    // From there on it asks as any other does.
-    assert!(alone.len() > 3 && alone.len() <= beside.len(), "{alone:?}");
+    // From there on it asks as any other does. (Its first question comes when a good part of
+    // these 1,700 samples is over.)
+    assert!(alone.len() > 1 && alone.len() <= beside.len(), "{alone:?}");
     for pair in alone.windows(2) {
         let grew = pair[1] as f64 / pair[0] as f64;
         assert!((1.9..=2.7).contains(&grew), "{alone:?}");
@@ -15532,6 +15539,7 @@ fn a_run_says_which_functions_it_has_a_frame_of_when_it_asks() {
     let mut i = interp();
     i.asks = Some(Asks {
         first: 1,
+        a_count: 0,
         alone: 0,
         a_try: 0,
         built: None,
@@ -15844,6 +15852,37 @@ fn a_run_reckons_what_it_would_have_taken_without_its_native_code() {
     }
 }
 
+/// A script that sorts takes most of its time in few of its steps, and as much for them with
+/// native code as without. The run knows how long all of it took, and a part of a stretch has no
+/// sort in it: the two aren't to be held to each other, or the bytecode looks as if it were
+/// quicker than the native code.
+#[test]
+fn what_a_sort_takes_is_on_both_sides_when_a_run_reckons() {
+    super::stack_starts_here(2 << 20);
+    let p = script_program(
+        "pull work(n) {\n  roll t = 0\n  for i in 0..n {\n    t = (t * 3 + i) % 1009\n  }\n  snuff t\n}\n\
+         roll all = 0\nfor k in 0..40 {\n  all += work(10000)\n}\nexhale all\n",
+    );
+    p.attach_test_bodies_for_every_pc();
+    p.in_slices(5_000);
+    // One step in 5,000 takes as long as 40,000 with native code.
+    super::trying::tests::DEAR.with(|dear| dear.set((5_000, 40_000_000)));
+    let (steps, longer) = super::trying::tests::by_the_clock((1_000, 3_000), || {
+        sampled(TestSampling::every(1_000, 3), || {
+            let mut i = interp();
+            i.trying = Some(super::trying::Trying::new(|| true, None).checking(true));
+            run_script(&mut i, &p).expect("ran");
+            let longer = super::trying::longer_without(&i).expect("it had parts without");
+            (i.steps(), longer)
+        })
+        .0
+    });
+    super::trying::tests::DEAR.with(|dear| dear.set((u64::MAX, 0)));
+    // Each step takes 2,000 longer without, and the sorts what they take.
+    let a_step = longer / steps as f64;
+    assert!((1_200.0..2_800.0).contains(&a_step), "{a_step}");
+}
+
 /// A function that runs for fewer steps than its machine code is given comes to no stop by
 /// itself. A stretch without native code begins in the middle of it all the same, at the count
 /// that was drawn: or each would begin behind such a function, and time what comes there.
@@ -16058,6 +16097,7 @@ fn refused_marked_by(
             let mut i = interp();
             i.asks = Some(Asks {
                 first: u64::MAX,
+                a_count: 0,
                 alone: 0,
                 a_try: 0,
                 built: Some(built),
