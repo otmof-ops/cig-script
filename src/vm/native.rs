@@ -1463,7 +1463,9 @@ impl Native {
     /// for a body of an entry of the native cache, its code, loaded
     /// into the body's own cell ([`Native::own`]). A failed load leaves
     /// the function with no body for the rest of the run, and touches
-    /// no other function. A compiled program's code is mapped already.
+    /// no other function. A compiled program's code is in one mapping, and
+    /// the pieces of it that the body lies in come now, where they aren't
+    /// there ([`Code::brings`]).
     #[inline]
     pub(super) fn body_of(
         &self,
@@ -1503,8 +1505,8 @@ impl Native {
                     return Some(body);
                 }
                 // A compiled program's bodies are in its one mapping,
-                // each at its index in the tables: there is nothing to
-                // load. A body of an entry is read, checked, sealed and
+                // each at its index in the tables, and what isn't there
+                // of it comes below. A body of an entry is read, checked, sealed and
                 // mapped here, alone in a mapping of its own, and kept
                 // in the cell at its index in the tables, where
                 // `enter_body` finds it.
@@ -1526,6 +1528,13 @@ impl Native {
                         self.unloaded.borrow_mut().push((func, why));
                         return None;
                     }
+                }
+                // A compiled program's code may come a piece at a time: what
+                // this body needs of it is read, checked and mapped now.
+                if let Some(Err(why)) = self.code.as_ref().map(|code| code.brings(*index)) {
+                    let why = crate::native::refused(why);
+                    self.unloaded.borrow_mut().push((func, why));
+                    return None;
                 }
                 Some(body)
             })

@@ -869,7 +869,7 @@ The reader of stdout went away (for example `| head`).
 
 **Kind of no:** not one of the four (a mistake in the text, in the arithmetic, or in CigScript; syntax, type or logic error; an internal error).
 
-An operation would build a value larger than the memory ceiling (256 MiB by default).
+An operation would build a value larger than the memory ceiling (256 MiB by default), or a longer text or list than there is memory for.
 
 **What to type next:** work in smaller pieces, or raise the ceiling with CIG_MAX_ALLOC=<bytes>
 
@@ -877,6 +877,7 @@ An operation would build a value larger than the memory ceiling (256 MiB by defa
 
 1. a repeat count, width or size computed from bad arithmetic (probe `value-types`). **Remedy:** exhale the count before using it
 2. a legitimately large value: a big file read whole, or a large string built in one go (probe `env-var`). **Remedy:** work in pieces (fs.read_lines, chunks), or raise the ceiling with CIG_MAX_ALLOC=<bytes> for this run
+3. a list that holds the same one many times, as `l = [l, l]` in a loop makes it: its text has that one each time (no probe; a suggestion, not a finding). **Remedy:** exhale a part of it, or its len()
 
 Related: `E512`, `E515`.
 

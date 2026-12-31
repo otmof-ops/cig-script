@@ -914,6 +914,7 @@ pub enum AMap {}
 
 impl Kind for AMap {
     type Beside = Beside;
+    type State = Cell<u16>;
     type Width = u32;
 
     #[inline(always)]

@@ -17,6 +17,7 @@
 //! The `cig` command line is [`cli`]; `src/main.rs` only starts it.
 
 pub mod ashtray;
+pub mod begin;
 pub mod benchstats;
 pub mod burn;
 pub mod check;
@@ -37,6 +38,7 @@ pub mod lower;
 pub mod native;
 pub(crate) mod pace;
 pub mod pass;
+pub mod pieces;
 pub mod pin;
 pub mod program;
 pub(crate) mod ranks;

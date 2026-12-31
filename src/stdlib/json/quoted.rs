@@ -139,6 +139,15 @@ static WAYS: [u64; 256] = {
     ways
 };
 
+/// No byte takes more than so many.
+pub(super) const WIDEST: usize = 6;
+
+/// How many bytes `text` takes in quotes.
+pub(super) fn length(text: &str) -> usize {
+    let each = text.bytes().map(|b| (WAYS[usize::from(b)] >> 56) as usize);
+    2 + each.sum::<usize>()
+}
+
 /// So many bytes are written for each byte, however many of them count.
 const WAY: usize = 8;
 
@@ -178,7 +187,10 @@ mod tests {
         for before in ["", "[1,", "{\"a\":\"b\","] {
             let mut out = before.as_bytes().to_vec();
             quoted(&mut Out::behind(&mut out), text);
-            let want = before.to_string() + &serde_json::to_string(text).expect("a text");
+            let quoted = serde_json::to_string(text).expect("a text");
+            assert_eq!(length(text), quoted.len());
+            assert!(quoted.len() <= WIDEST * text.len() + 2);
+            let want = before.to_string() + &quoted;
             assert_eq!(String::from_utf8(out).expect("whole characters"), want);
         }
     }
