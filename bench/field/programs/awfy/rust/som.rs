@@ -78,14 +78,6 @@ fn new_storage<E>(size: usize) -> Box<[Option<E>]> {
     (0..size).map(|_| None).collect()
 }
 
-fn grown<E>(old: Box<[Option<E>]>, new_length: usize) -> Box<[Option<E>]> {
-    let mut storage = new_storage(new_length);
-    for (i, slot) in old.into_vec().into_iter().enumerate() {
-        storage[i] = slot;
-    }
-    storage
-}
-
 pub struct Vector<E> {
     storage: Option<Box<[Option<E>]>>,
     first_idx: usize,
@@ -127,42 +119,45 @@ impl<E> Vector<E> {
     }
 
     pub fn at_put(&mut self, idx: usize, val: E) {
-        let storage = match self.storage.take() {
-            None => new_storage(std::cmp::max(idx + 1, INITIAL_SIZE)),
-            Some(storage) => {
-                if idx >= storage.len() {
-                    let mut new_length = storage.len();
-                    while new_length <= idx {
-                        new_length *= 2;
-                    }
-                    grown(storage, new_length)
-                } else {
-                    storage
-                }
+        if self.storage.is_none() {
+            self.storage = Some(new_storage(std::cmp::max(idx + 1, INITIAL_SIZE)));
+        } else if idx >= self.capacity() {
+            let mut new_length = self.capacity();
+            while new_length <= idx {
+                new_length *= 2;
             }
-        };
-        let storage = self.storage.insert(storage);
-        storage[idx] = Some(val);
+            self.lengthen(new_length);
+        }
+        self.put(idx, val);
         if self.last_idx < idx + 1 {
             self.last_idx = idx + 1;
         }
     }
 
     pub fn append(&mut self, elem: E) {
-        let storage = match self.storage.take() {
-            None => new_storage(INITIAL_SIZE),
-            Some(storage) => {
-                if self.last_idx >= storage.len() {
-                    let doubled = 2 * storage.len();
-                    grown(storage, doubled)
-                } else {
-                    storage
-                }
-            }
-        };
-        let storage = self.storage.insert(storage);
-        storage[self.last_idx] = Some(elem);
+        if self.storage.is_none() {
+            self.storage = Some(new_storage(INITIAL_SIZE));
+        } else if self.last_idx >= self.capacity() {
+            self.lengthen(2 * self.capacity());
+        }
+        self.put(self.last_idx, elem);
         self.last_idx += 1;
+    }
+
+    // At a place that the storage has by now.
+    fn put(&mut self, idx: usize, elem: E) {
+        if let Some(storage) = &mut self.storage {
+            storage[idx] = Some(elem);
+        }
+    }
+
+    // A longer array, and the elements moved over.
+    fn lengthen(&mut self, new_length: usize) {
+        let mut longer = new_storage(new_length);
+        if let Some(storage) = &mut self.storage {
+            longer[..storage.len()].swap_with_slice(storage);
+        }
+        self.storage = Some(longer);
     }
 
     pub fn is_empty(&self) -> bool {

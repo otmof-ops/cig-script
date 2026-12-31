@@ -162,6 +162,6 @@ pub use format::{
 };
 pub use frames::Frame;
 pub use loader::{
-    ByKey, Came, Code, Compare, Helpers, Host, InTurn, Item, Laid, LaidDown, Lies, MapError,
-    Mapped, Record, Stop,
+    ByKey, Came, Code, Compare, Helpers, Host, InFile, InTurn, Item, Laid, LaidDown, Lies,
+    MapError, Mapped, Record, Stop,
 };

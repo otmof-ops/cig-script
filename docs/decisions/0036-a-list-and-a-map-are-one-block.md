@@ -25,11 +25,13 @@ All of its `unsafe` is in one file, `src/held.rs`, which begins with the six sen
 |---:|---|---|
 | 0 | how many hold it | the same |
 | 8 | whether somebody has it open, in four bytes | the same |
-| 12 | its state, zero in a plain block | the same |
+| 12 | how many functions hold it that captured it, in two bytes ([0027](0027-a-function-kept-by-itself-goes-with-its-call.md)) | the same |
+| 14 | its state, in two bytes | the same |
 | 16 | the address of the first value | which kind of map it is, and its shape with a bit (section 4) |
 | 24 | how many values | its keys, or its table |
-| 32 | how many there is room for | the address of the first value |
-| 40 | how many the block has room for, and above the lowest byte how many places are free in front of the first ([0043](0043-a-list-that-loses-its-first-item-begins-further-on.md)) | the three numbers, in four, two and two bytes |
+| 32 | how many whole numbers, floats and bools it has, in four bytes each: none yet | the address of the first value |
+| 40 | | how many values, in four bytes |
+| 44 | how many there is room for, in four bytes | how many there is room for, and how many the block has room for, in two bytes each |
 | 48 | the values | the values |
 
 Whoever reads a value goes by its address as before, and doesn't ask where it lies.
@@ -38,11 +40,15 @@ Whoever reads a value goes by its address as before, and doesn't ask where it li
 - **When one grows past its room** the values go to memory of their own, and stay there. The room in the block isn't used again until the block goes.
 - **More than 32** have memory of their own from the start. That can be made longer where it lies.
 
-A list's numbers are as wide as an address, so no list is limited that wasn't before. A map with more than 32 keys is a table anyway.
+A list has room for 4,294,967,295 values at most (since 2026-12-31). So many take 64 GB, and one that needs more is told what a list too large for memory is told. A map with more than 32 keys is a table anyway.
 
 Whoever can't know how many values will come fills the block all the same. The JSON reader takes one with as much room as the last list or map at that place had. It says at the end which of the two it is: the two heads are as long as each other, so the block can become either.
 
-**The state** is for what comes next, and nobody sets it yet. A loop that walks a list itself and not a copy will say so there. Whoever sets a state counts as a reader too, for as long as it's set, so the four bytes at 8 say whether a block may be changed, as they always did. If they aren't zero there's one door, a function that knows what has to be done first. A state that matters to readers too, like values that lie in another way, would need a question of its own at every read.
+**The state** is bits. A list's says two things now: how many values the block itself has room for, and whether places in front of the first value are free ([0043](0043-a-list-that-loses-its-first-item-begins-further-on.md)). The others are for what comes next, and nobody sets one yet.
+
+- **Two are about changes.** A loop that walks a list itself and not a copy will say so there. Whoever sets such a bit counts as a reader too, for as long as it's set, so the four bytes at 8 say whether a block may be changed, as they always did. If they aren't zero there's one door, a function that knows what has to be done first.
+- **Two say how its items lie:** as values, or as whole numbers, floats or bools by themselves, in 8 bytes or one. Such a list has its length in one of the three numbers at 32, and none at 24. So one compare says whether a list is of the kind that somebody expects and whether the index is in it.
+- **Two are for data that holds itself:** that nothing lies in the thing but null, bools, numbers and texts, so nothing in it can lead back to it, and that the runtime has written it down to look at it later. Where the first is zero, nobody has said so. So whoever makes a list or a map needn't know, and one who forgets to say it costs a look and not a leak.
 
 ### 3. It can't be moved
 

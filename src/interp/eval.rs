@@ -265,7 +265,10 @@ impl Interp {
             Stmt::Exhale { values, .. } => {
                 let mut line = String::new();
                 for (i, e) in values.iter().enumerate() {
-                    exhale_part(&mut line, i, &self.eval(e, env)?);
+                    let v = self.eval(e, env)?;
+                    if !exhale_part(&mut line, i, &v) {
+                        return Err(crate::value::too_long(e.span).into());
+                    }
                 }
                 self.write_exhaled(line)?;
                 Ok(())
@@ -654,10 +657,17 @@ impl Interp {
                     for piece in pieces {
                         match piece {
                             StrPiece::Lit(l) => s.push_str(l),
-                            StrPiece::Expr(e) => self.eval(e, env)?.write_display(s),
+                            StrPiece::Expr(e) => {
+                                if !self.eval(e, env)?.write_display(s) {
+                                    return Err(crate::value::too_long(span));
+                                }
+                            }
                         }
                     }
-                    Ok(())
+                    match crate::value::has_room(s.len() as u128) {
+                        true => Ok(()),
+                        false => Err(crate::value::too_long(span)),
+                    }
                 })
             }
             ExprKind::List(items) => {
@@ -870,7 +880,13 @@ impl Interp {
                 Ok(keys)
             }
             // A character of one byte is the thread's one string for it.
-            Value::Str(s) => Ok(crate::value::char_strs(&s)),
+            Value::Str(s) => {
+                if !crate::value::has_room_for_characters(&s) {
+                    let many = crate::value::Text::characters(&s);
+                    crate::value::check_list(many, "a list of the characters", span)?;
+                }
+                Ok(crate::value::char_strs(&s))
+            }
             other => Err(
                 type_error(format!("cannot iterate over {}", other.type_name()))
                     .code("E405")
@@ -1212,12 +1228,14 @@ pub(crate) fn make_chain(name: &str, steps: Vec<crate::value::ChainStep>) -> Val
 
 /// One value of an `exhale` line: a space before every value but the first,
 /// then the value as `display` shows it. The tree-walker and the VM build
-/// the line with this, and write it with [`Interp::write_exhaled`].
-pub(crate) fn exhale_part(line: &mut String, i: usize, v: &Value) {
+/// the line with this, and write it with [`Interp::write_exhaled`]. `false` where there is no
+/// memory for the value's text ([`Value::write_display`]).
+#[must_use]
+pub(crate) fn exhale_part(line: &mut String, i: usize, v: &Value) -> bool {
     if i > 0 {
         line.push(' ');
     }
-    v.write_display(line);
+    v.write_display(line)
 }
 
 impl Interp {
@@ -1505,14 +1523,17 @@ impl Interp {
     /// payload the nearest `ashtray` reads. A map's `message` is the
     /// message; any other value is shown.
     pub(crate) fn cough(&mut self, v: Value, span: Span) -> Diagnostic {
-        let message = match &v {
-            Value::Map(m) => m
-                .borrow()
-                .get("message")
-                .map(|m| m.display())
-                .unwrap_or_else(|| v.repr()),
-            other => other.display(),
+        let mut message = String::new();
+        let is_whole = match &v {
+            Value::Map(m) => match m.borrow().get("message") {
+                Some(said) => said.write_display(&mut message),
+                None => v.write_display(&mut message),
+            },
+            other => other.write_display(&mut message),
         };
+        if !is_whole {
+            return crate::value::too_long(span);
+        }
         self.cough_payload = Some(v);
         Diagnostic::new(Kind::Cough, message).at(span)
     }

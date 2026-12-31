@@ -76,8 +76,10 @@ use core::marker::PhantomData;
 use core::mem::{align_of, size_of, MaybeUninit};
 use core::ops::Deref;
 use core::ptr::NonNull;
+use core::sync::atomic::{self, AtomicUsize};
 use std::alloc::{alloc, alloc_zeroed, dealloc, handle_alloc_error, realloc, Layout};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 /// What stands before the text in its block.
 #[repr(C)]
@@ -151,22 +153,27 @@ pub struct Text {
 /// have.
 #[inline]
 const fn size_of_block(len: usize) -> Option<usize> {
-    let len = if len == 0 { 1 } else { len };
-    let size = match BYTES.checked_add(len) {
-        Some(size) if size <= LARGEST.size() => size,
-        _ => return None,
-    };
+    match BYTES.checked_add(len) {
+        Some(size) if size <= LARGEST.size() => Some(size_of_its_block(len)),
+        _ => None,
+    }
+}
+
+/// [`size_of_block`] of a text that is there: so it has a block.
+#[inline]
+const fn size_of_its_block(len: usize) -> usize {
+    let size = BYTES + if len == 0 { 1 } else { len };
     let step = match size {
         ..=128 => 16,
         _ => 1usize << ((size - 1).ilog2() - 2),
     };
     // No text is so long that this goes past what an address can say.
     let size = (size + step - 1) & !(step - 1);
-    Some(if size > LARGEST.size() {
+    if size > LARGEST.size() {
         LARGEST.size()
     } else {
         size
-    })
+    }
 }
 
 /// The block of a text of `len` bytes, or `None` where there is none
@@ -250,6 +257,41 @@ fn eight_digits(n: u32) -> u64 {
     let tens = ((twos * 103) >> 10) & 0x000f_000f_000f_000f;
     let ones = tens | (twos - tens * 10) << 8;
     ones | 0x3030_3030_3030_3030
+}
+
+/// A text of more bytes is made only where there is memory for it, which [`JUDGE`] says.
+static LARGE: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+/// Whether a text may have so many bytes, and whether it needs no memory for that, as one that
+/// gets longer in the block it has.
+static JUDGE: OnceLock<fn(usize, bool) -> bool> = OnceLock::new();
+
+/// From here on whoever puts a text together of parts whose lengths are known ([`Text::of`],
+/// [`Text::with_between`], [`Text::push`]) asks `judge` first if it would have more than `large`
+/// bytes, and makes none where that says no. So a script gets an error, where the process would
+/// end if the allocator had nothing to give. The judge hears how long the text gets, and whether
+/// its block has room for that already. The first who says it is heard.
+pub fn judged_by(large: usize, judge: fn(usize, bool) -> bool) {
+    if JUDGE.set(judge).is_ok() {
+        LARGE.store(large, atomic::Ordering::Relaxed);
+    }
+}
+
+#[inline]
+fn is_large(len: usize) -> bool {
+    len > LARGE.load(atomic::Ordering::Relaxed)
+}
+
+/// Whether a text may have `len` bytes. `fits` says that its block has room for them already.
+#[inline]
+fn may_have(len: usize, fits: bool) -> bool {
+    !is_large(len) || is_judged(len, fits)
+}
+
+#[cold]
+#[inline(never)]
+fn is_judged(len: usize, fits: bool) -> bool {
+    JUDGE.get().is_none_or(|judge| judge(len, fits))
 }
 
 /// How long the text of `parts` is behind one of `had` bytes, and whether all of it is known
@@ -660,15 +702,20 @@ impl Text {
     }
 
     /// The text of `parts`, one after another: how long it is comes first, and then each is
-    /// written once, where it stays. `None` where one of them is, and nothing is made. The
-    /// text is known to be one byte a character where each part is.
+    /// written once, where it stays. `None` where one of them is, or where a text may not get so
+    /// long ([`judged_by`]), and nothing is made. The text is known to be one byte a character
+    /// where each part is.
     ///
     /// # Panics
     ///
     /// Where the parts are others when they are written than when they were measured.
     #[inline]
     pub fn of<'a>(parts: impl Iterator<Item = Option<Part<'a>>> + Clone) -> Option<Text> {
-        let mut blank = Blank::new(measured((0, true), parts.clone())?);
+        let (len, known) = measured((0, true), parts.clone())?;
+        if !may_have(len, false) {
+            return None;
+        }
+        let mut blank = Blank::new((len, known));
         let mut rest = blank.rest();
         rest.parts(parts)?;
         rest.ends_here();
@@ -693,6 +740,9 @@ impl Text {
         let Some(len) = more.and_then(|more| len.checked_add(more)) else {
             too_long()
         };
+        if !may_have(len, false) {
+            return None;
+        }
         let mut blank = Blank::new((len, known && (gaps == 0 || Text::is_one_byte(between))));
         let mut rest = blank.rest();
         for (n, part) in parts.enumerate() {
@@ -745,8 +795,8 @@ impl Text {
     /// the next size. So a text that grows by a little each time is copied a few times in all,
     /// and not each time.
     ///
-    /// `false`, and nothing is changed, where somebody else holds the text too, or where a
-    /// part is `None`.
+    /// `false`, and nothing is changed, where somebody else holds the text too, where a part is
+    /// `None`, or where the text may not get so long ([`judged_by`]).
     ///
     /// # Panics
     ///
@@ -777,7 +827,11 @@ impl Text {
         let Some((len, known)) = measured(before, parts.clone()) else {
             return false;
         };
-        if size_of_block(len) != size_of_block(had) {
+        let fits = size_of_block(len) == size_of_block(had);
+        if !may_have(len, fits) {
+            return false;
+        }
+        if !fits {
             let mut blank = Blank::new((len, known));
             let mut rest = blank.rest();
             rest.put(this.as_bytes());
@@ -813,7 +867,7 @@ impl Text {
         let had = this.len();
         // Two texts that are there are shorter together than an address can say.
         let len = had + more.len();
-        if size_of_block(had).is_none_or(|size| BYTES + len > size) {
+        if BYTES + len > size_of_its_block(had) || is_large(len) {
             return Text::push(this, core::iter::once(Some(Part::Text(more))));
         }
         let known = Text::is_known_one_byte(this) && Text::is_known_one_byte(more);

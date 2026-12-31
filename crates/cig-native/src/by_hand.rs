@@ -349,7 +349,7 @@ pub fn pushes(list: u64, (tag, word): (u8, u64), room: impl FnOnce() -> u64) -> 
     unsafe {
         let len = list.byte_add(block::LIST_LEN).cast::<usize>();
         let n = len.read();
-        let is_full = n >= list.byte_add(block::LIST_ROOM).cast::<usize>().read();
+        let is_full = n >= list.byte_add(block::LIST_ROOM).cast::<u32>().read() as usize;
         let first = match is_full {
             true => room() as usize as *mut u8,
             false => list.byte_add(block::LIST_ITEMS).cast::<*mut u8>().read(),

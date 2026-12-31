@@ -132,11 +132,19 @@ pub(crate) fn rows_to_value(rows: Vec<Vec<String>>, header: bool) -> Value {
     )
 }
 
-fn quote(field: &str, sep: char) -> String {
-    if field.contains(sep) || field.contains('"') || field.contains('\n') || field.contains('\r') {
-        format!("\"{}\"", field.replace('"', "\"\""))
-    } else {
-        field.to_string()
+/// What `out` has from `from` on is a field: it goes into quotes if it has one itself, what
+/// parts two fields, or the end of a line.
+fn quote(out: &mut String, from: usize, sep: char) {
+    let field = out.get(from..).unwrap_or_default();
+    let is_odd = |c: char| matches!(c, '"' | '\n' | '\r') || c == sep;
+    let is_plain = match sep.is_ascii() {
+        true => !field.bytes().any(|b| is_odd(char::from(b))),
+        false => !field.contains(is_odd),
+    };
+    if !is_plain {
+        let field = format!("\"{}\"", field.replace('"', "\"\""));
+        out.truncate(from);
+        out.push_str(&field);
     }
 }
 
@@ -155,26 +163,45 @@ pub(crate) fn rows_to_text(
     };
     let list = list.borrow();
     let mut out = String::new();
+    // How long it may get before somebody asks for memory.
+    let mut most = crate::value::max_alloc();
     let mut columns: Option<Vec<Key>> = None;
+    // A cell's text, and nothing where there is none.
+    let put = |out: &mut String, n: usize, v: Option<&Value>| {
+        if n > 0 {
+            out.push(sep);
+        }
+        let from = out.len();
+        if !v.is_none_or(|v| v.write_display(out)) {
+            return Err(crate::value::too_long(s));
+        }
+        quote(out, from, sep);
+        Ok(())
+    };
     for (n, row) in list.iter().enumerate() {
-        let fields: Vec<String> = match row {
-            Value::List(r) => r.borrow().iter().map(|v| v.display()).collect(),
+        match row {
+            Value::List(r) => {
+                for (n, v) in r.borrow().iter().enumerate() {
+                    put(&mut out, n, Some(v))?;
+                }
+            }
             Value::Map(m) => {
                 let m = m.borrow();
                 let cols = columns.get_or_insert_with(|| m.keys().cloned().collect());
                 if header && n == 0 {
-                    out.push_str(
-                        &cols
-                            .iter()
-                            .map(|c| quote(c, sep))
-                            .collect::<Vec<_>>()
-                            .join(&sep.to_string()),
-                    );
+                    for (n, name) in cols.iter().enumerate() {
+                        if n > 0 {
+                            out.push(sep);
+                        }
+                        let from = out.len();
+                        out.push_str(name);
+                        quote(&mut out, from, sep);
+                    }
                     out.push('\n');
                 }
-                cols.iter()
-                    .map(|c| m.get(c).map(|v| v.display()).unwrap_or_default())
-                    .collect()
+                for (n, name) in cols.iter().enumerate() {
+                    put(&mut out, n, m.get(name))?;
+                }
             }
             other => {
                 return Err(type_error(format!(
@@ -183,17 +210,17 @@ pub(crate) fn rows_to_text(
                 ))
                 .at(s))
             }
-        };
-        out.push_str(
-            &fields
-                .iter()
-                .map(|f| quote(f, sep))
-                .collect::<Vec<_>>()
-                .join(&sep.to_string()),
-        );
+        }
         out.push('\n');
+        if out.len() > most {
+            let next = crate::value::may_go_on(out.len(), None);
+            most = next.ok_or_else(|| crate::value::too_long(s))?;
+        }
     }
-    Ok(out)
+    match crate::value::has_room(out.len() as u128) {
+        true => Ok(out),
+        false => Err(crate::value::too_long(s)),
+    }
 }
 
 fn parse(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
@@ -274,6 +301,47 @@ fn write(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 mod tests {
     use super::*;
 
+    /// A line is its fields, each in quotes if it needs them, whatever stands between two.
+    #[test]
+    fn a_field_goes_into_quotes_where_it_has_to() {
+        let odd = [
+            "",
+            "a",
+            "a,b",
+            "a;b",
+            "é",
+            "aéb",
+            "\"",
+            "say \"no\"",
+            "one\ntwo",
+            "\r",
+            " a ",
+            "0.5",
+        ];
+        let mut cells: Vec<Value> = odd.iter().map(|text| Value::str(*text)).collect();
+        cells.extend([
+            Value::Null,
+            Value::Int(-7),
+            Value::float(2.5),
+            Value::bool(true),
+        ]);
+        cells.push(Value::list(vec![Value::Int(1), Value::str("x, \"y\"")]));
+        for sep in [',', ';', '\t', 'é'] {
+            let field = |v: &Value| {
+                let text = v.display();
+                match text.contains([sep, '"', '\n', '\r']) {
+                    true => format!("\"{}\"", text.replace('"', "\"\"")),
+                    false => text,
+                }
+            };
+            let fields: Vec<String> = cells.iter().map(field).collect();
+            let want = fields.join(&sep.to_string()) + "\n\n";
+            let rows = Value::list(vec![Value::list(cells.clone()), Value::list(vec![])]);
+            let got = rows_to_text(&rows, sep, true, Span::default()).expect("a text");
+            assert_eq!(got, want, "{sep}");
+        }
+    }
+
     #[test]
     fn parses_quotes_and_newlines() {
         let rows = parse_rows(
@@ -287,6 +355,11 @@ mod tests {
 
     #[test]
     fn quoting_round_trips() {
+        let quote = |field: &str, sep| {
+            let mut out = format!("before,{field}");
+            quote(&mut out, "before,".len(), sep);
+            out.split_off("before,".len())
+        };
         assert_eq!(quote("plain", ','), "plain");
         assert_eq!(quote("a,b", ','), "\"a,b\"");
         assert_eq!(quote("q\"q", ','), "\"q\"\"q\"");
