@@ -357,6 +357,57 @@ fn it_is_changed_by_one_or_read_by_any_number() {
     }
 }
 
+/// Holders that functions have are counted by themselves, and everybody who asks for all holders
+/// gets both. There is room for so many. Any more are counted among the others, in whatever order
+/// they come and go.
+#[test]
+fn holders_that_functions_have_are_counted_beside_the_others() {
+    let captured = |map: &Map| Map::captured(map);
+    let goes = |one: Map| {
+        Map::captured_once_less(&one);
+        drop(one);
+    };
+    let of = || match Value::map(Default::default()) {
+        Value::Map(map) => map,
+        _ => unreachable!("a map"),
+    };
+    let map = of();
+    let (one, two) = (captured(&map), captured(&map));
+    assert_eq!((map.at.count().get(), map.at.captured().get()), (1, 2));
+    assert_eq!(Map::strong_count(&map), 3);
+    goes(one);
+    assert_eq!((map.at.count().get(), map.at.captured().get()), (1, 1));
+    goes(two);
+    assert_eq!((map.at.count().get(), map.at.captured().get()), (1, 0));
+
+    let most = usize::from(AMONG_OTHERS) - 1;
+    let mut all: Vec<Map> = (0..most + 5).map(|_| captured(&map)).collect();
+    assert_eq!((map.at.count().get(), map.at.functions()), (6, most));
+    assert_eq!(Map::strong_count(&map), most + 6);
+    let late = all.split_off(10);
+    all.into_iter().for_each(goes);
+    assert_eq!((map.at.count().get(), map.at.functions()), (6, most - 10));
+    late.into_iter().for_each(goes);
+    assert_eq!((map.at.count().get(), map.at.captured().get()), (1, 0));
+
+    // Nobody else holds it any more, and none of the functions is in it.
+    let (one, two) = (captured(&map), captured(&map));
+    drop(map);
+    assert_eq!(
+        (one.at.count().get(), one.at.captured().get()),
+        (2, AMONG_OTHERS)
+    );
+    assert_eq!(Map::strong_count(&one), 2);
+    let three = captured(&one);
+    assert_eq!(
+        (one.at.count().get(), one.at.captured().get()),
+        (3, AMONG_OTHERS)
+    );
+    [two, one].into_iter().for_each(goes);
+    assert_eq!(Map::strong_count(&three), 1);
+    goes(three);
+}
+
 /// Nobody gives a block a state yet. One that has one is read like any other. Whoever
 /// wants to change it comes to the door, by each of the ways there are, and the VM's
 /// loops leave it alone.
