@@ -33,6 +33,11 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A piece of a text is taken with fewer questions** (#388). `t.slice(i, j)` asked twice what kind of
+  thing it was given and how the text counts its characters. Where both ends are whole numbers and
+  the text is known to be one byte a character, it goes straight there: 170 instructions less of 520
+  for a short piece. Json of Are We Fast Yet, which cuts its input into tokens, takes 0.94 of its
+  cycles.
 - **`[0].repeat(n)` works its count out first** (#388). Machine code can make the list with room for
   all of it then, and not a list of one that is made again for the others. It holds for a list with
   one constant in it, where nobody can see which came first. With cig-compile's half a loop that
