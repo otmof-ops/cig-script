@@ -1003,12 +1003,17 @@ fn check(
     Ok(())
 }
 
+#[inline]
 fn u32_at(b: &[u8], at: usize) -> u32 {
-    let mut v = [0u8; 4];
-    for (d, s) in v.iter_mut().zip(b.iter().skip(at)) {
-        *d = *s;
+    let all = b.get(at..).unwrap_or_default();
+    match all.first_chunk() {
+        Some(whole) => u32::from_le_bytes(*whole),
+        // Behind the end there are zeros.
+        None => (0..)
+            .step_by(8)
+            .zip(all)
+            .fold(0, |n, (by, b)| n | u32::from(*b) << by),
     }
-    u32::from_le_bytes(v)
 }
 
 /// An entry's 24 bytes.
