@@ -417,6 +417,12 @@ impl<N: Width> Row<N> {
         self.truncate(0);
     }
 
+    /// The address of the first value's place, for machine code that puts one behind the others
+    /// ([`cig_native::Helpers::make_room`]).
+    pub(crate) fn items_lie_at(&self) -> u64 {
+        self.head.items.as_ptr() as usize as u64
+    }
+
     /// Room for `more` values, and for some that may follow them.
     #[inline(always)]
     pub fn reserve(&mut self, more: usize) {
@@ -1237,6 +1243,33 @@ impl<K: Kind> From<New<K>> for Held<K> {
     }
 }
 
+impl Held<AMap> {
+    /// The address of the value under `key`, which is null where there is none. It's for machine
+    /// code, which asks this in the innermost loops ([`cig_native::Helpers::at_key`]): what
+    /// [`Held::borrow`] and [`get`](crate::shape::Entries::get) say, with no reader counted who
+    /// is gone before anybody can meet him.
+    ///
+    /// `None` where somebody changes the map just now. And where `is_a_method` and a method's
+    /// name may be a key of the map: that has to be looked for first.
+    #[inline(always)]
+    pub fn lies_under(&self, key: &str, is_a_method: bool) -> Option<*const Value> {
+        if self.at.busy().get() < 0 {
+            return None;
+        }
+        // SAFETY: nobody changes the map: that was asked. And nobody begins to while this runs,
+        // since it hashes and compares texts and calls nothing of anybody's. What it gives is
+        // an address. Whoever follows it answers for that.
+        let map = unsafe { &*self.at.part() };
+        if is_a_method && map.may_have_a_methods_name() {
+            return None;
+        }
+        Some(
+            map.get_here(key)
+                .map_or(std::ptr::null(), std::ptr::from_ref),
+        )
+    }
+}
+
 impl<K: Kind> Held<K> {
     /// How many hold it.
     #[inline(always)]
@@ -1440,7 +1473,7 @@ impl<K: Kind> Drop for Held<K> {
 /// `at` is a block nobody holds any more, and nobody else calls this for it.
 #[inline(never)]
 unsafe fn last<K: Kind>(at: At<K>) {
-    let _leave = drops::Leave::new();
+    let _level = drops::Level::new();
     /// Gives the block back when it is dropped, after what was in it: also where that
     /// fails.
     struct Back<K: Kind>(At<K>, Layout);

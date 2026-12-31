@@ -824,10 +824,11 @@ open. A lowering writes to them.
 - **What a run records of itself.** A `steps` is also where a `cig run`
   samples itself (decision 0004): the countdown the fast loop keeps for
   the budget stops one step short of the next sample point as well, each
-  16,381 steps, and the `steps` that reaches it credits one sample to the
-  function on top and to its own pc. A function with four samples in a
-  run is recorded for 256 steps on the general path, and again at each
-  doubling of its samples (decision 0003). What the run found (a bucket
+  16,381 steps, and each 2,039 for the first few hundred. The `steps`
+  that reaches it credits one sample to the function on top and to its
+  own pc, which counts for the steps before it. A function with some
+  8,000 to 16,000 steps in a run is recorded for 256 steps on the general
+  path, and again at each doubling (decision 0003). What the run found (a bucket
   of samples a warm function and a `steps` instruction in one, what its
   sites saw, and what native code left) is kept in the tin for `cig
   cherry warm`. A sample counts no step, and nothing of it is written
@@ -984,7 +985,7 @@ open. A lowering writes to them.
   `R(A+3)`, or jumps to `pc + 1 + sBx` when there is none. A change to
   the collection during the loop does not change what it visits.
   `R(A+1)` is for `iternext` alone: in a loop in which nothing writes to
-  a list it holds the list itself, and no snapshot (decision 0039).
+  that list it holds the list itself, and no snapshot (decision 0039).
   The loop instructions write `R(A+3)` as a plain register: a cell
   there stays with the closures that captured it.
 - **Data.** `getfield`, `getindex`, `setfield`, `setindex`, `insertmap`

@@ -54,7 +54,7 @@ footer         80 bytes, at the body's end
 | 0 | 8 | magic, ASCII `CIGNATV1` |
 | 8 | 4 | format version: `4` |
 | 12 | 4 | architecture: `1` x86-64, `2` aarch64 |
-| 16 | 4 | interface version: `16` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
+| 16 | 4 | interface version: `18` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
 | 20 | 4 | code length |
 | 24 | 4 | entry count |
 | 28 | 4 | site count |
@@ -122,7 +122,7 @@ function it calls is where the call was, and no frame is made for it.
 | offset | size | field |
 |---:|---:|---|
 | 0 | 4 | `within`: the call it is inside of, by its place among the body's calls counted from 1; 0 in the body's own function |
-| 4 | 4 | `pc`: the `callf` or the `call` in that function |
+| 4 | 4 | `pc`: the `callf`, the `call` or the `callm` in that function |
 | 8 | 4 | `func`: the function it calls, by its index in the module |
 | 12 | 4 | zero |
 
@@ -131,6 +131,22 @@ A row is inside of a call that comes before it or of none, and the
 points do. That there is such a call at that pc, and that a frame of the
 function is its registers and nothing beside them, is `cig`'s to check: only
 the module knows.
+
+**At a `callm` it is a builtin that calls.** The row says that the body has the walk of a
+list's `map` or `filter` in place, and the function that the builtin would call for each item.
+Where a `closure` stands in front of the call, with nothing but other `mov`s between them, it's
+the one that this makes, and the body makes no value of it. Else it's one that the call's
+argument may be: the body has asked whether it is, and the register keeps it.
+
+The walk has four registers of its own, behind all those of the function that has the
+`callm`, and the called function's own begin behind those (`layout::WALK_LIST` and what
+follows it): the list that is walked, as it was when the walk began; which item comes next;
+the item that is in hand; and the list that is made, whose one holder this is. A body stops
+in such a walk only inside of the function. The runtime makes a frame of that then, as of any
+call in place, with the function that the register has or a value that it makes now, from the
+registers around. When the function returns, the builtin goes on: what it gave goes where
+`map` or `filter` puts it, the rest of the items get their calls, and the four registers are
+empty.
 
 **There is one encoding of a section.** The writer and the reader apply
 the same rules. What `Section::to_bytes` writes, `Section::parse` reads
@@ -335,7 +351,7 @@ where the stack has room for it.
 
 ## The helpers
 
-There are twenty helper functions a body calls, through its
+There are twenty-five helper functions a body calls, through its
 `ctx.helpers`:
 
 | offset | signature | what |
@@ -362,6 +378,9 @@ There are twenty helper functions a body calls, through its
 | 152 | `let_go(ctx, n, at)` | lets go of the `n` values that lie one behind the other from the address `at` on, and frees what nobody else holds; null lies where one was that owned memory |
 | 160 | `repeated(ctx, times, at) -> u64` | the list that lies at the address `at` has its items `times` times over: the address of its block, which may be another one, or 0 where that isn't done and nothing has changed |
 | 168 | `compares(ctx, how, tag_x, x, tag_y, y) -> u32` | whether two values are equal (`how` 0), or the first is less than the second (1), or no more than it (2): 1 or 0, or 2 where a script has an error there |
+| 176 | `builtin(ctx, which, tags, a, b, c) -> (u64, u64)` | what a builtin or a method gives that looks at nothing but its up to three arguments, which are lent: the tag and the word of the result; or `RAISED`, and the host keeps the error; or `ANOTHER_WAY`, with nothing done |
+| 184 | `at_key(ctx, how, map, key) -> u64` | the address of the value that the map at `map` has under the text at `key`; `NO_KEY` where it has none, and `NOT_BY_KEY` where the runtime can't say. For a write and for `inc` a key that isn't there is made |
+| 192 | `make_room(ctx, list) -> u64` | the list at `list` gets room for one item more, or for many: the address where its items lie from then on. The body puts the new one there and says that there is one more |
 
 **`run` may carry a call.** Where the range holds a `call`, the runtime
 makes it and runs the callee to its return under the body (on frames
