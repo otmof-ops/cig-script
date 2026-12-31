@@ -63,22 +63,22 @@
 use crate::format::{Arch, Body, Entry, Rule, Section, Site, Ty};
 
 /// What each of the bodies here begins with on x86-64: called as another
-/// body calls it (esi has [`CALLED`](crate::layout::CALLED), its highest bit) it does
+/// body calls it, which hands it a record in rcx, it does
 /// nothing and says so ([`REFUSED`](crate::layout::REFUSED)), and whoever called
 /// makes the call. That is right for any function too.
 #[rustfmt::skip]
 const REFUSE_X86_64: [u8; 13] = [
-    0x83, 0xFE, 0x00,                         // cmp esi, 0
-    0x7D, 0x08,                               // jge past the ret
+    0x48, 0x85, 0xC9,                         // test rcx, rcx
+    0x74, 0x08,                               // je past the ret
     0x48, 0xC7, 0xC0, 0xEF, 0xFF, 0xFF, 0xFF, // mov rax, -17
     0xC3,                                     // ret
 ];
 
-/// The same for aarch64, with the resume index in w1.
+/// The same for aarch64, with the record in x3.
 #[rustfmt::skip]
 const REFUSE_AARCH64: [u8; 16] = [
-    0x3F, 0x00, 0x00, 0x71, // cmp w1, #0
-    0x6A, 0x00, 0x00, 0x54, // b.ge past the ret
+    0x7F, 0x00, 0x00, 0xF1, // cmp x3, #0
+    0x60, 0x00, 0x00, 0x54, // b.eq past the ret
     0x00, 0x02, 0x80, 0x92, // mov x0, #-17
     0xC0, 0x03, 0x5F, 0xD6, // ret
 ];
@@ -1028,8 +1028,8 @@ mod tests {
         // What stands in front of it, and of the stopping body.
         #[rustfmt::skip]
         let refuse: [u8; 13] = [
-            0x83, 0xFE, 0x00,
-            0x7D, 0x08,
+            0x48, 0x85, 0xC9,
+            0x74, 0x08,
             0x48, 0xC7, 0xC0, 0xEF, 0xFF, 0xFF, 0xFF,
             0xC3,
         ];
@@ -1038,9 +1038,8 @@ mod tests {
             .chunks_exact(4)
             .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
             .collect();
-        assert_eq!(words, [0x7100_003F, 0x5400_006A, 0x9280_0200, 0xD65F_03C0]);
+        assert_eq!(words, [0xF100_007F, 0x5400_0060, 0x9280_0200, 0xD65F_03C0]);
         assert_eq!(crate::layout::REFUSED, -17_i64 as u64);
-        assert_eq!(crate::layout::CALLED, i32::MIN as u32);
         // The table lies where each body looks for it: at the end of the
         // x86-64 instructions, four bytes after the `lea`'s end; and
         // twelve bytes from the aarch64 `adr`, which is the first word.
@@ -1354,7 +1353,7 @@ mod tests {
             fn captured(&mut self, _up: u32) -> *const u64 {
                 core::ptr::null()
             }
-            fn step_in(&mut self, _ctx: &mut Context) -> bool {
+            fn step_in(&mut self, _ctx: &mut Context, _pc: u32) -> bool {
                 false
             }
             fn step_out(&mut self, _ctx: &mut Context) {}

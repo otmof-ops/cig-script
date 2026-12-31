@@ -36,9 +36,9 @@ use crate::value::Value;
 use cig_bytecode::DecodedInstr;
 #[cfg(test)]
 use cig_native::by_hand;
-#[cfg(test)]
-use cig_native::frames::NEW;
 use cig_native::frames::{signature, Functions};
+#[cfg(test)]
+use cig_native::frames::{Frame, NEW};
 use cig_native::layout;
 use cig_native::{
     op, Code, Context, Exit, Host, InTurn, Placed, Record, Rule, Site, Stop, Tables, Ty, MAX_ARGS,
@@ -151,6 +151,20 @@ pub(crate) struct BodyEntry {
 #[derive(Default)]
 pub(crate) struct Calls {
     each: Vec<Call>,
+    /// The registers of theirs that have a function which nobody has made.
+    late: Vec<Late>,
+    /// The registers of the body's own function that have a cell in the bytecode for the sake of such
+    /// functions alone. Nobody else shares the variable while machine code runs, so it lies in the
+    /// register by itself: out of the cell where the body is entered, and in one where it stops
+    /// ([`Machine::takes_out_of_cells`](super::Machine::takes_out_of_cells)).
+    pub(super) alone: Vec<usize>,
+    /// Where the bytecode of the body's own function has made a function by now that nobody has made
+    /// here, or that shares one of those variables: from behind the `closure`, by its pc, up to the
+    /// call that it's for. The body isn't entered there ([`Calls::is_half_way`]).
+    half_way: Vec<(u32, u32)>,
+    /// The lowest register that one of these calls leaves something in, when it's over: such a
+    /// function can lie from there on, and nobody reads it any more.
+    pub(super) left_from: usize,
     /// How many registers from the body's `R(0)` they reach, and where the
     /// last of their functions' registers start.
     pub(super) regs: usize,
@@ -175,6 +189,36 @@ pub(crate) struct Call {
     pub(super) by: By,
 }
 
+/// A register of a call in place that has a function which nobody has made: in
+/// `each(xs, pack(x) { .. })` that's the one of the argument, and in `each` the one that is called.
+///
+/// Machine code has that function in place where it's called, and what it captured where it lies. So
+/// the register has null in it. The bytecode has the function there from the instruction that puts it
+/// there up to the call, and a body can stop anywhere between the two, at the call as well. So
+/// whoever makes frames puts the function into each register that has it where the frames stand, and
+/// where machine code goes on after that, it's null again ([`Host::step_out`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Late {
+    /// The call in place whose function makes the call, counted from 1; 0 is the body's own.
+    within: u32,
+    /// The pcs of the instruction that puts it there, and of the call. There is one way from the one
+    /// to the other.
+    from: u32,
+    to: u32,
+    pub(super) is: Is,
+    /// The register, counted from the body's `R(0)`.
+    pub(super) register: usize,
+}
+
+/// Where such a function comes from.
+#[derive(Clone, Copy)]
+pub(crate) enum Is {
+    /// The `closure` of this function, right in front of the call.
+    Made(usize),
+    /// A `mov` from this register, counted likewise, which has it: one of the function around.
+    From(usize),
+}
+
 /// Who makes a call that a body has in place.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum By {
@@ -197,6 +241,24 @@ impl By {
 }
 
 impl Calls {
+    /// Another stretch of [`Calls::half_way`], and the lowest register that the call at its end leaves
+    /// something in.
+    pub(super) fn add_half_way(&mut self, (from, to): (u32, u32), first: usize) {
+        self.left_from = match self.half_way.is_empty() {
+            true => first,
+            false => self.left_from.min(first),
+        };
+        self.half_way.push((from, to));
+    }
+
+    /// Whether the bytecode at `pc` of the body's own function has a function already that shares a
+    /// variable with it which the body takes for its own, or that isn't there for it.
+    fn is_half_way(&self, pc: u32) -> bool {
+        self.half_way
+            .iter()
+            .any(|(from, to)| *from < pc && pc <= *to)
+    }
+
     /// The call the body names `within` ([`Context::within`]).
     #[inline]
     pub(super) fn call(&self, within: u32) -> Option<Call> {
@@ -238,6 +300,58 @@ impl Calls {
         Some(())
     }
 
+    /// Call `call` has a function that nobody has made in register `a` of the function that it's
+    /// made in: the instruction that puts it there, at `pc`, is a `closure` of a function, or a `mov`
+    /// from another register there.
+    pub(super) fn add_late(&mut self, call: u32, (pc, a): (u32, u32), is: Is) -> Option<()> {
+        let of = self.call(call)?;
+        let around = match of.within {
+            0 => 0,
+            within => self.call(within)?.first,
+        };
+        let register = around.checked_add(a as usize)?;
+        let is = match is {
+            Is::Made(func) => Is::Made(func),
+            Is::From(from) => Is::From(around.checked_add(from)?),
+        };
+        // It's one of its arguments, or the function itself.
+        (register >= of.first || register == of.holds).then_some(())?;
+        // (And it's in front of the call.)
+        (pc < of.pc).then_some(())?;
+        self.late.push(Late {
+            within: of.within,
+            from: pc,
+            to: of.pc,
+            is,
+            register,
+        });
+        Some(())
+    }
+
+    /// Whether nobody has made the function that the `closure` at `pc` of the body's own function makes.
+    pub(super) fn is_late_at(&self, pc: u32) -> bool {
+        let mut all = self.late.iter();
+        all.any(|late| (late.within, late.from) == (0, pc) && matches!(late.is, Is::Made(_)))
+    }
+
+    /// The registers of call `within` (0 is the body's own function) that have a function which
+    /// nobody has made, where that one stands at `pc`. One that's handed on comes behind the one
+    /// that it's from.
+    pub(super) fn late(&self, within: u32, pc: u32) -> impl Iterator<Item = Late> + '_ {
+        let is_there = move |late: &&Late| late.within == within && late.from < pc && pc <= late.to;
+        self.late.iter().filter(is_there).copied()
+    }
+
+    /// The call at `pc` of the function of call `within` (0 is the body's own), if that has only
+    /// one in place there.
+    pub(super) fn only_at(&self, within: u32, pc: u32) -> Option<&Call> {
+        let mut all = self
+            .each
+            .iter()
+            .filter(|call| (call.within, call.pc) == (within, pc));
+        all.next().filter(|_| all.next().is_none())
+    }
+
     /// How many calls call `within` is in, itself among them.
     fn nested(&self, within: u32) -> usize {
         let around = |within: &u32| self.call(*within).map(|call| call.within);
@@ -247,8 +361,7 @@ impl Calls {
     }
 
     /// The call of `func` at `pc` of the function the body is in, `within`.
-    #[cfg(test)]
-    fn at(&self, within: u32, pc: u32, func: usize) -> Option<u32> {
+    pub(super) fn at(&self, within: u32, pc: u32, func: usize) -> Option<u32> {
         let it = (within, pc, func);
         let at = self
             .each
@@ -1037,6 +1150,11 @@ impl Native {
         if body.share.get() != self.slice.get() {
             return;
         }
+        // Nobody asks whether there is room for the registers of a call.
+        let regs = body.calls().map_or(0, |calls| calls.regs);
+        if regs >= layout::REGISTERS as usize {
+            return;
+        }
         let code = match &self.code {
             Some(code) => code.address(body.code_index),
             None => {
@@ -1158,11 +1276,15 @@ impl Native {
         native
     }
 
-    /// The tests' [`Native`] with one body, for function `func`, whose tables
-    /// say that it has `calls` in place.
+    /// The tests' [`Native`] with one body, for function `func`, that is entered at `pcs`. Its
+    /// tables say that it has `calls` in place.
     #[cfg(test)]
-    pub(crate) fn for_tests_with_calls(funcs: usize, func: usize, calls: &[Placed]) -> Native {
-        let mut native = Native::for_tests_resuming_at(funcs, func, &[0]);
+    pub(crate) fn for_tests_with_calls(
+        funcs: usize,
+        (func, pcs): (usize, &[u32]),
+        calls: &[Placed],
+    ) -> Native {
+        let mut native = Native::for_tests_resuming_at(funcs, func, pcs);
         if let Some(Some(row)) = native.raw.get_mut(func) {
             row.calls = calls.to_vec();
         }
@@ -1511,6 +1633,17 @@ impl Native {
         why.map(|(_, why)| why.clone())
     }
 
+    /// No body runs, since the system has no room for the registers it would run on. That's
+    /// said once.
+    #[cold]
+    pub(super) fn has_no_room(&self) {
+        let mut unloaded = self.unloaded.borrow_mut();
+        let no_room = (0, crate::native::Unused::NoRoom);
+        if !unloaded.contains(&no_room) {
+            unloaded.push(no_room);
+        }
+    }
+
     /// The first reason a part of this code did not load, where a call came
     /// to one that did not: a function's body, or else the entries' unit.
     pub(crate) fn first_unloaded(&self) -> Option<crate::native::Unused> {
@@ -1570,6 +1703,12 @@ impl Native {
                         self.unloaded.borrow_mut().push((func, why));
                         return None;
                     };
+                    // No compiler has a way in there, and none is taken from one that does.
+                    for (at, pc) in pcs.iter().enumerate() {
+                        if calls.is_half_way(*pc) {
+                            body.close_at(at);
+                        }
+                    }
                     body.calls = Some(Box::new(calls));
                 }
                 body.give(self.slice.get());
@@ -1631,21 +1770,23 @@ impl Native {
         &self,
         body: &BodyEntry,
         at: u32,
+        result: &mut Value,
         ctx: &mut Context,
         host: &mut H,
-    ) -> Stop {
+    ) -> u64 {
         debug_assert!(self.holds(body), "a body is entered in the build it is of");
+        let none = Stop::Defect(0).bits();
         match self.own.get(body.code_index).and_then(OnceCell::get) {
-            Some(own) => own.enter(0, at, ctx, host).unwrap_or(Stop::Defect(0)),
+            Some(own) => own.enter_frame(0, at, result, ctx, host).unwrap_or(none),
             None => {
                 #[cfg(test)]
                 {
-                    self.enter_body(body, at, ctx, host)
+                    self.enter_body(body, at, result, ctx, host)
                 }
                 #[cfg(not(test))]
                 {
-                    let _ = (at, ctx, host);
-                    Stop::Defect(0)
+                    let _ = (at, result, ctx, host);
+                    none
                 }
             }
         }
@@ -1668,212 +1809,216 @@ impl Native {
         &self,
         body: &BodyEntry,
         at: u32,
+        result: &mut Value,
         ctx: &mut Context,
         host: &mut H,
-    ) -> Option<Stop> {
+    ) -> Option<u64> {
         let own = self.own.get(body.code_index).and_then(OnceCell::get)?;
-        Some(own.enter(0, at, ctx, host).unwrap_or(Stop::Defect(0)))
+        let bits = own.enter_frame(0, at, result, ctx, host);
+        Some(bits.unwrap_or(Stop::Defect(0).bits()))
     }
 
     /// Enter `body` at resume index `at`: machine code when a section
     /// is mapped; a body of an entry of the native cache in its own
-    /// code; or a plain-Rust body (test-only) otherwise. Returns the
-    /// stop the body stopped with. A stop's bits that are no stop come
-    /// back as [`Stop::Defect`]`(0)`.
+    /// code; or a plain-Rust body (test-only) otherwise. Returns what the
+    /// body gave back ([`Code::enter_frame`]): the bits of a stop, or of the return of its
+    /// function, and `result` has what that gives. Bits that are neither are for the
+    /// caller to take for [`Stop::Defect`]`(0)`.
     #[inline]
     pub(crate) fn enter_body<H: Host<Value = Value>>(
+        &self,
+        body: &BodyEntry,
+        at: u32,
+        result: &mut Value,
+        ctx: &mut Context,
+        host: &mut H,
+    ) -> u64 {
+        debug_assert!(self.holds(body), "a body is entered in the build it is of");
+        let bits = match &self.code {
+            Some(code) => code.enter_frame(body.code_index, at, result, ctx, host),
+            // A body of an entry: its own code, loaded when a frame
+            // of its function was first on top, where it is alone.
+            None => self.enter_own(body, at, result, ctx, host),
+        };
+        #[cfg(test)]
+        let bits = match &self.code {
+            None => bits.or_else(|| Some(self.enter_plain(body, at, ctx, host).bits())),
+            Some(_) => bits,
+        };
+        bits.unwrap_or(Stop::Defect(0).bits())
+    }
+
+    /// Test-only body: the interpreter runs everything, again
+    /// from wherever `run` stops inside the function's range.
+    /// Every pc is a resume point for the driver; one call of
+    /// `host.run` from the entered pc covers the function.
+    #[cfg(test)]
+    fn enter_plain<H: Host<Value = Value>>(
         &self,
         body: &BodyEntry,
         at: u32,
         ctx: &mut Context,
         host: &mut H,
     ) -> Stop {
-        debug_assert!(self.holds(body), "a body is entered in the build it is of");
-        match &self.code {
-            Some(code) => code
-                .enter(body.code_index, at, ctx, host)
-                .unwrap_or(Stop::Defect(0)),
-            None => {
-                // A body of an entry: its own code, loaded when a frame
-                // of its function was first on top, where it is alone.
-                if let Some(stop) = self.enter_own(body, at, ctx, host) {
-                    return stop;
-                }
-                // Test-only body: the interpreter runs everything, again
-                // from wherever `run` stops inside the function's range.
-                // Every pc is a resume point for the driver; one call of
-                // `host.run` from the entered pc covers the function.
-                #[cfg(test)]
-                {
-                    if let Some(pc) = DEFECT.with(Cell::take) {
-                        return Stop::Defect(pc);
-                    }
-                    let pc = body.pair(at).map_or(0, |pair| pair.pc);
-                    // Steps a body's machine code would have counted
-                    // by the time it is where a test says.
-                    if let Some((here, steps, once)) = OWN_AT.with(Cell::get) {
-                        if here == pc {
-                            ctx.steps_left -= steps;
-                            if once {
-                                OWN_AT.with(|c| c.set(None));
-                            }
-                        }
-                    }
-                    // A held guess that fails at a landing: the body
-                    // leaves `At` the pc it was entered at with nothing
-                    // run, and sets the mark when the test has it set.
-                    if let Some((here, mark)) = LEAVE_AT.with(Cell::get) {
-                        if here == pc {
-                            if mark {
-                                ctx.flags |= Context::LEFT_ON_A_GUESS;
-                            }
-                            return Stop::At(pc);
-                        }
-                    }
-                    // A held guess that fails after work of the body's
-                    // own: the interpreter runs up to the pc the body
-                    // leaves at, the steps are counted after that (the
-                    // host took none of them: they are in the context
-                    // when the body returns), and the mark is set.
-                    if let Some((from, to, steps)) = RUN_AND_LEAVE.with(Cell::get) {
-                        if from == pc {
-                            let stop = host.run(ctx, pc, to);
-                            if stop == Stop::At(to) {
-                                ctx.steps_left -= steps;
-                                ctx.flags |= Context::LEFT_ON_A_GUESS;
-                            }
-                            return stop;
-                        }
-                    }
-                    // What a test has its body ask the host for.
-                    if let Some((here, ask, next)) = ASK_AT.with(Cell::get) {
-                        let asked_here =
-                            ASK_IN.with(Cell::get).is_none_or(|f| f == body.code_index);
-                        if asked_here && pc <= here {
-                            // The interpreter runs up to the
-                            // instruction, the host is asked in its
-                            // place, and the interpreter runs the rest
-                            // from where that leaves the bytecode.
-                            let stop = match pc < here {
-                                true => host.run(ctx, pc, here),
-                                false => Stop::At(here),
-                            };
-                            if stop != Stop::At(here) {
-                                return stop;
-                            }
-                            let done = match ask {
-                                Ask::Push(list, value, dst) => host.push(ctx, list, value, dst),
-                                Ask::Copy(dst, src) => host.copy(ctx, dst, src),
-                                Ask::Clear(reg) => host.clear(ctx, reg),
-                                Ask::Take(dst) => {
-                                    let value = HANDED.with(|h| h.borrow().clone());
-                                    host.take(ctx, dst, value.expect("a value to take"))
-                                }
-                                Ask::Quick => {
-                                    // Steps a body's machine code
-                                    // would have counted by now.
-                                    ctx.steps_left -= ASK_STEPS.with(Cell::get);
-                                    let ways = ctx.ways;
-                                    let answer = host.quick(ctx, here);
-                                    QUICK.with(|q| q.set(Some(answer)));
-                                    if ctx.ways != ways {
-                                        NEW_WAYS.with(|n| n.set(n.get() + 1));
-                                    }
-                                    match answer {
-                                        1 => true,
-                                        2 => return Stop::Raised(here),
-                                        _ => false,
-                                    }
-                                }
-                                Ask::Look => {
-                                    let found = HANDED.with(|h| {
-                                        host.look(ctx, h.borrow().as_ref().expect("a value"))
-                                    });
-                                    let given = match found {
-                                        cig_native::Item::Neither => None,
-                                        found => Some((ctx.left, ctx.right, found as usize)),
-                                    };
-                                    VIEW.with(|v| v.set(Some(given)));
-                                    false
-                                }
-                                Ask::Builtin(which, dst) => {
-                                    let args = HANDED.with(|h| match &*h.borrow() {
-                                        Some(Value::List(args)) => args.borrow().to_vec(),
-                                        _ => Vec::new(),
-                                    });
-                                    ctx.steps_left -= ASK_STEPS.with(Cell::get);
-                                    match host.builtin(which, &args) {
-                                        cig_native::Came::Back(value) => host.take(ctx, dst, value),
-                                        cig_native::Came::Raised => return Stop::Raised(here),
-                                        cig_native::Came::AnotherWay => false,
-                                    }
-                                }
-                                Ask::Captured(up) => {
-                                    let at = host.captured(up);
-                                    // The test compares addresses, and reads
-                                    // nothing by this one.
-                                    CAPTURED.with(|c| c.set(Some(at as usize)));
-                                    false
-                                }
-                                Ask::CapturedIn(reg, up) => {
-                                    let at = host.captured_in(reg, up);
-                                    CAPTURED.with(|c| c.set(Some(at as usize)));
-                                    false
-                                }
-                                Ask::Fields(reg) => {
-                                    let given = host.fields(ctx, reg).then_some((
-                                        ctx.left,
-                                        ctx.right,
-                                        by_hand::sites(ctx, body.code_index) as usize,
-                                    ));
-                                    VIEW.with(|v| v.set(Some(given)));
-                                    false
-                                }
-                            };
-                            let from = if done { next } else { here };
-                            return host.run(ctx, from, body.code_len());
-                        }
-                    }
-                    if let Some(mut placing) = PLACING.with(|p| p.borrow().clone()) {
-                        placing.calling = CALLING.with(|c| c.borrow().clone());
-                        return placing.body(body, pc, ctx, host);
-                    }
-                    if let Some(calling) = CALLING.with(|c| c.borrow().clone()) {
-                        return calling.body(body.code_index, pc, ctx, host);
-                    }
-                    if THROUGH_AGAIN.with(Cell::get) {
-                        // One instruction, as a guess that failed.
-                        return host.again(ctx, pc);
-                    }
-                    if THROUGH_QUICK.with(Cell::get) {
-                        // One instruction, by the host's `quick` where it
-                        // runs it: what machine code asks for, and goes on
-                        // after, at the next instruction.
-                        return match host.quick(ctx, pc) {
-                            1 => {
-                                QUICK_RAN.with(|n| n.set(n.get() + 1));
-                                Stop::At(body.next_after(pc))
-                            }
-                            2 => Stop::Raised(pc),
-                            _ => host.run(ctx, pc, pc.saturating_add(1)),
-                        };
-                    }
-                    if GOES_ON.with(Cell::get) {
-                        return body.goes_on(pc, ctx, host);
-                    }
-                    let to = match ONE_AT_A_TIME.with(Cell::get) {
-                        true => pc.saturating_add(1),
-                        false => body.code_len(),
-                    };
-                    host.run(ctx, pc, to)
-                }
-                #[cfg(not(test))]
-                {
-                    let _ = (body, at, ctx, host);
-                    Stop::Defect(0)
+        if let Some(pc) = DEFECT.with(Cell::take) {
+            return Stop::Defect(pc);
+        }
+        let pc = body.pair(at).map_or(0, |pair| pair.pc);
+        // Steps a body's machine code would have counted
+        // by the time it is where a test says.
+        if let Some((here, steps, once)) = OWN_AT.with(Cell::get) {
+            if here == pc {
+                ctx.steps_left -= steps;
+                if once {
+                    OWN_AT.with(|c| c.set(None));
                 }
             }
         }
+        // A held guess that fails at a landing: the body
+        // leaves `At` the pc it was entered at with nothing
+        // run, and sets the mark when the test has it set.
+        if let Some((here, mark)) = LEAVE_AT.with(Cell::get) {
+            if here == pc {
+                if mark {
+                    ctx.flags |= Context::LEFT_ON_A_GUESS;
+                }
+                return Stop::At(pc);
+            }
+        }
+        // A held guess that fails after work of the body's
+        // own: the interpreter runs up to the pc the body
+        // leaves at, the steps are counted after that (the
+        // host took none of them: they are in the context
+        // when the body returns), and the mark is set.
+        if let Some((from, to, steps)) = RUN_AND_LEAVE.with(Cell::get) {
+            if from == pc {
+                let stop = host.run(ctx, pc, to);
+                if stop == Stop::At(to) {
+                    ctx.steps_left -= steps;
+                    ctx.flags |= Context::LEFT_ON_A_GUESS;
+                }
+                return stop;
+            }
+        }
+        // What a test has its body ask the host for.
+        if let Some((here, ask, next)) = ASK_AT.with(Cell::get) {
+            let asked_here = ASK_IN.with(Cell::get).is_none_or(|f| f == body.code_index);
+            if asked_here && pc <= here {
+                // The interpreter runs up to the
+                // instruction, the host is asked in its
+                // place, and the interpreter runs the rest
+                // from where that leaves the bytecode.
+                let stop = match pc < here {
+                    true => host.run(ctx, pc, here),
+                    false => Stop::At(here),
+                };
+                if stop != Stop::At(here) {
+                    return stop;
+                }
+                let done = match ask {
+                    Ask::Push(list, value, dst) => host.push(ctx, list, value, dst),
+                    Ask::Copy(dst, src) => host.copy(ctx, dst, src),
+                    Ask::Clear(reg) => host.clear(ctx, reg),
+                    Ask::Take(dst) => {
+                        let value = HANDED.with(|h| h.borrow().clone());
+                        host.take(ctx, dst, value.expect("a value to take"))
+                    }
+                    Ask::Quick => {
+                        // Steps a body's machine code
+                        // would have counted by now.
+                        ctx.steps_left -= ASK_STEPS.with(Cell::get);
+                        let ways = ctx.ways;
+                        let answer = host.quick(ctx, here);
+                        QUICK.with(|q| q.set(Some(answer)));
+                        if ctx.ways != ways {
+                            NEW_WAYS.with(|n| n.set(n.get() + 1));
+                        }
+                        match answer {
+                            1 => true,
+                            2 => return Stop::Raised(here),
+                            _ => false,
+                        }
+                    }
+                    Ask::Look => {
+                        let found =
+                            HANDED.with(|h| host.look(ctx, h.borrow().as_ref().expect("a value")));
+                        let given = match found {
+                            cig_native::Item::Neither => None,
+                            found => Some((ctx.left, ctx.right, found as usize)),
+                        };
+                        VIEW.with(|v| v.set(Some(given)));
+                        false
+                    }
+                    Ask::Builtin(which, dst) => {
+                        let args = HANDED.with(|h| match &*h.borrow() {
+                            Some(Value::List(args)) => args.borrow().to_vec(),
+                            _ => Vec::new(),
+                        });
+                        ctx.steps_left -= ASK_STEPS.with(Cell::get);
+                        match host.builtin(which, &args) {
+                            cig_native::Came::Back(value) => host.take(ctx, dst, value),
+                            cig_native::Came::Raised => return Stop::Raised(here),
+                            cig_native::Came::AnotherWay => false,
+                        }
+                    }
+                    Ask::Captured(up) => {
+                        let at = host.captured(up);
+                        // The test compares addresses, and reads
+                        // nothing by this one.
+                        CAPTURED.with(|c| c.set(Some(at as usize)));
+                        false
+                    }
+                    Ask::CapturedIn(reg, up) => {
+                        let at = host.captured_in(reg, up);
+                        CAPTURED.with(|c| c.set(Some(at as usize)));
+                        false
+                    }
+                    Ask::Fields(reg) => {
+                        let given = host.fields(ctx, reg).then_some((
+                            ctx.left,
+                            ctx.right,
+                            by_hand::sites(ctx, body.code_index) as usize,
+                        ));
+                        VIEW.with(|v| v.set(Some(given)));
+                        false
+                    }
+                };
+                let from = if done { next } else { here };
+                return host.run(ctx, from, body.code_len());
+            }
+        }
+        if let Some(mut placing) = PLACING.with(|p| p.borrow().clone()) {
+            placing.calling = CALLING.with(|c| c.borrow().clone());
+            return placing.body(body, pc, ctx, host);
+        }
+        if let Some(calling) = CALLING.with(|c| c.borrow().clone()) {
+            return calling.body(body.code_index, pc, ctx, host);
+        }
+        if THROUGH_AGAIN.with(Cell::get) {
+            // One instruction, as a guess that failed.
+            return host.again(ctx, pc);
+        }
+        if THROUGH_QUICK.with(Cell::get) {
+            // One instruction, by the host's `quick` where it
+            // runs it: what machine code asks for, and goes on
+            // after, at the next instruction.
+            return match host.quick(ctx, pc) {
+                1 => {
+                    QUICK_RAN.with(|n| n.set(n.get() + 1));
+                    Stop::At(body.next_after(pc))
+                }
+                2 => Stop::Raised(pc),
+                _ => host.run(ctx, pc, pc.saturating_add(1)),
+            };
+        }
+        if GOES_ON.with(Cell::get) {
+            return body.goes_on(pc, ctx, host);
+        }
+        let to = match ONE_AT_A_TIME.with(Cell::get) {
+            true => pc.saturating_add(1),
+            false => body.code_len(),
+        };
+        host.run(ctx, pc, to)
     }
 
     /// [`Native::enter_body`] as machine code enters the body of a function it
@@ -1891,11 +2036,11 @@ impl Native {
     ) -> u64 {
         #[cfg(test)]
         if let Some(calling) = CALLING.with(|c| c.borrow().clone()) {
-            let r0 = ctx.frame;
+            let (r0, top) = (ctx.frame, ctx.top);
             let lent = by_hand::lends(args);
-            let marks = on.begins(ctx);
-            let (bits, gives) = calling.called(body.code_index, (r0, marks), lent, ctx, host);
-            on.is_over(ctx, bits);
+            let record = on.begins(ctx, by_hand::tags(&lent));
+            let (bits, gives) = calling.called(body.code_index, (r0, record), lent, ctx, host);
+            cig_native::loader::is_back(ctx, (r0, top), record, bits);
             by_hand::asks(ctx, host);
             let way = match bits {
                 _ if layout::returned(bits).is_some() => {
@@ -2490,13 +2635,13 @@ impl Calling {
                 c.set(counts);
             });
         };
-        let (what, gives) = self.called(callee, (r0, NEW | pc), args, ctx, host);
+        let record = Record::Its(NEW | pc).begins(ctx, by_hand::tags(&args));
+        let (what, gives) = self.called(callee, (r0, record), args, ctx, host);
         match what {
             _ if layout::returned(what).is_some() => {
                 count(0);
                 by_hand::comes_out(ctx, around.len());
-                // The registers may lie elsewhere than before the call.
-                ctx.frame = ctx.frame.wrapping_sub(far);
+                ctx.frame = own;
                 by_hand::holds_again(ctx, first, takes, &args);
                 by_hand::lets_go(ctx, host, first..first + takes);
                 by_hand::gets(ctx, host, below, gives);
@@ -2532,7 +2677,7 @@ impl Calling {
     fn called<H: Host>(
         &self,
         func: usize,
-        (r0, marks): (*mut u8, u32),
+        (r0, record): (*mut u8, *mut Frame),
         args: by_hand::Arguments,
         ctx: &mut Context,
         host: &mut H,
@@ -2542,9 +2687,10 @@ impl Calling {
         let of = of.expect("a function that was entered");
         let functions = &self.program().functions;
         let is_expected = REFUSES.with(Cell::get) != Some(args[0].0);
-        if !is_expected || !by_hand::enters(ctx, functions, func, (r0, of.reg_count), marks) {
+        if !is_expected || !by_hand::enters(ctx, functions, func, r0, record) {
             return (layout::REFUSED, none);
         }
+        let is_by_a_body = by_hand::is_by_a_body(record);
         for reg in (0..args.len()).chain(of.arity..of.reg_count) {
             let is_empty = reg >= of.reg_count || by_hand::is_null_now(r0, reg);
             assert!(is_empty, "something is left in R{reg} of fn {func}");
@@ -2581,9 +2727,9 @@ impl Calling {
                 // And reads what its closure captured where that lies.
                 Op::GETUP => {
                     let ups = of.upvalues(self.program(), func);
-                    let closure = match marks {
-                        0 => ours,
-                        _ => by_hand::closure_below(ctx),
+                    let closure = match is_by_a_body {
+                        false => ours,
+                        true => by_hand::closure_below(ctx),
                     };
                     if by_hand::getup(ctx, closure, d.a as usize, (d.b_u as usize, ups)) {
                         pc += d.width;
@@ -2835,7 +2981,8 @@ impl Placing {
     /// body stops at.
     fn body<H: Host>(&self, entry: &BodyEntry, pc: u32, ctx: &mut Context, host: &mut H) -> Stop {
         assert_eq!(ctx.within, 0, "a body is entered in its own function");
-        if let Some(stop) = self.at(entry, pc, ctx, host) {
+        let call = self.at(entry, pc, ctx, host);
+        if let Some(stop) = call.or_else(|| self.leaves_out(entry, pc, ctx, host)) {
             return stop;
         }
         match self.one(entry.code_index, pc, false, ctx, host) {
@@ -2844,6 +2991,33 @@ impl Placing {
                 call.unwrap_or(Stop::At(next))
             }
             stop => stop,
+        }
+    }
+
+    /// What the body does at a `closure` of its own whose function nobody wants but a call in place
+    /// ([`Late`]): the register has null, and the body goes on up to that call and into it. `None`
+    /// at any other instruction.
+    fn leaves_out<H: Host>(
+        &self,
+        entry: &BodyEntry,
+        pc: u32,
+        ctx: &mut Context,
+        host: &mut H,
+    ) -> Option<Stop> {
+        let d = self.instr(entry.code_index, pc)?;
+        let mut now = pc + d.width;
+        let is_it = |late: &Late| late.from == pc && matches!(late.is, Is::Made(_));
+        entry.calls()?.late(0, now).find(is_it)?;
+        assert!(d.op == Op::CLOSURE && host.clear(ctx, d.a));
+        loop {
+            if let Some(stop) = self.at(entry, now, ctx, host) {
+                return Some(stop);
+            }
+            match self.one(entry.code_index, now, false, ctx, host) {
+                Stop::At(next) if next != now => now = next,
+                // Whoever goes on makes it, and does what is behind it again.
+                _ => return Some(Stop::At(pc)),
+            }
         }
     }
 
@@ -2874,6 +3048,13 @@ impl Placing {
                 break Stop::At(now);
             }
             done += 1;
+            // A `mov` that hands on a function which nobody has made hands on null.
+            let hands_on = |late: Late| late.from == now && matches!(late.is, Is::From(_));
+            if calls.late(within, now + d.width).any(hands_on) {
+                assert!(host.clear(ctx, first + d.a));
+                now += d.width;
+                continue;
+            }
             if d.op == Op::RET && here.by.is_a_builtin() {
                 let of = (entry.code_index, within);
                 match self.gives_the_walk(calls, of, first + d.a, ctx, host) {
@@ -2920,6 +3101,15 @@ impl Placing {
                 // Nothing goes on here: the bytecode has the frames.
                 break stop;
             }
+            // Null is in every register again that had such a function for the VM's sake.
+            let mut at = Some((within, now));
+            while let Some((within, pc)) = at {
+                for late in calls.late(within, pc) {
+                    let (tag, _) = by_hand::holds(ctx.frame, late.register);
+                    assert_eq!(tag, cig_native::value::NULL, "call {within} at {pc}");
+                }
+                at = calls.call(within).map(|call| (call.within, call.pc));
+            }
             ctx.within = 0;
             // The context is the body's own: as a helper leaves it that is
             // asked for nothing there. (Steps that a call of the body's own
@@ -2957,8 +3147,9 @@ impl Placing {
         let mut at = within;
         while let Some(call) = calls.call(at) {
             // A frame of a call through a value holds the closure, which is the
-            // runtime's to make.
-            if call.by == By::Value {
+            // runtime's to make. If nobody has made that one, the call's row says who it is.
+            let is_its = |late: Late| late.register == call.holds;
+            if call.by == By::Value && !calls.late(call.within, call.pc).any(is_its) {
                 return None;
             }
             around.insert(0, call.pc);
@@ -2984,8 +3175,16 @@ impl Placing {
         let first = calls.call(within).map_or(0, |call| call.first as u32);
         let func = match d.op {
             Op::CALLF => d.c as usize,
-            // Whatever the register holds is what is called.
-            Op::CALL => host.which(first + d.a).checked_sub(1)? as usize,
+            // Whatever the register holds is what is called. If nobody made that one, its row
+            // says who it is.
+            Op::CALL => {
+                let reg = first + d.a;
+                let mut late = calls.late(within, pc);
+                match late.any(|late| late.register == reg as usize) {
+                    true => calls.only_at(within, pc)?.func,
+                    false => host.which(reg).checked_sub(1)? as usize,
+                }
+            }
             Op::CALLM => {
                 let of = self.program.as_deref()?.funcs.get(caller)?;
                 match super::again::written_in(of, d) {
@@ -3143,7 +3342,7 @@ impl Placing {
             Some(of) if whole && !quick && !ONE_AT_A_TIME.with(Cell::get) => of.code.len() as u32,
             _ => next,
         };
-        assert!(!inside || host.step_in(ctx));
+        assert!(!inside || host.step_in(ctx, pc));
         if inside {
             // The context says after that where the registers of the call in place are.
             assert_eq!(host.run(ctx, pc, pc), Stop::At(pc));
