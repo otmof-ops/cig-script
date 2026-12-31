@@ -1,26 +1,9 @@
 [
-  {
-    "name": "walks21-cig",
-    "repository": "cig-script",
-    "commit": "8df3635df061bb4cc2f8d7a3a776a5a558260d44",
-    "bins": "cig",
-    "trained": true,
-    "layouts": {
-      "plain": [],
-      "n32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5"
-      ],
-      "l64": [
-        "-Cllvm-args=-align-loops=64"
-      ],
-      "n16-l32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=4",
-        "-Cllvm-args=-align-loops=32"
-      ],
-      "n32-l64": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5",
-        "-Cllvm-args=-align-loops=64"
-      ]
+    {
+        "name": "calls21p",
+        "repository": "cig-compile",
+        "commit": "79b38dff1c5e72090f39da585e351114d5a5b4fd",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
     }
-  }
 ]
