@@ -1376,3 +1376,21 @@ fn any_history_leaves_the_blocks_that_somebody_holds() {
         }
     }
 }
+
+/// Nobody looks for a key in a map that somebody changes just now.
+#[test]
+fn a_map_that_is_being_changed_is_not_looked_into() {
+    let Value::Map(map) = Value::map(Default::default()) else {
+        panic!("no map");
+    };
+    map.borrow_mut().insert("customer".into(), Value::Int(7));
+    let found = || map.lies_under("customer", false);
+    let at_once = || map.lies_at_once_under("customer", false);
+    let at = found().expect("nobody changes it");
+    assert!(!at.is_null());
+    assert_eq!(at_once(), Ok(at));
+    let changes = map.borrow_mut();
+    assert_eq!((found(), at_once()), (None, Err(0)));
+    drop(changes);
+    assert_eq!((found(), at_once()), (Some(at), Ok(at)));
+}

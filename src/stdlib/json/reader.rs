@@ -66,6 +66,7 @@ pub(super) fn read(text: &str) -> Result<Value, Stuck> {
     // (There is none the first time, and none while the thread ends.)
     let kept = READER.try_with(Cell::take).ok().flatten();
     let mut reader = kept.unwrap_or_default();
+    reader.ways.begin();
     let read = reader.all(text).map_err(|at| Stuck {
         at,
         inside: match reader.open.get(reader.deep).map(|open| open.way) {
@@ -243,6 +244,36 @@ fn add_and_grow(open: &mut Open, value: Value, ways: &mut Ways) {
     }
 }
 
+/// The values of the map `open`, the first of them at `at`, for as long as each is a scalar and the
+/// text goes on behind it as it did behind the last one there. Gives the one behind which it goes
+/// on otherwise, and where that is; and nothing where a list or a map begins, or no JSON.
+///
+/// Most of a text is read in here. It's a function by itself so that nothing else the reader has to
+/// remember takes a register from it.
+#[inline(never)]
+fn scalars(
+    open: &mut Open,
+    ways: &mut Ways,
+    text: &str,
+    mut at: usize,
+    spare: &mut String,
+) -> (Option<Value>, usize) {
+    let mut way = open.way;
+    let last = loop {
+        let Some(value) = scalar(text, &mut at, spare) else {
+            break None;
+        };
+        let Some((next, long)) = ways.goes_on(way, text.as_bytes(), at) else {
+            break Some(value);
+        };
+        add(open, value, ways);
+        way = next;
+        at += long;
+    };
+    open.way = way;
+    (last, at)
+}
+
 /// So many values there is room for where nobody knows how many will come: what a list has room for
 /// that got its first item.
 const FEW: usize = 4;
@@ -313,27 +344,24 @@ impl Reader {
                     at += 1;
                 }
             } else if open.way < TEXT {
-                loop {
-                    let Some(value) = scalar(text, &mut at, &mut self.spare) else {
-                        break Step::Enter;
-                    };
-                    add(open, value, &mut self.ways);
-                    if let Some((way, long)) = self.ways.goes_on(open.way, bytes, at) {
-                        open.way = way;
-                        at += long;
-                        continue;
-                    }
-                    let after = blanks(bytes, at);
-                    match bytes.get(after) {
-                        Some(b',') => {
-                            at = self.key(text, at, blanks(bytes, after + 1))?;
-                            continue 'next;
+                let last;
+                (last, at) = scalars(open, &mut self.ways, text, at, &mut self.spare);
+                match last {
+                    None => Step::Enter,
+                    Some(value) => {
+                        add(open, value, &mut self.ways);
+                        let after = blanks(bytes, at);
+                        match bytes.get(after) {
+                            Some(b',') => {
+                                at = self.key(text, at, blanks(bytes, after + 1))?;
+                                continue 'next;
+                            }
+                            Some(b'}') => {
+                                at = after;
+                                Step::EndOfMap
+                            }
+                            _ => return Err(after),
                         }
-                        Some(b'}') => {
-                            at = after;
-                            break Step::EndOfMap;
-                        }
-                        _ => return Err(after),
                     }
                 }
             } else {
@@ -433,7 +461,10 @@ impl Reader {
         let there = self.ways.get(place).ok_or(*at)?;
         // As many values as the one it repeats has, or the last one at this place.
         let (is_row, room) = match &like {
-            Some(like) => (like.borrow().is_row(), like.borrow().len().min(ROOM)),
+            Some(like) => {
+                let room = like.borrow().len() + usize::from(there.spare);
+                (like.borrow().is_row(), room.min(ROOM))
+            }
             None => (true, there.values.into()),
         };
         // It most likely begins as the last one at this place.
@@ -703,7 +734,7 @@ impl Reader {
         if way >= TEXT {
             return self.own_map(values, way, like);
         }
-        self.ways.fit_map(&mut values, open.place);
+        self.ways.fit_map(&mut values, open.place, way);
         if let Some(like) = &like {
             // The first of them asks for its shape when a second one repeats it.
             if like.borrow().is_unasked() {

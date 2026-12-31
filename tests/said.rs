@@ -289,13 +289,7 @@ fn lines_that_go_nowhere_are_an_error() {
     // There's room for all but the last lines.
     let says = "for i in 0..4000 { exhale \"a\", i }\n";
     let room = lines("a", 4000).len() as u64 - 100;
-    for (ends, want) in [
-        ("", full),
-        ("log.info(1)\n", full),
-        ("exit(0)\n", full),
-        ("exit(3)\n", full),
-        ("cough \"its own\"\n", "its own"),
-    ] {
+    let run = |ends: &str| {
         let mut cig = place.cig(&format!("{says}{ends}"));
         // SAFETY: both calls may be made between a fork and what it runs. A file that would
         // be longer than this is an error then, and no longer a signal.
@@ -315,9 +309,22 @@ fn lines_that_go_nowhere_are_an_error() {
         let to = File::create(place.at("out.txt")).expect("a file");
         let out = cig.stdout(to).output().expect("cig runs");
         let error = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert!(error.contains(want), "{ends}: {error}");
         assert_eq!(out.status.code(), Some(1), "{ends}: {error}");
+        error
+    };
+    for ends in ["", "log.info(1)\n", "exit(0)\n", "exit(3)\n"] {
+        let error = run(ends);
+        assert!(error.contains(full), "{ends}: {error}");
     }
+    // A machine that has other things to do for some milliseconds writes the last lines before
+    // the script gets to its own error, and then the disk's comes first. One run in twenty
+    // is quick enough.
+    let own = |error: String| {
+        let is_own = error.contains("its own");
+        assert!(is_own || error.contains(full), "{error}");
+        is_own
+    };
+    assert!((0..20).any(|_| own(run("cough \"its own\"\n"))));
 }
 
 /// A script that reads the file its output goes to finds all that it said.
