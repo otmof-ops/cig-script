@@ -21,6 +21,15 @@ It went unnoticed because the programs we measure make their own data. We found 
 - **Objects that come after one another in a list** are too. The parser compares an object's keys with those of the one before it anyway, to share the strings. When all of them agree, the new object takes the other's shape and asks nobody. When they don't, it asks for its own.
 - **A caught error** has the same three keys each time, four with a thrown value, and the shape of the error before it. (Since 2026-12-28. Until then it asked like the next kind, and its keys were put in one by one.)
 - **Any other map of data** (a document that is one object, a result of a builtin) asks for its shape the first time a script names a field of it.
+- **An object like one that has asked** has the shape from the start (since 2026-12-31). The parser remembers the keys of the objects that it has read, from one text to the next, and the maps that came with the same keys share one list of them. When one of those gets its shape, the list says so. So where a script parses a thousand lines one by one and reads a field of each, the first alone has to ask.
+- **A record that takes another in** (`defaults.merge(options)`) is a record still (since 2026-12-31). `merge` puts the keys of the other map in one by one, as `m[k] = v` does. That makes no shape, so where the tree didn't lead yet the merged map had none, and it counted as one that had asked. Every one made in that place was a dictionary for good, in machine code and on the interpreter. Now such a map asks when a script names a field of it, as a map of data does and under the same limits. The next one follows the tree to that shape while it's merged.
+
+  Two programs, the second build over the first, both quick builds made alike and not as they ship. The one goes over 500 lines ten times, each parsed by itself. In the other a function takes options over its defaults and reads them in a loop over 18 words:
+
+  | | with machine code | on the interpreter |
+  |---|---:|---:|
+  | records out of lines: instructions, cycles | 0.81, 0.87 | 0.88, 0.91 |
+  | options over defaults: instructions, cycles | 0.27, 0.29 | 0.86, 0.88 |
 
 A map asks once. One that's used as a dictionary, whose keys come and go, loses its shape with the first key taken out and doesn't walk the tree again.
 
