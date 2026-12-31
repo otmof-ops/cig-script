@@ -72,6 +72,22 @@ Six designs before this one fell to a program each:
 
 The functions of a script's top level hold its globals. In a process that ends with the run nobody takes those apart, as before. In one that goes on (an embedding, a test that runs many scripts) they go with the interpreter, unless the host still has a value that leads there.
 
+### 7. An object goes with its last holder
+
+(Since 31 December 2026.) The ring that most programs make is an object with its functions: `self.get = pack() => self.n`. An object with two of them took two entries among what is looked at again, and a search of its own. That was half of all the instructions that it took from its `{}` to its end.
+
+Now a map counts the functions that captured it by themselves (`held.rs`, `captured_once_more`). They aren't in the count of its holders. So that one comes to nothing as soon as nobody but functions has the object, and that is when somebody looks at it (`only_functions_hold`): one pass over its fields says how many of the functions are in there that nobody else has. If those are all, nobody can ask for the object again. The functions go, and it goes with them.
+
+- **If somebody has one of the functions still,** nothing goes: a method that was handed on, a callback that outlives its object, another object that knows this one. The functions are counted among the others from then on, so an object is asked once. What holds itself then is found as in sections 1 to 5. Each function is remembered when it is made, as before.
+- **Whoever asks how many hold a map gets both counts** (`Held::strong_count`), since that is how one asks whether somebody else can see it.
+- **Native code asks nothing new.** Where a thing has other holders it counts one less by itself, and it hands the last one to the runtime. That is where the functions are asked for.
+- **A function that runs is held.** Its frame has it. In native code a function can run in the place of its call and has no frame. But before a register lets go of something there, whatever was lent from it gets a holder of its own, and so does the function. The pass finds a function that somebody else has then, and leaves the object alone.
+- **A map of more than 32 fields is a table, and nobody goes through that for this.** It is found as before. So the pass looks at 32 values at most.
+- **There is room for 65,534 functions over one map.** Any more are counted among the others, and that map is found as before, too.
+- **Nobody sees the moment.** The ring used to go at a later look, and goes at once now. No kind of value does anything when it goes but give its memory back: none is a file, a process or a lock.
+
+@RINGS@
+
 ## Why this is no garbage collector
 
 The rule is deterministic cleanup by counting references, with no tracing collector, and it stands. Nothing walks the heap, nothing runs on a timer or by how much memory there is, and nothing pauses a script for longer than some two thousand values take. The same script looks at the same things at the same places on every run.

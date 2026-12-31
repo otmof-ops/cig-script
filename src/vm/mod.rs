@@ -88,7 +88,7 @@ use crate::interp::{
 use crate::shape::{self, Entries};
 use crate::syntax::ast::BinOp;
 use crate::syntax::span::Span;
-use crate::value::{takes_items, text_of, Builtin, FnBody, Function, List, Text, Value};
+use crate::value::{takes_items, text_of, Builtin, FnBody, Function, List, Map, Text, Value};
 use cig_bytecode::opcode::{note, Fmt};
 use cig_bytecode::quiet::Takes;
 use cig_bytecode::{
@@ -827,6 +827,11 @@ impl Captures {
 impl Drop for Captures {
     #[inline(always)]
     fn drop(&mut self) {
+        for captured in self.all() {
+            if let Capture::Value(Value::Map(map)) = captured {
+                Map::captured_once_less(map);
+            }
+        }
         if !crate::drops::enter() {
             crate::drops::later_all(&mut self.0);
         }
@@ -5654,6 +5659,9 @@ impl<T: Tier> Machine<'_, T> {
         let captures = Captures::of(&of.upvalues, |u| {
             let c = self.capture(base, u);
             may_be_held |= matches!(&c, Capture::Value(Value::Map(_) | Value::List(_)));
+            if let Capture::Value(Value::Map(map)) = &c {
+                Map::captured_once_more(map);
+            }
             c
         });
         let f = Value::Func(room.with(Function {

@@ -63,6 +63,15 @@
 //! On the VM it goes through a cell, and that is remembered the same two ways,
 //! or else through a list or a map that a closure captured, and that closure
 //! is remembered when it is made.
+//!
+//! # An object and its functions
+//!
+//! That is the ring that most programs make, and none of this is needed to find it. A
+//! map counts the functions that captured it by themselves, so it knows when nobody else
+//! holds it (`held.rs`, `only_functions_hold`). If those functions are all in the map, and
+//! nobody has one of them, it all goes at that moment. The functions were remembered when
+//! they were made all the same, for the longer ways. They are gone when their turn comes,
+//! which takes no look.
 
 use crate::interp::env::{Env, NameHasher, Scope};
 use crate::value::{FnBody, Function, List, Map, Value};
@@ -383,6 +392,20 @@ pub(crate) fn later(thing: Thing, values: usize) {
 pub(crate) fn is_made(f: &Rc<Function>) {
     let (known, values) = (Rc::downgrade(f), values_captured(f));
     look_if(|later| later.comes(known, values));
+}
+
+/// How often the functions among `values` captured the map at `address`: those that nobody has
+/// but `values`.
+pub(crate) fn captured_by(values: &[Value], address: usize) -> usize {
+    let is_it = |c: &&Capture| match c {
+        Capture::Value(Value::Map(map)) => Map::address(map) == address,
+        _ => false,
+    };
+    let of = |v: &Value| match v {
+        Value::Func(f) if Rc::strong_count(f) == 1 => captures_of(f).iter().filter(is_it).count(),
+        _ => 0,
+    };
+    values.iter().map(of).sum()
 }
 
 /// How many values of a list or a map a glance goes through.
