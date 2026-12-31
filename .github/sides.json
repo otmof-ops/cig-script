@@ -1,32 +1,8 @@
 [
   {
-    "name": "s53-i20",
+    "name": "s54-ask",
     "repository": "cig-script",
-    "commit": "9588fd16b37b2f56a9bb71e9e88277a633c26a1b",
-    "bins": "cig",
-    "trained": true,
-    "layouts": {
-      "plain": [],
-      "n32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5"
-      ],
-      "l64": [
-        "-Cllvm-args=-align-loops=64"
-      ],
-      "n16-l32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=4",
-        "-Cllvm-args=-align-loops=32"
-      ],
-      "n32-l64": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5",
-        "-Cllvm-args=-align-loops=64"
-      ]
-    }
-  },
-  {
-    "name": "s53-flat7",
-    "repository": "cig-script",
-    "commit": "56da5416d8bdf11a6e828b2f8b2d97f37f74acd4",
+    "commit": "cdac0de64383475de7dc9a1a10823b61f091f650",
     "bins": "cig",
     "trained": true,
     "layouts": {
