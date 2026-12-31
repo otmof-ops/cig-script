@@ -5,7 +5,8 @@
 //! comes of it is held to the tree-walker's, which makes each call by itself. Which way the
 //! calls went is asked of a counter: an output can't say it.
 
-use super::super::again::{ANOTHER, WAYS};
+use super::super::again::{ANOTHER, WALKED_ON, WAYS};
+use super::super::native::PLACED;
 use super::super::native::REFUSES;
 use super::*;
 
@@ -98,30 +99,33 @@ fn asked(f: &str, call: &str, n: usize) -> String {
     )
 }
 
+/// Of each four one in a build that isn't optimized, which is some twenty times slower.
+fn some<T>(all: impl Iterator<Item = T>) -> impl Iterator<Item = T> {
+    all.step_by(if cfg!(debug_assertions) { 4 } else { 1 })
+}
+
 #[test]
 fn what_a_builtin_makes_of_its_calls_is_what_single_calls_make() {
     super::super::stack_starts_here(2 << 20);
     // Each function by `map` and by one of the others in turn, and by all of them where it says
-    // something of its own to each: what's true, an error, a list that changes, an end. And of
-    // each four a build takes one that isn't optimized, which is twenty times slower.
-    let each = if cfg!(debug_assertions) { 4 } else { 1 };
+    // something of its own to each: what's true, an error, a list that changes, an end.
     let others = BUILTINS.iter().skip(1);
-    for (f, other) in FUNCTIONS.iter().zip(others.cycle()).step_by(each) {
+    for (f, other) in some(FUNCTIONS.iter().zip(others.cycle())) {
         script_agrees_under_bodies(&asked(f, BUILTINS[0], 5), 0);
         script_agrees_under_bodies(&asked(f, other, 5), 0);
     }
     let all = ["x > 5", "10 / (x - 3)", "xs.pop()", "exit(3)"];
-    for f in FUNCTIONS
-        .iter()
-        .filter(|f| all.iter().any(|own| f.contains(own)))
-        .step_by(each)
-    {
+    let of_all = |f: &&&str| all.iter().any(|own| f.contains(own));
+    for f in some(FUNCTIONS.iter().filter(of_all)) {
         for call in BUILTINS {
             script_agrees_under_bodies(&asked(f, call, 5), 0);
         }
     }
-    // The lengths at which something changes: none, one, and a list with memory of its own.
-    for f in FUNCTIONS.iter().step_by(5 * each) {
+    // The lengths at which something changes: none, one, and a list with memory of its own. (One
+    // that walks the list again for each item would make 64,000 calls of the last.)
+    let walks_again = |f: &&&str| f.contains("xs.map(f)");
+    let others = FUNCTIONS.iter().filter(|f| !walks_again(f));
+    for f in some(others.step_by(5)) {
         for n in [0, 1, 40] {
             script_agrees_under_bodies(&asked(f, BUILTINS[0], n), 0);
         }
@@ -177,7 +181,7 @@ fn a_reduction_gives_what_the_last_call_gave_to_the_next() {
         "pull f(acc) { snuff acc }",
     ] {
         for from in ["0", "[]", "\"s\"", "null"] {
-            for n in [0, 1, 6, 40] {
+            for n in some([6, 0, 1, 40].into_iter()) {
                 let call = format!("xs.reduce(f, {from})");
                 script_agrees_under_bodies(&asked(f, &call, n), 0);
             }
@@ -202,7 +206,8 @@ fn a_budget_ends_the_calls_at_the_step_it_ended_them_at() {
         let whole = ends(0);
         let budget = (1..4000).find(|budget| ends(*budget) == whole);
         let budget = budget.expect("it ends within so many steps");
-        for budget in (1..=budget).filter(|at| at % 3 == 0 || budget - at < 12) {
+        let near_the_end = |at: &u64| at % 3 == 0 || budget - at < 12;
+        for budget in some((1..=budget).filter(near_the_end)) {
             script_agrees_under_bodies(&src, budget);
         }
     }
@@ -303,7 +308,7 @@ fn a_call_that_a_body_gives_back_is_the_bytecodes() {
     ] {
         let src = format!("{f}\nexhale [1, 2, \"a\", 3, \"b\", \"c\", 4, 5].map(f)\n");
         let before = WAYS.with(std::cell::Cell::get);
-        for budget in (0..60).chain([1000]) {
+        for budget in some((0..60).chain([1000])) {
             script_agrees_under_bodies(&src, budget);
         }
         let after = WAYS.with(std::cell::Cell::get);
@@ -384,4 +389,193 @@ fn walks_inside_one_another_have_registers_of_their_own() {
         .expect("a thread")
         .join()
         .expect("it ends");
+}
+
+/// Functions that are written in the call: a body may have those in place, with the whole
+/// walk. `k` is the parameter of the function around, and `xs` is not its own.
+const LITERALS: &[&str] = &[
+    "pack(x) => x * 2 + 1",
+    "pack(x) => x > 5",
+    "pack(x) => x",
+    "pack(x) => null",
+    "pack(x) => [x, \"t${x}\"]",
+    "pack(x) { x = x * 2; x += k; snuff x }",
+    "pack(x) => x + k",
+    "pack(x) { if x > 90 { snuff x }; if x % 2 == 0 { snuff x + 1 }; snuff null }",
+    // It calls others, a builtin, and another that it is written in.
+    "pack(x) => g(x) + g(x + k)",
+    "pack(x) => str(x).len() + x",
+    "pack(x) => xs.filter(pack(y) => y > x).len()",
+    "pack(x) => xs.map(pack(y) => y * x + k).filter(pack(z) => z % 3 == 0).len()",
+    // A call in the last place, of a function and of a builtin: the second gives back by itself.
+    "pack(x) { stick h = g; snuff h(x) }",
+    "pack(x) { stick h = str; snuff h(x) }",
+    // What it does stays done, and is done once: also to the list that is walked.
+    "pack(x) { seen.push(x); snuff seen.len() }",
+    "pack(x) { if xs.len() < 12 { xs.push(x + 100) }; snuff x > 3 }",
+    "pack(x) { if xs.len() > 0 { xs.remove(0) }; snuff x }",
+    // An error in the first call, in one in the middle, in what it calls; and an end.
+    "pack(x) => x + null",
+    "pack(x) => 10 / (x - 6)",
+    "pack(x) { if x == 6 { cough \"six ${seen.len()}\" }; seen.push(x); snuff x }",
+    "pack(x) => g(x - 10)",
+    "pack(x) { if x == 6 { exit(3) }; exhale x; snuff x }",
+    // A loop of its own, and a `try` of its own that takes what is raised in there.
+    "pack(x) { roll s = 0; for i in 0..x { s += i }; snuff s }",
+    "pack(x) { try { snuff 10 / (x - 6) } ashtray e { snuff 0 } }",
+    "pack(x) { roll y = x; try { y = g(x - 10) } ashtray e { y = k } finally { x = [y] }; snuff x }",
+    // Not for a body: too many arguments, and a cell.
+    "pack(x, y) => x",
+    "pack(x) { roll y = x; stick add = pack() { y += 1 }; add(); snuff y }",
+];
+
+/// A script that hands `f` to `builtin` where it is written: in a function, in a loop, in a
+/// `try` and in what a function gives back, for a list of `n` items.
+fn written(f: &str, builtin: &str, n: usize) -> String {
+    format!(
+        "stick xs = (0..{n}).map(pack(i) => (i * 7 + 3) % 11)\nroll seen = []\n\
+         pull g(x) {{ snuff 60 / (x + 4) }}\n\
+         pull gives(k) {{ stick a = [xs.{builtin}({f}), k]; stick b = xs.{builtin}({f}); \
+         snuff [b, a, xs.{builtin}({f}).len()] }}\n\
+         pull turns(k) {{ roll all = []; for i in 0..3 {{ stick l = xs.{builtin}({f}); \
+         all.push(l.len() + i) }}; snuff all }}\n\
+         pull tries(k) {{ roll l = [k]; try {{ l = [xs.{builtin}({f}), k] }} ashtray e {{ \
+         snuff [e.message, l, k] }}; snuff l }}\n\
+         exhale tries(2)\nexhale str(gives(1)) + \"!\", seen, xs\nexhale turns(3), seen, xs\n"
+    )
+}
+
+/// A body that has a builtin's walk in place may stop at any instruction of the function in
+/// there. The function goes on from that very instruction, and the builtin behind it.
+#[test]
+fn a_walk_in_place_is_gone_on_with_where_the_body_stopped() {
+    super::super::stack_starts_here(2 << 20);
+    let before = (WALKED_ON.get(), PLACED.get());
+    for f in some(LITERALS.iter()) {
+        for builtin in ["map", "filter"] {
+            script_agrees_under_bodies(&written(f, builtin, 5), 0);
+        }
+    }
+    let (walks, placed) = (WALKED_ON.get() - before.0, PLACED.get());
+    assert!(walks > 300, "{walks} walks went on");
+    assert!(
+        placed.0 > before.1 .0 && placed.1 > before.1 .1,
+        "{placed:?}"
+    );
+    for f in some(LITERALS.iter().step_by(3)) {
+        for n in [0, 1, 40] {
+            script_agrees_under_bodies(&written(f, "map", n), 0);
+        }
+    }
+}
+
+/// The script of [`written`] where `f` has a name: each function around makes it, and hands
+/// it on by that.
+fn by_name(f: &str, builtin: &str, n: usize) -> String {
+    let src = written("f", builtin, n);
+    let named = src.replace("(k) { ", &format!("(k) {{ stick f = {f}; "));
+    assert_eq!(named.matches("stick f = ").count(), 3, "{named}");
+    named
+}
+
+/// A function that has a name lies in a register. The body asks which one it is, and whoever
+/// makes a frame of it takes it from there.
+#[test]
+fn a_walk_in_place_with_a_function_by_its_name_goes_on_the_same() {
+    super::super::stack_starts_here(2 << 20);
+    let before = WALKED_ON.get();
+    for f in some(LITERALS.iter()) {
+        for builtin in ["map", "filter"] {
+            script_agrees_under_bodies(&by_name(f, builtin, 5), 0);
+        }
+    }
+    let walks = WALKED_ON.get() - before;
+    assert!(walks > 100, "{walks} walks went on");
+    // One of the top level's, which the functions around captured; a builtin; one that a map
+    // has; and a variable that gets another function on the way.
+    for f in ["g", "str", "{f: g}.f", "[g, pack(x) => [x, k]][k % 2]"] {
+        script_agrees_under_bodies(&written(f, "map", 5), 0);
+    }
+    let changes = "pull g(x) { snuff x + 1 }\npull all(xs, k) { roll f = g; roll out = []; \
+                   for i in 0..4 { out.push(xs.map(f)); if i == k { f = pack(x) => [x, i] } }; \
+                   snuff out }\nexhale all([1, 2, 3], 1), all([], 0), all([5], 9)\n";
+    script_agrees_under_bodies(changes, 0);
+}
+
+/// A function may end in a tail call. That of a builtin returns by the general way, and what it
+/// gives goes to the walk as well. (The lowering makes a call and a return of it, so the one in
+/// here is put in by hand.)
+#[test]
+fn a_walk_in_place_gets_what_a_tail_call_gives() {
+    super::super::stack_starts_here(2 << 20);
+    let src = "pull all(xs, hs) { snuff xs.map(pack(x) { stick h = hs[x % 2]; snuff h(x) }) }\n\
+               exhale all([1, 2, 3, 4], [str, pack(x) => [x]]), all([6, 5], [str, str])\n";
+    let ast = crate::syntax::parse(src).expect("parses");
+    let bytes = crate::lower::module_bytes(&ast, "t.cig").unwrap_or_else(|_| panic!("lowers"));
+    let mut m = cig_bytecode::parse_module(&bytes).expect("a module");
+    let f = &mut m.main.children[0].children[0];
+    let (_, code) = cig_bytecode::instr::decode_table(&f.instrs).expect("it decodes");
+    let call = code.iter().flatten().find(|d| d.op == Op::CALL);
+    let call = *call.expect("a call");
+    f.instrs[call.pc as usize] = abc(Op::TAILCALL, call.a as u8, call.b_u as u8, 0);
+    let (want, before) = (walked(src, 0), WALKED_ON.get());
+    for style in styles() {
+        let got = in_style(style, || {
+            super::super::stack_starts_here(2 << 20);
+            let p = program(&m);
+            p.attach_test_bodies_for_every_pc();
+            let buf = Buf::default();
+            let mut i = interp();
+            i.out = Box::new(buf.clone());
+            let r = run_script(&mut i, &p).err();
+            (buf.text(), ending(r, i.exit_requested))
+        });
+        assert_eq!(got, want, "{}", style.0);
+    }
+    let walks = WALKED_ON.get() - before;
+    assert!(walks > 5, "{walks} walks went on");
+}
+
+/// The steps are counted where they were, whoever makes the calls: in the body, in the frame
+/// that goes on, or in the builtin behind it.
+#[test]
+fn a_walk_in_place_ends_at_the_step_the_builtin_ends_at() {
+    super::super::stack_starts_here(2 << 20);
+    for src in [
+        written("pack(x) { x = x * 2; x += k; snuff x }", "map", 3),
+        by_name(
+            "pack(x) { if x % 2 == 0 { snuff g(x) }; snuff k }",
+            "map",
+            3,
+        ),
+    ] {
+        let ends = |budget| walked(&src, budget);
+        let whole = ends(0);
+        let budget = (1..4000).find(|budget| ends(*budget) == whole);
+        let budget = budget.expect("it ends within so many steps");
+        let near_the_end = |at: &u64| at % 4 == 0 || budget - at < 9;
+        for budget in some((1..=budget).filter(near_the_end)) {
+            script_agrees_under_bodies(&src, budget);
+        }
+    }
+}
+
+/// Only a list has such a `map`. A map may have a function of its own under that name, and
+/// anything else has none.
+#[test]
+fn a_call_that_is_no_builtins_is_not_a_walk() {
+    for of in [
+        "{map: pack(f) => f(20) + 1}",
+        "\"text\"",
+        "null",
+        "[]",
+        "{a: 1}",
+        "7",
+    ] {
+        let src = format!(
+            "pull all(of, k) {{ snuff of.map(pack(x) => x + k) }}\n\
+             exhale all([1, 2], 3)\nexhale all({of}, 4)\nexhale \"behind\"\n"
+        );
+        script_agrees_under_bodies(&src, 0);
+    }
 }
