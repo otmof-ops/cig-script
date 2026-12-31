@@ -151,7 +151,7 @@ pub struct Interp {
     pub script_path: Option<std::path::PathBuf>,
     /// The bytecode VM's register vectors, kept between two runs of it
     /// (each callback from a builtin into a compiled function is one).
-    pub(crate) vm_regs: Option<crate::vm::Regs>,
+    pub(crate) vm_regs: Vec<crate::vm::Regs>,
     /// Registers for the functions that builtins call back.
     pub(crate) vm_windows: crate::vm::Windows,
     /// The process ends when this interpreter's run is over
@@ -253,7 +253,7 @@ impl Interp {
             chain_stack: Vec::new(),
             recs: Vec::new(),
             script_path: None,
-            vm_regs: None,
+            vm_regs: Vec::new(),
             vm_windows: Default::default(),
             last: false,
             recordings: None,
