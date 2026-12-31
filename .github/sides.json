@@ -1,16 +1,9 @@
 [
-  {
-    "name": "x10-cig-base",
-    "repository": "cig-script",
-    "commit": "c146bd25e9c9860061806cc45667a52db34ec921",
-    "bins": "cig",
-    "trained": false
-  },
-  {
-    "name": "x10-cig-pieces",
-    "repository": "cig-script",
-    "commit": "2c01d19f3b162c24411ba808e0cdbcddcf3e5025",
-    "bins": "cig",
-    "trained": false
-  }
+    {
+        "name": "x10-pair-begin",
+        "repository": "cig-compile",
+        "commit": "263907483974e1a1355f066c3fba4cfd1ffca379",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
+    }
 ]
