@@ -1,8 +1,8 @@
 [
     {
-        "name": "rings-pair-64",
+        "name": "i20-pair",
         "repository": "cig-compile",
-        "commit": "02f08efedc39d034e6504959bbc076d1ee6c43d3",
+        "commit": "1c1d9e2b13d2bbf6071556feaa5cd7475209343e",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
