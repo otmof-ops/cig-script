@@ -24,6 +24,7 @@
 //! where the stack has room for that many ([`has_room`]).
 
 use super::{Lines, Word};
+#[cfg(test)]
 use cig_bytecode::opcode::Op;
 
 use crate::diagnostics::{internal, Diagnostic};
@@ -84,43 +85,13 @@ pub(crate) struct Between {
     pub(super) words: Box<[Word]>,
 }
 
-/// A frame on the bytecode of `code` comes to a way in in every turn of every
-/// loop it can be in, whatever the turn does: from the first instruction of
-/// each loop on, the bytecode meets one of `pcs` before anything is asked that
-/// can go two ways inside the loop.
-///
-/// So a body with this can be left at any step, or not be used for a while, and
-/// no frame is on its bytecode for more than a turn because of it.
-pub(super) fn comes_back(code: &[Option<DecodedInstr>], pcs: &[u32]) -> bool {
-    let loops = code.iter().flatten().filter_map(|d| {
-        let first = super::jump_target(d)?;
-        (first <= d.pc as usize).then_some((first, d.pc as usize))
-    });
-    let met = |(first, last): (usize, usize)| {
-        let mut pc = first;
-        while pc <= last {
-            if pcs.binary_search(&(pc as u32)).is_ok() {
-                return true;
-            }
-            let Some(Some(d)) = code.get(pc) else {
-                return false;
-            };
-            // A jump out of the loop ends its turns; one inside it may go
-            // round a way in, and one that always jumps is not followed.
-            let inside = super::jump_target(d).is_some_and(|to| (first..=last).contains(&to));
-            if inside
-                || matches!(
-                    d.op,
-                    Op::JMP | Op::LOOP | Op::RET | Op::TAILCALL | Op::THROW
-                )
-            {
-                return false;
-            }
-            pc += d.width as usize;
-        }
-        false
-    };
-    loops.into_iter().all(met)
+/// There is a body: one value of a byte. The cell that a function's body is found in says by
+/// the others that nobody has asked for it, or that there is none. Without them it would take
+/// 64 bytes more.
+#[repr(u8)]
+#[derive(Clone, Copy)]
+enum There {
+    Is = 1,
 }
 
 /// One function's body as the VM finds it: where it lies in [`Code`], the
@@ -162,11 +133,11 @@ pub(crate) struct BodyEntry {
     before: Cell<u64>,
     /// The steps its machine code is given at a time: a [`SLICE`], a trial's
     /// turn, none while it is off for one, or [`WHOLE`] for no end but the
-    /// budget's, which is all there is for one that does not come back.
+    /// budget's. The code of a run has a way in at each of its loops
+    /// ([`cig_native::INTERFACE`]), so it can be left at any step: the frame is
+    /// back within a turn, or the loop is the bytecode's anyway.
     share: Cell<u32>,
-    /// It has a way in at each of its loops ([`comes_back`]): only such a body
-    /// is given less than the whole budget.
-    comes_back: bool,
+    _there: There,
     /// A trial of the run found the bytecode the faster ([`BodyEntry::close`]).
     given_up: Cell<bool>,
     /// The calls that its machine code left to the VM to make.
@@ -199,8 +170,30 @@ pub(crate) struct Call {
     /// The function it calls, and that one's `R(0)`, counted from the body's.
     pub(super) func: usize,
     pub(super) first: usize,
-    /// It is a `call`: of the function the register below that one holds.
-    pub(super) through: bool,
+    /// The register that has the function that is called, if one has it.
+    pub(super) holds: usize,
+    pub(super) by: By,
+}
+
+/// Who makes a call that a body has in place.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum By {
+    /// A `callf`, which names the function.
+    Name,
+    /// A `call`, of the function that the register below its own holds.
+    Value,
+    /// A builtin, in a `callm`: for one item of a list after another, a function that is
+    /// written there ([`layout::WALK_LIST`]).
+    Builtin,
+    /// The same of a function that the register behind the `callm`'s `R(A)` holds.
+    Handed,
+}
+
+impl By {
+    /// Whether it's a builtin that makes the call.
+    pub(super) fn is_a_builtin(self) -> bool {
+        matches!(self, By::Builtin | By::Handed)
+    }
 }
 
 impl Calls {
@@ -212,25 +205,32 @@ impl Calls {
 
     /// The call `placed` is one of these, after the ones that are there: its
     /// function has `regs` registers, and the instruction its `a` and its
-    /// width, and calls `through` a value or not.
+    /// width. The function that the call is in has `own` registers.
     pub(super) fn add(
         &mut self,
         placed: Placed,
-        (a, width, through): (u32, u32, bool),
-        regs: usize,
+        (a, width, by): (u32, u32, By),
+        (own, regs): (usize, usize),
     ) -> Option<()> {
         let around = match placed.within {
             0 => 0,
             within => self.call(within)?.first,
         };
-        let first = around.checked_add(a as usize)?.checked_add(1)?;
+        let first = match by.is_a_builtin() {
+            true => own.checked_add(layout::WALK_FIRST as usize)?,
+            false => (a as usize).checked_add(1)?,
+        };
+        let first = around.checked_add(first)?;
+        // It's the register of a call's result, or a builtin's argument.
+        let holds = (a as usize).checked_add(usize::from(by == By::Handed))?;
         self.each.push(Call {
             within: placed.within,
             pc: placed.pc,
             after: placed.pc.checked_add(width)? as usize,
             func: placed.func as usize,
             first,
-            through,
+            holds: around.checked_add(holds)?,
+            by,
         });
         self.regs = self.regs.max(first.checked_add(regs)?);
         self.last = self.last.max(first);
@@ -370,7 +370,7 @@ impl BodyEntry {
             pairs: pcs.iter().map(pair_at).collect(),
             before: Cell::new(0),
             share: Cell::new(WHOLE),
-            comes_back: comes_back(lines.code, pcs),
+            _there: There::Is,
             given_up: Cell::new(false),
             carried: Cell::new(0),
             calls: None,
@@ -475,12 +475,19 @@ impl BodyEntry {
         }
     }
 
-    /// Give its machine code `steps` at a time from here on, where the body can
-    /// be left at any of them.
+    /// What the body's machine code is given where it is entered, and the count at which that is
+    /// used up, whatever it has the interpreter run in between.
+    #[inline(always)]
+    pub(super) fn share_of(&self, interp: &Interp) -> (i64, u64) {
+        let given = self.given(budget_for(interp)).max(0) as u64;
+        let steps = interp.steps();
+        let until = steps.saturating_add(given).min(interp.code_until());
+        (until.saturating_sub(steps) as i64, until)
+    }
+
+    /// Give its machine code `steps` at a time from here on.
     fn give(&self, steps: u32) {
-        if self.comes_back {
-            self.share.set(steps);
-        }
+        self.share.set(steps);
     }
 
     /// The body is entered nowhere any more, since a trial found the bytecode
@@ -754,6 +761,8 @@ pub struct Worked {
     pub carried: u64,
     /// The builds that came while the program ran.
     pub builds: usize,
+    /// How often all of the machine code was off for a part of the run.
+    pub offs: usize,
     /// The typed entries' rows: a compiled program's own, or those of
     /// an entry of the native cache.
     pub entries: usize,
@@ -1001,7 +1010,7 @@ impl Native {
         if !held.is_some_and(|held| std::ptr::eq(held, body)) {
             return;
         }
-        if body.comes_back && body.share.get() != self.slice.get() {
+        if body.share.get() != self.slice.get() {
             return;
         }
         let code = match &self.code {
@@ -1070,12 +1079,6 @@ impl Native {
     /// profile, gives it from here on.
     pub(super) fn lets_go(&self) {
         self.waits.set(false);
-    }
-
-    /// The body of function `func` is held and a frame that leaves it is
-    /// back within a turn of any loop: it can be off for a while.
-    pub(super) fn comes_back(&self, func: usize) -> bool {
-        self.held_body(func).is_some_and(|body| body.comes_back)
     }
 
     /// The tests' [`Native`], for a module of `funcs` functions: no
@@ -1261,14 +1264,17 @@ impl Native {
         its.is_some_and(|its| std::ptr::eq(its, body))
     }
 
-    /// The functions whose native code can be off for a while with no harm: a
-    /// body is held, and a frame meets a way back into it in every turn of
-    /// every loop. With each the steps its body counted.
+    /// The functions whose bodies are held, so that their native code can be off
+    /// for a while. With each the steps its body counted.
     pub(super) fn to_try(&self) -> Vec<(usize, u64)> {
-        self.held_bodies()
-            .filter(|(_, body)| body.comes_back)
-            .map(|(func, body)| (func, body.own_steps()))
-            .collect()
+        let held = self.held_bodies();
+        held.map(|(func, body)| (func, body.own_steps())).collect()
+    }
+
+    /// The functions whose bodies are held and entered.
+    pub(super) fn all_to_try(&self) -> Vec<usize> {
+        let held = self.held_bodies().filter(|(_, body)| !body.is_given_up());
+        held.map(|(func, _)| func).collect()
     }
 
     /// Give the body of function `func` `steps` at a time, where it is held.
@@ -1707,6 +1713,18 @@ impl Native {
                                     };
                                     VIEW.with(|v| v.set(Some(given)));
                                     false
+                                }
+                                Ask::Builtin(which, dst) => {
+                                    let args = HANDED.with(|h| match &*h.borrow() {
+                                        Some(Value::List(args)) => args.borrow().to_vec(),
+                                        _ => Vec::new(),
+                                    });
+                                    ctx.steps_left -= ASK_STEPS.with(Cell::get);
+                                    match host.builtin(which, &args) {
+                                        cig_native::Came::Back(value) => host.take(ctx, dst, value),
+                                        cig_native::Came::Raised => return Stop::Raised(here),
+                                        cig_native::Came::AnotherWay => false,
+                                    }
                                 }
                                 Ask::Captured(up) => {
                                     let at = host.captured(up);
@@ -2244,6 +2262,8 @@ thread_local! {
     pub(crate) static HANDED: RefCell<Option<Value>> = const { RefCell::new(None) };
     /// The tests' bodies have calls in place ([`Placing`]).
     pub(crate) static PLACING: RefCell<Option<Placing>> = const { RefCell::new(None) };
+    /// Those of functions with a loop stay calls ([`LoopsApart`]).
+    static LOOPS_APART: Cell<bool> = const { Cell::new(false) };
     /// How many calls this thread's bodies had in place, and in how many of
     /// them they stopped with the call's frame open.
     pub(crate) static PLACED: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
@@ -2266,6 +2286,8 @@ thread_local! {
     /// The most closures this thread's frames held at a time when a call of one
     /// was taken in.
     pub(crate) static CLOSURES: Cell<usize> = const { Cell::new(0) };
+    /// And how far up the registers were in use then, at the most.
+    pub(crate) static HIGHEST: Cell<usize> = const { Cell::new(0) };
 }
 
 /// A body is entered or called: the tests count that, and their bodies read the program.
@@ -2367,9 +2389,6 @@ impl Calling {
         if !proto.plain {
             return None;
         }
-        // The record is the body's own: of the function that has the call in
-        // place, where there is one.
-        let has_loops = proto.loops || !around.is_empty();
         let own = ctx.frame;
         let its = own.wrapping_add(above * cig_native::value::SIZE);
         let callee = self.callee(d, its)?;
@@ -2378,9 +2397,7 @@ impl Calling {
         by_hand::lets_go(ctx, host, first + takes..regs);
         let far = first * cig_native::value::SIZE;
         let r0 = ctx.frame.wrapping_add(far);
-        let nest = by_hand::calls(ctx, has_loops);
         if !by_hand::goes_inside(ctx, around) {
-            ctx.nest = nest;
             return None;
         }
         let args = by_hand::hands_over(ctx, first, takes);
@@ -2398,7 +2415,6 @@ impl Calling {
                 by_hand::comes_out(ctx, around.len());
                 // The registers may lie elsewhere than before the call.
                 ctx.frame = ctx.frame.wrapping_sub(far);
-                ctx.nest = nest;
                 by_hand::holds_again(ctx, first, takes, &args);
                 by_hand::lets_go(ctx, host, first..first + takes);
                 by_hand::gets(ctx, host, below, gives);
@@ -2413,7 +2429,6 @@ impl Calling {
             layout::REFUSED => {
                 count(2);
                 by_hand::comes_out(ctx, around.len());
-                ctx.nest = nest;
                 by_hand::holds_again(ctx, first, takes, &args);
                 None
             }
@@ -2477,7 +2492,7 @@ impl Calling {
                     if left < 0 {
                         return (Stop::At(pc).bits(), none);
                     }
-                    (ctx.steps_left, ctx.nest) = (left, d.a);
+                    ctx.steps_left = left;
                     pc += d.width;
                     continue;
                 }
@@ -2631,6 +2646,26 @@ const MOST: usize = 200;
 #[cfg(test)]
 const EACH: usize = 3;
 
+/// As long as this is there, the tests' bodies on its thread call a function that has a loop,
+/// as a compiler does where one is long or calls somebody itself.
+#[cfg(test)]
+pub(crate) struct LoopsApart;
+
+#[cfg(test)]
+impl LoopsApart {
+    pub(crate) fn from_here() -> LoopsApart {
+        LOOPS_APART.set(true);
+        LoopsApart
+    }
+}
+
+#[cfg(test)]
+impl Drop for LoopsApart {
+    fn drop(&mut self) {
+        LOOPS_APART.set(false);
+    }
+}
+
 #[cfg(test)]
 impl Placing {
     fn instr(&self, func: usize, pc: u32) -> Option<&DecodedInstr> {
@@ -2646,10 +2681,34 @@ impl Placing {
             let of = program.funcs.get(func);
             of.is_some_and(|of| of.arity == d.b_u as usize)
         };
+        let can_be = |func: usize| {
+            // That loads the function.
+            let can = program.can_be_in_place(func);
+            let has_a_loop = || program.funcs.get(func).is_some_and(|of| of.has_a_loop());
+            can && !(LOOPS_APART.get() && has_a_loop())
+        };
         let of_a_value = |d: &DecodedInstr| {
             let every = 1..program.heads.len();
-            let can = every.filter(|func| program.can_be_in_place(*func) && takes(d, *func));
+            let can = every.filter(|func| can_be(*func) && takes(d, *func));
             can.take(EACH).collect::<Vec<_>>()
+        };
+        // A builtin has the function in place that is written in its call, or some that its
+        // argument's register may have.
+        let handed_over = |of: &super::Proto, d: &DecodedInstr| {
+            let one = |func: &usize| {
+                let head = program.heads.get(*func);
+                head.is_some_and(|head| head.arity == 1) && can_be(*func)
+            };
+            match super::again::written_in(of, d) {
+                Some(func) => Some(func).into_iter().filter(one).collect(),
+                // Those that are made in the function around first.
+                None if super::again::is_a_walk(of, d) => {
+                    let own = of.children.iter().copied();
+                    let every = own.chain(1..program.heads.len());
+                    every.filter(one).take(EACH).collect::<Vec<_>>()
+                }
+                None => Vec::new(),
+            }
         };
         let calls = |func: usize| {
             let _ = program.ready(func, Span::default());
@@ -2662,8 +2721,9 @@ impl Placing {
                 }
                 let named = d.c as usize;
                 let funcs = match d.op {
-                    Op::CALLF if program.can_be_in_place(named) => vec![named],
+                    Op::CALLF if can_be(named) => vec![named],
                     Op::CALL if d.c == 0 => of_a_value(d),
+                    Op::CALLM => handed_over(of, d),
                     _ => continue,
                 };
                 calls.extend(funcs.into_iter().map(|func| (d.pc, func)));
@@ -2732,6 +2792,20 @@ impl Placing {
                 break Stop::At(now);
             }
             done += 1;
+            if d.op == Op::RET && here.by.is_a_builtin() {
+                let of = (entry.code_index, within);
+                match self.gives_the_walk(calls, of, first + d.a, ctx, host) {
+                    Some(true) => now = 0,
+                    Some(false) => {
+                        (within, now) = (here.within, here.after as u32);
+                        if within == 0 {
+                            break Stop::At(now);
+                        }
+                    }
+                    None => break Stop::At(now),
+                }
+                continue;
+            }
             if d.op == Op::RET {
                 // The result is moved, as a return moves it: nothing the
                 // function held is held any longer.
@@ -2768,10 +2842,10 @@ impl Placing {
             // The context is the body's own: as a helper leaves it that is
             // asked for nothing there. (Steps that a call of the body's own
             // counted are taken from it then.)
-            let left = (ctx.frame, ctx.steps_left, ctx.nest);
+            let (frame, left) = (ctx.frame, ctx.steps_left);
             assert_eq!(host.run(ctx, pc, pc), Stop::At(pc));
-            assert_eq!((ctx.frame, ctx.nest), (left.0, left.2));
-            assert!(self.calling.is_some() || ctx.steps_left == left.1);
+            assert_eq!(ctx.frame, frame);
+            assert!(self.calling.is_some() || ctx.steps_left == left);
             if let Stop::At(next) = stop {
                 now = next;
             }
@@ -2802,7 +2876,7 @@ impl Placing {
         while let Some(call) = calls.call(at) {
             // A frame of a call through a value holds the closure, which is the
             // runtime's to make.
-            if call.through {
+            if call.by == By::Value {
                 return None;
             }
             around.insert(0, call.pc);
@@ -2830,15 +2904,126 @@ impl Placing {
             Op::CALLF => d.c as usize,
             // Whatever the register holds is what is called.
             Op::CALL => host.which(first + d.a).checked_sub(1)? as usize,
+            Op::CALLM => {
+                let of = self.program.as_deref()?.funcs.get(caller)?;
+                match super::again::written_in(of, d) {
+                    Some(func) => func,
+                    None if !super::again::is_a_walk(of, d) => return None,
+                    None => host.which(first + d.a + 1).checked_sub(1)? as usize,
+                }
+            }
             _ => return None,
         };
         let id = calls.at(within, pc, func)?;
         let call = calls.call(id)?;
         let of = self.program.as_deref()?.funcs.get(call.func)?;
+        if call.by.is_a_builtin() {
+            return self
+                .begins_a_walk(call, first + d.a, ctx, host)
+                .then_some(id);
+        }
         for reg in d.b_u..of.reg_count as u32 {
             assert!(host.clear(ctx, call.first as u32 + reg));
         }
         Some(id)
+    }
+
+    /// The walk of a builtin over the list in register `of`: its registers are made, and the
+    /// function has the first item. `false`, with nothing changed, where there is no list or
+    /// nothing in it: the call is one like any other then.
+    fn begins_a_walk<H: Host>(&self, call: Call, of: u32, ctx: &mut Context, host: &mut H) -> bool {
+        let at = call.first as u32 - layout::WALK_FIRST;
+        // The function may write to the list, and the walk is over what it was: a copy.
+        let items = (0..).map_while(|n| by_hand::item(ctx.frame, of as usize, n));
+        let items: Vec<_> = items.collect();
+        if items.is_empty() {
+            return false;
+        }
+        for n in layout::WALK_LIST..layout::WALK_FIRST {
+            assert!(host.clear(ctx, at + n));
+        }
+        let list = H::new_list(items.len() as u32);
+        by_hand::fills(list, &items, None);
+        let list = (cig_native::value::LIST, list);
+        let walked = (at + layout::WALK_LIST) as usize;
+        by_hand::puts(ctx.frame, walked, list);
+        let item = by_hand::item(ctx.frame, walked, 0).unwrap_or_default();
+        by_hand::puts(ctx.frame, (at + layout::WALK_ITEM) as usize, item);
+        // No value of a function that is written there is left: whoever needs one makes it.
+        if call.by == By::Builtin {
+            assert!(host.clear(ctx, of + 1));
+        }
+        let made = (cig_native::value::LIST, H::new_list(0));
+        by_hand::puts(ctx.frame, (at + layout::WALK_MADE) as usize, made);
+        self.has_the_item(call, at, 1, ctx, host);
+        true
+    }
+
+    /// The function `call` has the item that the walk is at, and null in all other registers;
+    /// item `next` is the one behind it.
+    fn has_the_item<H: Host>(
+        &self,
+        call: Call,
+        at: u32,
+        next: u64,
+        ctx: &mut Context,
+        host: &mut H,
+    ) {
+        let of = self.program.as_deref().and_then(|p| p.funcs.get(call.func));
+        for reg in 0..of.map_or(0, |of| of.reg_count) {
+            assert!(host.clear(ctx, (call.first + reg) as u32));
+        }
+        let int = (cig_native::value::INT, next);
+        by_hand::puts(ctx.frame, (at + layout::WALK_NEXT) as usize, int);
+        assert!(host.copy(ctx, call.first as u32, at + layout::WALK_ITEM));
+    }
+
+    /// The function of the call in place `within`, which a builtin made, gives what register
+    /// `gives` has: whether there is another call to make, which has begun then. Where there
+    /// is none, the builtin's call has its result. `None`, with nothing done, where this body
+    /// can't say what `filter` makes of it.
+    fn gives_the_walk<H: Host>(
+        &self,
+        calls: &Calls,
+        (own, within): (usize, u32),
+        gives: u32,
+        ctx: &mut Context,
+        host: &mut H,
+    ) -> Option<bool> {
+        let call = calls.call(within)?;
+        let around = calls.call(call.within);
+        let (caller, first) = around.map_or((own, 0), |around| (around.func, around.first));
+        let d = self.instr(caller, call.pc)?;
+        let of = self.program.as_deref()?.funcs.get(caller)?;
+        let name = of.consts.get(d.b_u as usize);
+        let filters = matches!(name, Some(Value::Str(name)) if &**name == "filter");
+        let at = call.first as u32 - layout::WALK_FIRST;
+        let (made, item) = (at + layout::WALK_MADE, at + layout::WALK_ITEM);
+        // The push itself gives null, where nobody looks any more.
+        let puts = match filters {
+            false => Some((gives, item)),
+            true => match by_hand::holds(ctx.frame, gives as usize) {
+                (cig_native::value::BOOL, is) => (is != 0).then_some((item, call.first as u32)),
+                _ => return None,
+            },
+        };
+        if let Some((value, null)) = puts {
+            assert!(host.push(ctx, made, value, null));
+        }
+        let (_, next) = by_hand::holds(ctx.frame, (at + layout::WALK_NEXT) as usize);
+        if let Some(it) = by_hand::item(ctx.frame, (at + layout::WALK_LIST) as usize, next as usize)
+        {
+            assert!(host.clear(ctx, item));
+            by_hand::puts(ctx.frame, item as usize, it);
+            self.has_the_item(call, at, next + 1, ctx, host);
+            return Some(true);
+        }
+        assert!(host.copy(ctx, first as u32 + d.a, made));
+        let regs = self.program.as_deref()?.funcs.get(call.func)?.reg_count;
+        for reg in at + 1..(call.first + regs) as u32 {
+            assert!(host.clear(ctx, reg));
+        }
+        Some(false)
     }
 
     /// The instruction at `pc` of `func`, by the helper this body runs its
@@ -2925,6 +3110,9 @@ pub(crate) enum Ask {
     /// [`VIEW`], with which of the two it found in the last place, and the
     /// bytecode goes on as if the host had done nothing.
     Look,
+    /// `builtin(which, ..)`, with the list of [`HANDED`] for its arguments. What it gives goes
+    /// to register `dst`. The host isn't told where it stands before that.
+    Builtin(u32, u32),
 }
 
 thread_local! {
@@ -3100,7 +3288,7 @@ mod tests {
     }
 
     #[test]
-    fn a_body_is_given_its_share_of_the_budget_where_it_can_be_left() {
+    fn a_body_is_given_its_share_of_the_budget() {
         use cig_bytecode::Instr;
         // A loop over pcs 0 to 2, and an instruction after it.
         let nop = Instr::abc(Op::NOP, 0, 0, 0);
@@ -3108,9 +3296,8 @@ mod tests {
         let (_, code) = cig_bytecode::decode_table(&words).expect("decodes");
         let budgets = [i64::MAX, 1_000, 3];
         let given = |body: &BodyEntry| budgets.map(|budget| body.given(budget));
-        // With a way in at pc 1 every turn of it can be left. A body that is
-        // asked for after the run said so is given no more than it said, and
-        // neither is one that was held before.
+        // A body that is asked for after the run said so is given no more than
+        // it said, and neither is one that was held before.
         let native = Native::for_tests_resuming_at(3, 1, &[1]);
         native.in_slices(100);
         let body = asked(&native, 1, &code).expect("a body");
@@ -3122,15 +3309,13 @@ mod tests {
         native.give(1, WHOLE);
         assert_eq!(given(body), budgets);
         assert_eq!(native.to_try(), [(1, 0)]);
-        // With one after the loop alone it is given everything, whatever
-        // anybody says, and no trial is of it.
+        // So is one with a loop that has no way in: that one is the bytecode's
+        // anyway, as the compiler promises.
         let native = Native::for_tests_resuming_at(3, 2, &[3]);
         native.in_slices(100);
         let body = asked(&native, 2, &code).expect("a body");
-        assert_eq!(given(body), budgets);
-        native.give(2, 0);
-        assert_eq!(given(body), budgets);
-        assert_eq!(native.to_try(), []);
+        assert_eq!(given(body), [100, 100, 3]);
+        assert_eq!(native.to_try(), [(2, 0)]);
     }
 
     #[test]

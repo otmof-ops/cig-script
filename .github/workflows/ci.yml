@@ -333,8 +333,11 @@ jobs:
           CIG_MMAP_BIN="$PWD/target/release/cig" cargo test --workspace --doc
           cargo build --workspace --examples
           CIG_MMAP_BIN="$PWD/target/release/cig" cargo test --workspace --test 'l*'
+        # One level of optimizing, as `test` has it for its unit tests: without it they took 20
+        # minutes here, and on a slow runner more than the job's 25. FreeBSD's stay as they are.
         env:
           CIG_REQUIRE_MMAP_GATE: "1"
+          CARGO_PROFILE_DEV_OPT_LEVEL: 1
       - if: matrix.part == 'tests-rest'
         run: |
           . "$HOME/.cargo/env"
@@ -437,7 +440,7 @@ jobs:
     needs: [changes, reuse]
     if: needs.changes.outputs.code_changed == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
@@ -457,8 +460,14 @@ jobs:
           NIGHTLY: nightly-2026-12-22  # not `MIRI`: cargo-miri reads that as the path to its interpreter
         run: |
           rustup toolchain install "$NIGHTLY" --profile minimal --component miri --component rust-src
-          cargo "+$NIGHTLY" miri test --lib text::
-          MIRIFLAGS=-Zmiri-tree-borrows cargo "+$NIGHTLY" miri test --lib text::
+          cargo "+$NIGHTLY" miri setup
+          # Both models at a time, since each runs on one processor. One after the other they took
+          # nine minutes on a slow machine, and the job its limit.
+          cargo "+$NIGHTLY" miri test --lib text:: & first=$!
+          CARGO_TARGET_DIR=target/tree-borrows MIRIFLAGS=-Zmiri-tree-borrows \
+            cargo "+$NIGHTLY" miri test --lib text:: & second=$!
+          wait "$first"
+          wait "$second"
 
   # No hosted runner: a VM. It must not hold a merge back when the VM itself
   # misbehaves, so its failure is reported, not fatal; the log says.
@@ -528,7 +537,10 @@ jobs:
           # FreeBSD names a descriptor past the first three only through fdescfs, which its
           # shells need for `<(...)`. tests/stream.rs gives a script by such a name.
           mount -t fdescfs fdescfs /dev/fd
-          cargo test --workspace < /dev/null
+          # The unit tests are most of this step, and a slow machine needed 18 minutes for them.
+          # So they're built with a little optimization here. (The other systems have them as
+          # `cargo test` builds them, where a stack frame that has grown too large shows.)
+          CARGO_PROFILE_DEV_OPT_LEVEL=1 cargo test --workspace < /dev/null
       - name: cargo build --release, the portability probe
         id: release
         timeout-minutes: 15

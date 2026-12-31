@@ -1384,6 +1384,51 @@ fn a_shape_that_a_script_makes_between_two_texts_is_found() {
     assert_ne!(was.0, was.1);
 }
 
+/// The end of a string is looked for sixteen bytes at a time, and one with escapes is put together
+/// piece by piece. So each escape stands at each place of sixteen, with every number of characters
+/// behind it and between it and the next.
+#[test]
+fn an_escape_is_read_wherever_it_stands() {
+    let escapes = [
+        "\\\"",
+        "\\\\",
+        "\\/",
+        "\\b",
+        "\\f",
+        "\\n",
+        "\\r",
+        "\\t",
+        "\\u0041",
+        "\\u0000",
+        "\\u00e9",
+        "\\u5927",
+        "\\ud83d\\ude00",
+        // And some that are none.
+        "\\x",
+        "\\u12",
+        "\\ud83d",
+        "\\ude00",
+        "\n",
+    ];
+    let plain = |many: usize| "abcdefghijklmnopqrstuvwxyz0123456789ABCDEF"[..many].to_string();
+    let mut texts = Vec::new();
+    for (n, escape) in escapes.iter().enumerate() {
+        for before in 0..=34 {
+            for behind in 0..=34 {
+                let other = escapes[(n + before + behind) % 13];
+                let (before, behind) = (plain(before), plain(behind));
+                let one = format!("\"{before}{escape}{behind}");
+                texts.push(format!("{one}\"").into_bytes());
+                texts.push(format!("{one}{other}é\"").into_bytes());
+                texts.push(format!("{{{one}\": 1, {one}\": 2}}").into_bytes());
+                texts.push(one.into_bytes());
+            }
+        }
+    }
+    let wrong = same(texts);
+    assert!(wrong > 35 * 35 * 13, "{wrong}");
+}
+
 /// The room of every map's row in a value, the outermost first.
 fn rooms(v: &Value, out: &mut Vec<usize>) {
     match v {
@@ -1416,4 +1461,51 @@ fn no_map_has_more_room_than_it_had() {
         all_are += are.iter().sum::<usize>();
     }
     assert!(all_are < all_were, "{all_are} of {all_were}");
+}
+
+/// A script that reads a list of objects often gives each of them another key. The maps have no
+/// room for that the first time. Those of the next text do, and for as many as they got.
+#[test]
+fn a_text_leaves_room_for_the_keys_that_the_last_ones_maps_got() {
+    let one = |n| format!(r#"{{"a":{n},"b":1,"c":2,"d":3,"e":4}}"#);
+    let text = format!("[{},{},{}]", one(1), one(2), one(3));
+    let got: [&'static [&'static str]; 8] = [
+        &[],
+        &[],
+        &["f"],
+        &["f"],
+        &["f"],
+        &["f", "g"],
+        &["f", "g"],
+        &["f", "g"],
+    ];
+    let all = alone(move || {
+        got.map(|names| {
+            let read = read(&text).expect("a list of objects");
+            let mut has = Vec::new();
+            rooms(&read, &mut has);
+            if let Value::List(all) = &read {
+                for one in all.borrow().iter() {
+                    let Value::Map(one) = one else { continue };
+                    let mut one = one.borrow_mut();
+                    for name in names {
+                        one.add_field(*name, Value::Null);
+                    }
+                }
+            }
+            has
+        })
+    });
+    let rooms = [
+        [8, 5, 5],
+        [5, 5, 5],
+        [5, 5, 5],
+        // The first one's room is what the last one at its place had.
+        [5, 6, 6],
+        [6, 6, 6],
+        [6, 6, 6],
+        [6, 7, 7],
+        [7, 7, 7],
+    ];
+    assert_eq!(all, rooms.map(Vec::from));
 }
