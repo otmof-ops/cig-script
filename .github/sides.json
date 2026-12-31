@@ -1,12 +1,9 @@
 [
-  {
-    "name": "s31-cig",
-    "repository": "cig-script",
-    "commit": "26a8a9a83217fd439d0500af82b262010e61184f",
-    "bins": "cig",
-    "trained": true,
-    "layouts": {
-      "plain": []
+    {
+        "name": "s30-before",
+        "repository": "cig-compile",
+        "commit": "2346c8797f54346a3ea82015f3a360c5f578c3dd",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
     }
-  }
 ]
