@@ -1,26 +1,3 @@
 [
-  {
-    "name": "level21-cig",
-    "repository": "cig-script",
-    "commit": "ec522bb82db53955b43e0ed6950359b9ca039147",
-    "bins": "cig",
-    "trained": true,
-    "layouts": {
-      "plain": [],
-      "n32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5"
-      ],
-      "l64": [
-        "-Cllvm-args=-align-loops=64"
-      ],
-      "n16-l32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=4",
-        "-Cllvm-args=-align-loops=32"
-      ],
-      "n32-l64": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5",
-        "-Cllvm-args=-align-loops=64"
-      ]
-    }
-  }
+  {"name": "fpc", "repository": "cig-compile", "commit": "63d30899a78099730c81e3b95c15a1c4b2415cd8", "bins": "cig-cherry", "trained": false, "rustflags": "-Cforce-frame-pointers=yes"}
 ]

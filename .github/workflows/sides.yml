@@ -38,6 +38,7 @@ jobs:
       BINS: ${{ matrix.side.bins }}
       TRAINED: ${{ matrix.side.trained }}
       LAYOUTS: ${{ matrix.side.layouts && toJSON(matrix.side.layouts) || '' }}
+      FLAGS: ${{ matrix.side.rustflags || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -55,6 +56,7 @@ jobs:
           set -euo pipefail
           started=$(date +%s)
           mkdir side
+          [ -z "$FLAGS" ] || export RUSTFLAGS="$FLAGS"      # an empty one would hide what the repository's own settings say
           if [ -n "$LAYOUTS" ]; then
             python3 own/.github/layouts.py "$TARGET" side
           elif [ "$TRAINED" = true ]; then
