@@ -3,11 +3,12 @@
 
 //! JSON in and out.
 
+mod out;
 mod quoted;
 mod reader;
 mod writer;
 
-use super::b;
+use super::{alone, b};
 use crate::burn::{Decision, Op};
 use crate::diagnostics::{runtime, type_error, Diagnostic};
 use crate::interp::Interp;
@@ -21,8 +22,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub static TABLE: &[Builtin] = &[
-    b("json.parse", Effect::Pure, 1, Some(1), parse),
-    b("json.stringify", Effect::Pure, 1, Some(2), stringify),
+    alone("json.parse", 1, Some(1), parse),
+    alone("json.stringify", 1, Some(2), stringify),
     b("json.load", Effect::Read, 1, Some(1), load),
     b("json.save", Effect::Write, 2, Some(3), save),
 ];
@@ -531,12 +532,12 @@ fn of_rows(rows: &[serde_json::Value]) -> Option<Value> {
     made.pop()
 }
 
-fn parse(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn parse(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_str(a, 0, "json.parse", s)?;
     read(text).map_err(|e| runtime(format!("json.parse: {e}")).code("E511").at(s))
 }
 
-fn stringify(_: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+fn stringify(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let pretty = a.get(1).is_some_and(|p| p.truthy());
     let made = with_scratch(|out| {
         writer::write(out, &a[0], pretty)?;

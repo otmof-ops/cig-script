@@ -18,13 +18,13 @@
 //! bytes.
 
 /// So many bytes are looked at at once.
-pub(super) const SIZE: usize = 16;
+pub(crate) const SIZE: usize = 16;
 
-pub(super) type Chunk = [u8; SIZE];
+pub(crate) type Chunk = [u8; SIZE];
 
 /// The first byte that a string can't have as it is: a quote, a backslash or a control character.
 #[inline(always)]
-pub(super) fn odd(chunk: &Chunk) -> Option<usize> {
+pub(crate) fn odd(chunk: &Chunk) -> Option<usize> {
     by::odd(chunk)
 }
 

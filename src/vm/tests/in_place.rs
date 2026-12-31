@@ -91,12 +91,12 @@ fn an_error_inside_a_call_in_place_is_the_frames_it_was_raised_in() {
     }
     let every = PLACED[0];
     assert_eq!(every.4, Place::Every);
-    // `pair` and its two calls of `at` are three. `tried` and `sum` are calls:
-    // one has a try and one a loop. Three and three under the first `tried`;
-    // three that end in the error under the second; and in the loop none,
-    // three, and three and three that end in it.
+    // `pair` and its two calls of `at` are three, and `sum` is one. `tried` is a call: it
+    // has a try. Three, one and three under the first `tried`; three that end in the error
+    // under the second; and in the loop one, one and three, and one and twice three that
+    // end in it.
     let (_, counts) = placed(&caught, every);
-    assert_eq!(counts, (18, 2));
+    assert_eq!(counts, (22, 2));
 }
 
 #[test]
@@ -217,22 +217,31 @@ fn a_frame_that_holds_more_than_registers_is_never_in_place() {
     // The control: a call in each turn.
     let plain = of("  snuff x\n");
     assert_eq!(placed(&plain, PLACED[0]).1 .0, 5);
-    // A try, a register a closure shares, an open burn, and a loop's nesting.
+    // So is one with a try whose errors are found by where they were raised.
     let a_try = of("  try {\n    snuff x\n  } ashtray e {\n    snuff 0\n  }\n");
+    let a_finally = of("  try {\n    snuff x\n  } finally {\n    x += 1\n  }\n");
+    // A try that the VM keeps a record of, a register a closure shares, an open burn, and a
+    // loop's nesting.
+    let a_record =
+        of("  try {\n    snuff x\n  } finally {\n    x += [1].reduce(pack(a, y) => y, 0)\n  }\n");
     let shared = of("  roll n = x\n  stick g = pack() => n\n  n = n + 1\n  snuff g()\n");
     let a_burn = of("  burn {\n    snuff x\n  }\n");
-    let a_loop = of("  roll s = 0\n  for k in 0..x {\n    s += k\n  }\n  snuff s\n");
     for (what, src, others) in [
-        ("a try", &a_try, 0),
+        ("a try", &a_try, 5),
+        ("a try with a finally", &a_finally, 5),
+        ("a try with a record", &a_record, 0),
         // `f` isn't, and its own call of `g` is.
         ("a shared register", &shared, 5),
         ("a burn", &a_burn, 0),
-        ("a loop", &a_loop, 0),
     ] {
         script_agrees_under_bodies(src, 0);
         let (_, (made, _)) = placed(src, PLACED[0]);
         assert_eq!(made, others, "{what}: {src}");
     }
+    // In how many loops a frame is, its place in the code says.
+    let a_loop = of("  roll s = 0\n  for k in 0..x {\n    s += k\n  }\n  snuff s\n");
+    script_agrees_under_bodies(&a_loop, 0);
+    assert_eq!(placed(&a_loop, PLACED[0]).1 .0, 5);
 }
 
 /// A call ends the cells of its caller that lie from its first argument on, and one in
@@ -247,6 +256,27 @@ fn a_call_in_place_ends_no_cell_of_its_caller() {
     // `k` is another variable in each turn, with a cell of its own.
     let anew = "pull f(x) {\n  snuff x + 1\n}\npull g(n) {\n  roll t = f(n)\n  for i in 0..n {\n    roll k = i\n    stick see = pack() => k\n    k = k + 1\n    t = t + see()\n  }\n  snuff t\n}\nexhale g(5)\n";
     script_agrees_under_bodies(anew, 0);
+}
+
+/// An error in a call in place is offered to that function's own tries first: its frame is
+/// made then, its catch reads what the function had, and the caller goes on behind the call.
+/// One that goes through its `finally` comes to the caller's.
+#[test]
+fn a_try_of_a_call_in_place_takes_what_is_raised_in_there() {
+    let half = "pull half(x) {\n  if x % 2 == 1 {\n    cough \"odd ${x}\"\n  }\n  snuff x / 2\n}\n";
+    let tried = "pull tried(x) {\n  roll y = x * 10\n  try {\n    y = half(x)\n    y += 1\n  } ashtray e {\n    snuff [x, y, e.message]\n  }\n  snuff y\n}\n";
+    let through =
+        "pull through(xs, i) {\n  try {\n    snuff xs[i]\n  } finally {\n    xs.push(i)\n  }\n}\n";
+    let turns = "stick xs = [7]\nfor i in 0..6 {\n  try {\n    exhale tried(i), through(xs, i * 2)\n  } ashtray e {\n    exhale e.message, e.line, xs\n  }\n}\n";
+    let src = format!("{half}{tried}{through}{turns}");
+    let whole = script_agrees_under_bodies(&src, 0);
+    assert_eq!(whole.lines().count(), 6, "{whole}");
+    for budget in (1..200).step_by(9) {
+        script_agrees_under_bodies(&src, budget);
+    }
+    let (out, (made, stopped)) = placed(&src, PLACED[0]);
+    assert_eq!(out, whole);
+    assert!(made >= 12 && stopped >= 6, "{made} {stopped}");
 }
 
 /// The pcs of the calls by index of function `f`.
@@ -373,10 +403,9 @@ fn a_body_with_a_call_in_place_that_cannot_be_is_not_used() {
     }
     // And a call of a function whose frame holds more than registers.
     for body in [
-        "  try {\n    snuff x\n  } ashtray e {\n    snuff 0\n  }\n",
+        "  try {\n    snuff x\n  } finally {\n    x += [1].map(pack(y) => y)[0]\n  }\n",
         "  roll n = x\n  stick g = pack() => n\n  n = n + 1\n  snuff g()\n",
         "  burn {\n    snuff x\n  }\n",
-        "  roll t = 0\n  for i in 0..x {\n    t += i\n  }\n  snuff t\n",
     ] {
         let p = script_program(&format!("pull f(x) {{\n{body}}}\nexhale f(3)\n"));
         let call = callfs(&p, 0)[0];
@@ -427,7 +456,7 @@ fn a_row_of_a_call_through_a_value_is_of_a_function_that_takes_its_arguments() {
         !has_body_with(&p(), &[(0, call, named("two"))]),
         "two arguments"
     );
-    assert!(!has_body_with(&p(), &[(0, call, named("turns"))]), "a loop");
+    assert!(has_body_with(&p(), &[(0, call, named("turns"))]), "a loop");
     assert!(!has_body_with(&p(), &[(0, call, 0)]), "the top level");
     // A call that gives more registers back than the one. The lowering writes
     // none, and a module may have it.
@@ -442,6 +471,97 @@ fn a_row_of_a_call_through_a_value_is_of_a_function_that_takes_its_arguments() {
         f.children = vec![child_fn("f", 1, 1, vec![ret(0)])];
         let p = program(&module(f));
         assert_eq!(has_body_with(&p, &[(0, 2, 1)]), is_used, "{more} more");
+    }
+}
+
+/// A row at a `callm` says that the body has a builtin's walk with a function in it. The builtin
+/// is `map` or `filter`, it's given one thing and nothing else, and it calls a function with one
+/// argument. Where the function is written in the call it's that one, and else it's one that the
+/// argument's register may have.
+#[test]
+fn a_row_of_a_builtins_call_is_of_a_function_that_it_may_be_given() {
+    let rows = |src: &str| {
+        let p = script_program(src);
+        let top = p.funcs.get(0).expect("the top level");
+        let is_a_methods = |d: &&DecodedInstr| matches!(d.op, Op::CALLM | Op::CALLM_L);
+        let calls = top.code.iter().flatten().filter(is_a_methods);
+        let calls: Vec<u32> = calls.map(|d| d.pc).collect();
+        let [call] = calls[..] else {
+            panic!("{src}: {calls:?}");
+        };
+        let count = p.heads.len();
+        let of = move |func: usize| (0, call, func);
+        let used = (1..count).filter(|func| has_body_with(&script_program(src), &[of(*func)]));
+        used.collect::<Vec<usize>>()
+    };
+    let functions =
+        "pull one(x) {\n  snuff x + 1\n}\npull two(x, y) {\n  snuff x\n}\nstick xs = [1, 2]\n";
+    let is = |call: &str| rows(&format!("{functions}exhale {call}\n"));
+    // The functions are numbered as they are written: `one` is the first. One that is written
+    // in the call is the only one that is called there.
+    assert_eq!(is("xs.map(pack(x) => x * 2)"), [3]);
+    assert_eq!(is("xs.filter(pack(x) => x > 1)"), [3]);
+    // With something it captures, which is a register of the function around.
+    assert_eq!(
+        rows("stick k = 3\nstick xs = [1]\nexhale xs.map(pack(x) => x * k)\n"),
+        [1]
+    );
+    // One with a loop, and one with a `try`: a frame of either is its registers.
+    assert_eq!(
+        is("xs.map(pack(x) { for i in 0..3 { x += i }; snuff x })"),
+        [3]
+    );
+    assert_eq!(
+        is("xs.map(pack(x) { try { snuff 1 / x } ashtray e { snuff 0 } })"),
+        [3]
+    );
+    // A register has any, if it takes one argument.
+    assert_eq!(is("xs.map(one)"), [1]);
+    assert_eq!(is("xs.filter(two)"), [1]);
+    for call in [
+        // Another method, and one that takes more.
+        "xs.each(pack(x) => x)",
+        "xs.any(one)",
+        "xs.reduce(pack(a, x) => a + x, 0)",
+        // One that takes two arguments, or none.
+        "xs.map(pack(x, y) => x)",
+        "xs.map(pack() => 1)",
+        // Functions whose frames hold more than registers: a burn, and a cell.
+        "xs.map(pack(x) { burn unlit { x += 1 }; snuff x })",
+        "xs.map(pack(x) { roll y = x; stick add = pack() { y += 1 }; add(); snuff y })",
+    ] {
+        assert_eq!(is(call), Vec::<usize>::new(), "{call}");
+    }
+    // It's written there if between the two there are copies of other registers, and nothing
+    // else: whatever else there is may bring another function.
+    let code = |between: Instr| {
+        vec![
+            Instr::abc(Op::NEWLIST, 0, 0, 0),
+            Instr::abx(Op::CLOSURE, 1, 0),
+            between,
+            abc(Op::CALLM, 0, 0, 1),
+            ret(0),
+        ]
+    };
+    for (between, may_be) in [
+        (abc(Op::MOV, 2, 0, 0), &[1][..]),
+        (abc(Op::MOV, 1, 0, 0), &[1, 2]),
+        (Instr::abc(Op::LOADNULL, 1, 0, 0), &[1, 2]),
+        (Instr::abc(Op::LOADNULL, 2, 0, 0), &[1, 2]),
+        // The last one that is made is the one that is handed on.
+        (Instr::abx(Op::CLOSURE, 1, 1), &[2]),
+    ] {
+        let mut f = main_fn(3, code(between));
+        f.constants = vec![Constant::Str("map".into())];
+        f.children = vec![
+            child_fn("f", 1, 1, vec![ret(0)]),
+            child_fn("g", 1, 1, vec![ret(0)]),
+        ];
+        let p = || program(&module(f.clone()));
+        let used = [1, 2]
+            .into_iter()
+            .filter(|func| has_body_with(&p(), &[(0, 3, *func)]));
+        assert_eq!(used.collect::<Vec<_>>(), may_be, "{between:?}");
     }
 }
 

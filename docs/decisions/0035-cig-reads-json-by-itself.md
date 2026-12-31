@@ -70,6 +70,22 @@ A document of 300 people (45 KB) takes 43 microseconds to write where it took 66
 
 Three more things were tried in one go and taken out again, since together they cost 4 to 13% more instructions in a quick build: the digits of a number and the short pieces between two special characters moved as sixteen bytes at once, and a record's values read from their row without the walk over its entries.
 
+### 9. A short piece is written as so many bytes at once
+
+(Since 31 December 2026.) Nearly all that goes into a text is short: a key, a number, a word. Each such piece went behind a `Vec` by itself. That asked for room, copied as many bytes as the piece had, which is a call of `memcpy`, and said the new length. A plain value of a record took some 110 instructions that way.
+
+Now there are bytes behind the text that are nobody's yet (`json/out.rs`). A piece is written as so many bytes at once, however many it has, and only the place where the text ends says how many they were.
+
+- **A key and a short value take one look for room.** Short is what fits into 24 bytes. A whole number has twenty at the most. A text of up to sixteen has two quotes more, and that's as much as two words of eight bytes can be asked about at once. The key before it, with quotes, comma and colon, is kept in 24 as well. Whatever is longer looks for room by itself, and so does a float.
+- **The digits of a number below a hundred million** are taken apart all at once in one word, and written by one store.
+- **A longer text goes sixteen bytes at a time.** They are copied first and looked at after that, with the reader's own look for a quote, a backslash and a control character. Where one of them has to be written another way, the text goes on from there, over what was copied too much.
+
+A long text has no more than 64 KB behind it that nobody asked for, whatever room its buffer has. What the bytes behind the text hold is never part of it: they go when the writer does, whether it wrote the whole value or came to one that has no JSON.
+
+@WRITER@
+
+The three things above that were taken out once are in here, in another form. They had been judged by a quick build. That one takes the C library's `memcpy` and packs the code another way, and what ships does neither.
+
 ## What it gives
 
 The interpreter in builds as they ship, beside the one before, on a slow core of a hybrid x86-64 processor. Each number is a ratio of medians over five runs of each side by turns. It is of the parses alone: reading the texts and dropping the values.
@@ -100,6 +116,8 @@ A parse holds as much memory at its peak as before or less, 2 to 4 MB less for a
 - **One list for all that is known of the keys,** which doubles when it is full. It takes 3% fewer instructions, and up to 4 MB more at the peak where a text has hundreds of kinds of objects.
 - **A shape's own keys as the guess** instead of the text before them. It would have to look at the comma, the quotes, the colon and the blanks each time, and at which keys need escapes.
 - **Reading by an index of all quotes and brackets first,** as simdjson does. It is made for texts of which little is wanted. We make every value, and for rows the heap has a quarter of the time by now, and dropping the values an eighth.
+- **Short words that came before as one text** (2026-12-31). Data says the same words over and over, and each is a text of its own. Built and measured: a table of 128 places for texts of up to sixteen bytes, asked as long as enough of them come again. A program that reads, changes and writes 300 people took 473,000 cycles a pass with it and 461,000 without. A text of its own costs some 40 cycles, and looking for one among the last ones, holding it and letting it go costs as much. Taken out.
+- **The pieces of a string with escapes copied sixteen bytes at a time** (2026-12-31), and what isn't the piece's cut off again, where each of them is a `memcpy` of a few bytes. Built and measured as it ships: 0.95 to 1.02 of the instructions of reading short texts, long ones and texts of several lines, and nothing certain in cycles. A quick build had said 0.76, since it takes the C library's `memcpy`, and what ships has one of its own that is short for few bytes. Taken out. The test that puts every escape at every place among sixteen bytes stayed.
 - **AVX2 where the processor has it.** It would have to be asked for at run time, and gives something for long strings only.
 
 ## What it costs

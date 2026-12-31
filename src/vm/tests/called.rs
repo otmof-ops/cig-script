@@ -417,9 +417,10 @@ fn a_closure_is_held_for_as_long_as_a_call_of_it_lasts() {
 
 #[test]
 fn a_call_inside_a_call_in_place_leaves_a_word_for_each() {
-    // `sum` has a loop, so nobody has it in place, and `twice` and `more` have
-    // none: the top level has those in place, one in the other, and calls `sum`
-    // from inside the inner one.
+    // `sum` has a loop, and stays a call here. `twice` and `more` have none: the top
+    // level has those in place, one in the other, and calls `sum` from inside the
+    // inner one.
+    let _apart = native::LoopsApart::from_here();
     let functions = "pull sum(xs) {\n  roll t = 0\n  for x in xs {\n    t += x\n  }\n  snuff t\n}\npull twice(xs) {\n  stick a = sum(xs)\n  snuff a + sum(xs)\n}\npull more(xs, n) {\n  stick a = twice(xs)\n  snuff a + n\n}\n";
     let src =
         format!("{functions}roll t = 0\nfor i in 0..9 {{\n  t += more([i, 1], i)\n}}\nexhale t\n");
@@ -455,6 +456,8 @@ fn a_call_in_place_ends_with_what_it_called_however_deep_that_went() {
     // The tree-walker needs a deep stack for 240 calls inside one another.
     let deep = std::thread::Builder::new().stack_size(256 << 20);
     let run = deep.spawn(move || {
+        // Its loop would have `sum` in place as well.
+        let _apart = native::LoopsApart::from_here();
         let want = walked(src, 0).0;
         assert_eq!(want, "3\n63\n123\n183\n243\n");
         let first = script_program(src);
@@ -784,7 +787,8 @@ fn a_call_that_the_runtime_carries_finds_nothing_of_one_in_place() {
     let (lists, numbers): (String, String) = (each("[i]"), each("i"));
     // The top level has `outer` in place, and `keeps` in that. `shares` is the runtime's to
     // call: a function inside it writes its variable. The body of `goes_on` has `between` in
-    // place, and calls `deep` from there by itself, since that has a loop.
+    // place, and calls `deep` from there by itself, since that has a loop and stays a call.
+    let _apart = native::LoopsApart::from_here();
     let src = format!(
         "pull keeps(i) {{\n{lists}  snuff len(v0) + len(v19)\n}}\n\
          pull deep(i) {{\n{numbers}  for j in 0..2 {{ v19 = v19 + j }}\n  snuff i + v19\n}}\n\
