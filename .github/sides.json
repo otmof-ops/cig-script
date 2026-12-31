@@ -1,8 +1,8 @@
 [
     {
-        "name": "s22-base",
+        "name": "s22-room",
         "repository": "cig-compile",
-        "commit": "4ee5cc7e01107ca2f96424046663fa38ea3fb5d4",
+        "commit": "49569cba0d6742360a1ff2bd63d6c51190327d15",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
