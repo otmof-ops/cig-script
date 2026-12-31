@@ -1,8 +1,8 @@
 [
   {
-    "name": "s22-cig-base",
+    "name": "s22-cig-room",
     "repository": "cig-script",
-    "commit": "ef5b552670989de58856fd04c1607ce0b7100a3d",
+    "commit": "0dacf51f49fbac1526d88a7bbc60470a8951935a",
     "bins": "cig",
     "trained": true,
     "layouts": {
