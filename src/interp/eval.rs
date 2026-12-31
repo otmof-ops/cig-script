@@ -772,7 +772,11 @@ impl Interp {
                     }
                     _ => {
                         let f = self.eval(rhs, env)?;
-                        let at = if self.is_a_name(rhs, env)? { rhs.span } else { span };
+                        let at = if self.is_a_name(rhs, env)? {
+                            rhs.span
+                        } else {
+                            span
+                        };
                         self.call(&f, vec![piped], at)
                     }
                 }

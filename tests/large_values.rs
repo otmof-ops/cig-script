@@ -360,7 +360,9 @@ fn both_engines_say_the_same_of_where_it_was() {
         let place = |engine: &str| {
             let ran = cig(home.path(), &script, engine, Some("300000"));
             let errors = String::from_utf8_lossy(&ran.stderr).into_owned();
-            let at = errors.lines().find_map(|line| line.trim().strip_prefix("--> "));
+            let at = errors
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("--> "));
             let at = at.unwrap_or_else(|| panic!("{engine}: {wrong}\n{errors:.300}"));
             at.to_string()
         };
