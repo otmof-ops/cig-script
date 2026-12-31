@@ -41,7 +41,7 @@ the release does not publish without one (`tests/release_corpus.rs`,
   it got before.
 - **The board can be objected to, and says what it can't read** (#388). `bench/field/objections.toml`
   has everything that was ever said against it, a cell has a `?` until that's settled, and
-  `field.py again SIDE PROGRAM` measures a cell once more and says whether it agrees. Of energy,
+  `field.py again PROGRAM SIDE` measures a cell once more and says whether it agrees. Of energy,
   which GitHub's machines don't tell, the head of a board says that it's measured privately.
   (Internal.)
 - **The first run on a machine has its machine code sooner** (#388, decision 0015, section 3). Where
