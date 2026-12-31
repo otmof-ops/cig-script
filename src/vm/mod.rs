@@ -118,6 +118,7 @@ pub use native::{stack_starts_here, Native, Unit, Worked};
 
 use cig_native::frames::{Frame, Frames, Functions, BUILD, HERE, IN_PLACE, NEW, NO_UPVALUES};
 use cig_native::layout::{self, field_cell, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED};
+use cig_native::room::Pile;
 use cig_native::{
     ByKey as NativeByKey, Came as NativeCame, Compare as NativeCompare, Context as NativeCtx, Host,
     Laid as NativeLaid, LaidDown as NativeLaidDown, Lies as NativeLies,
@@ -443,11 +444,13 @@ impl Proto {
     /// Machine code can make the calls of it by itself, where it has a body: a
     /// frame of it is its registers alone, so nothing has to be made for one and
     /// nothing ended with it. It has no cell and no burn, and no try that the VM
-    /// keeps a record of ([`Proto::quiet`]). (Where it has a typed entry that a
+    /// keeps a record of ([`Proto::quiet`]). And nobody asks whether there is room for its
+    /// registers, so it has no more than one call may take. (Where it has a typed entry that a
     /// call fits, whoever knows of it calls that.)
     fn can_be_called(&self) -> bool {
         let has_records = !self.handlers.is_empty() && self.quiet.is_none();
-        self.plain && !has_records && self.regions.is_empty() && !self.requires_burn
+        let is_small = self.reg_count < layout::REGISTERS as usize;
+        self.plain && !has_records && self.regions.is_empty() && !self.requires_burn && is_small
     }
 
     /// Whether its call `d` ends a cell of its own: one that a register has from the
@@ -1652,11 +1655,15 @@ impl Program {
         self.stamp();
     }
 
-    /// For tests only: a body in plain Rust for function `func` alone, that
-    /// has `calls` in place ([`Native::for_tests_with_calls`]).
+    /// For tests only: a body in plain Rust for function `func` alone, that is entered at `pcs`
+    /// and has `calls` in place ([`Native::for_tests_with_calls`]).
     #[cfg(test)]
-    pub(crate) fn attach_test_body_with_calls(&self, func: usize, calls: &[cig_native::Placed]) {
-        let native = Native::for_tests_with_calls(self.heads.len(), func, calls);
+    pub(crate) fn attach_test_body_with_calls(
+        &self,
+        (func, pcs): (usize, &[u32]),
+        calls: &[cig_native::Placed],
+    ) {
+        let native = Native::for_tests_with_calls(self.heads.len(), (func, pcs), calls);
         let _ = self.native.set(Some(native));
         self.has_bodies.set(true);
         self.stamp();
@@ -1678,6 +1685,44 @@ impl Program {
         native.as_ref()
     }
 
+    /// Adds the row `placed` to `calls`, which are those of a body of function `func`: a register of
+    /// one of them has a function that nobody has made ([`cig_native::Placed::LATE`]), or one of the
+    /// function's own has no cell. `None` where the bytecode has no such instruction there.
+    fn has_a_late_one(
+        &self,
+        func: usize,
+        placed: &cig_native::Placed,
+        calls: &mut native::Calls,
+    ) -> Option<()> {
+        let of = placed.within & !cig_native::Placed::LATE;
+        if of == 0 {
+            // No call's register, but one of the function's own that has no cell here.
+            let d = self
+                .funcs
+                .get(func)?
+                .code
+                .get(placed.pc as usize)?
+                .as_ref()?;
+            let is_one = d.op == Op::CELLNEW && placed.func as usize == func;
+            return is_one.then(|| calls.alone.push(d.a as usize));
+        }
+        let around = match calls.call(of)?.within {
+            0 => func,
+            within => calls.call(within)?.func,
+        };
+        let around = self.funcs.get(around)?;
+        let d = around.code.get(placed.pc as usize)?.as_ref()?;
+        let is = match d.op {
+            Op::CLOSURE => {
+                let made = *around.children.get(d.b_u as usize)?;
+                (made == placed.func as usize).then_some(native::Is::Made(made))?
+            }
+            Op::MOV => native::Is::From(d.b_u as usize),
+            _ => return None,
+        };
+        calls.add_late(of, (placed.pc, d.a), is)
+    }
+
     /// The calls the body of function `func` has in place, as its tables say
     /// it ([`native::Calls`]): each is a `callf` or a `call` of the function it
     /// says it is in, of one that can be in place, which is loaded here. `None`
@@ -1692,6 +1737,10 @@ impl Program {
         let rows = &all;
         let mut calls = native::Calls::default();
         for placed in rows {
+            if placed.within & cig_native::Placed::LATE != 0 {
+                self.has_a_late_one(func, placed, &mut calls)?;
+                continue;
+            }
             let caller = match placed.within {
                 0 => func,
                 within => calls.call(within)?.func,
@@ -1725,7 +1774,40 @@ impl Program {
             let regs = (of.reg_count, target.reg_count);
             calls.add(*placed, (d.a, d.width, by), regs)?;
         }
+        self.finds_half_way(func, &mut calls)?;
         Some(calls)
+    }
+
+    /// Says in `calls`, which are those of a body of function `func`, where the bytecode has a
+    /// function in a register that the body hasn't, or that shares a variable which has no cell in it
+    /// ([`native::Calls::is_half_way`]). `None` where such a function is for nobody that can be seen.
+    fn finds_half_way(&self, func: usize, calls: &mut native::Calls) -> Option<()> {
+        let of = self.funcs.get(func)?;
+        let has_none = of.children.is_empty();
+        let reads = |d: &DecodedInstr, r: u32| {
+            let list = d.list().and_then(|list| of.lists.get(list as usize));
+            let mut named = list.into_iter().flat_map(|list| list.iter());
+            cig_bytecode::names_register(d, &[], |x| x == r)
+                || named.any(|operand| operand.reg() == Some(r))
+        };
+        let made = of.code.iter().flatten();
+        for d in made.filter(|d| !has_none && d.op == Op::CLOSURE) {
+            let child = self.heads.get(*of.children.get(d.b_u as usize)?)?;
+            let is_alone = |up: &UpvalDesc| {
+                up.kind == UpvalKind::ParentLocal && calls.alone.contains(&usize::from(up.index))
+            };
+            if !child.upvalues.iter().any(is_alone) && !calls.is_late_at(d.pc) {
+                continue;
+            }
+            let mut behind = of.code.iter().skip(d.pc as usize + 1).flatten();
+            let call = behind.find(|next| reads(next, d.a))?;
+            let first = match call.op {
+                Op::CALLF | Op::CALL | Op::CALLM => call.a + 1,
+                _ => d.a,
+            };
+            calls.add_half_way((d.pc, call.pc), first as usize);
+        }
+        Some(())
     }
 
     /// Function `index` can be in place in a body: it loads, and a frame of
@@ -1817,6 +1899,19 @@ impl Program {
     }
 }
 
+/// Where a host stands that has stepped into a call in place ([`Host::step_in`]).
+#[derive(Clone, Copy)]
+struct Inside<'p> {
+    /// The body's own function and registers.
+    proto: &'p Proto,
+    base: usize,
+    /// The call, and the pc in its function at which the VM went on.
+    within: u32,
+    pc: u32,
+    /// How many frames were made for that.
+    made: usize,
+}
+
 /// A body's host: its state and its own methods, written once and made
 /// for each machine that enters bodies: [`BodyHost`] on [`Bodied`], and
 /// `LateHost` on [`Late`] (beside `Late`, near the end of this file).
@@ -1902,9 +1997,8 @@ struct $Host<'a, 'i, 'p> {
     quick_raised: bool,
     /// The error was raised by `again`, which has counted it.
     again_raised: bool,
-    /// The body's own function and registers, while the host stands in a call
-    /// in place ([`Host::step_in`]), and how many frames were made for that.
-    own: Option<((&'p Proto, usize), usize)>,
+    /// Where the host stands while that's in a call in place ([`Host::step_in`]).
+    own: Option<Inside<'p>>,
     /// The record that the VM entered, as it made it, where the body took it for the
     /// one of a call of its own and may have written over it.
     made: Option<Frame>,
@@ -2024,6 +2118,13 @@ impl $Host<'_, '_, '_> {
         if let Some(pair) = self.body.pair(self.at) {
             self.pair = pair;
         }
+        // Machine code took registers for its calls with no word to anybody. There is room for
+        // them ([`Machine::room_for_calls`]), and from here on the VM knows of them: of the
+        // body's own, and of the next one, where a function lies that is called by its value.
+        let own = self.program.funcs.get(of.func as usize).map_or(0, |f| f.reg_count);
+        let regs = self.body.calls().map_or(0, |calls| calls.regs).max(own);
+        let there = self.m.grow_to(of.base.saturating_add(regs + 1), Span::default());
+        debug_assert!(there.is_ok(), "a body has registers that there is no room for");
     }
 
     /// Record `number` is of a call that machine code made, or has in place
@@ -2062,15 +2163,22 @@ impl $Host<'_, '_, '_> {
                     _ => None,
                 };
                 let held = handed.as_ref().or_else(|| self.m.stack.get(at));
-                let Some((func, closure)) = held.and_then(|v| compiled_parts(v, self.program))
-                else {
-                    return;
-                };
-                let up = closure.map_or(NO_UPVALUES, |f| {
-                    self.m.closures.push(f);
-                    (self.m.closures.len() - 1) as u32
-                });
-                (func, up)
+                match held.and_then(|v| compiled_parts(v, self.program)) {
+                    Some((func, closure)) => {
+                        let up = closure.map_or(NO_UPVALUES, |f| {
+                            self.m.closures.push(f);
+                            (self.m.closures.len() - 1) as u32
+                        });
+                        (func, up)
+                    }
+                    // Nobody has made it ([`native::Late`]), and nobody has to: the frame is for
+                    // saying where the call is, and goes when that is over. An instruction of the
+                    // function that reads what it captured is machine code's.
+                    None => match self.in_place_there(number, pc) {
+                        Some(func) => (func, NO_UPVALUES),
+                        None => return,
+                    },
+                }
             }
         };
         let (tries, burns) = (self.m.tries.len(), self.m.burns.len());
@@ -2101,6 +2209,23 @@ impl $Host<'_, '_, '_> {
         }
     }
 
+    /// The function of the call in place at `pc` that record `number` is of, by the rows of the body
+    /// that has it. The records in front of it are taken in.
+    #[cold]
+    #[inline(never)]
+    fn in_place_there(&self, number: usize, pc: u32) -> Option<usize> {
+        let calls = self.body.calls()?;
+        let own = self.body_at(number);
+        let around = self.m.frames.get(own..number)?;
+        let within = around.windows(2).try_fold(0, |within, pair| {
+            let [caller, called] = pair else {
+                return None;
+            };
+            calls.at(within, caller.site, called.func as usize)
+        });
+        Some(calls.only_at(within?, pc)?.func)
+    }
+
     /// The function that the builtin is given in the call `d` of record `number`, whose walk is
     /// in place ([`Machine::handed`]).
     ///
@@ -2119,12 +2244,10 @@ impl $Host<'_, '_, '_> {
         handed
     }
 
-    /// Give the bodies the room there is for calls of their own, where the
-    /// records and the registers are now.
+    /// Give the bodies the room there is for calls of their own.
     #[inline(always)]
     fn show_room(&mut self, ctx: &mut NativeCtx) {
         (ctx.top, ctx.top_end) = self.m.frames.room(self.number, self.most);
-        ctx.regs_end = self.m.stack.as_ptr_range().end.cast();
     }
 
     /// The body the host stands at came back with `stop`. Its steps and its
@@ -2147,10 +2270,21 @@ impl $Host<'_, '_, '_> {
         self.m.reaches(self.base.saturating_add(regs));
         // It stopped inside a call it has in place ([`NativeCtx::within`]).
         let inside = ctx.within != 0;
+        if let Some(calls) = self.body.calls().filter(|calls| !calls.alone.is_empty()) {
+            // (Where the function returns nobody reads them any more, but for what it gives.)
+            let returns = |pc: u32| {
+                let d = self.proto.code.get(pc as usize);
+                matches!(d, Some(Some(d)) if d.op == Op::RET)
+            };
+            if inside || !matches!(stop, NativeStop::At(pc) if returns(pc)) {
+                self.m.puts_into_cells(&calls.alone, self.base);
+            }
+        }
         let mut made = 0;
         if inside {
             // The frames of the calls it stopped in stay.
-            made = self.go_inside(ctx);
+            let (NativeStop::At(pc) | NativeStop::Raised(pc) | NativeStop::Defect(pc)) = stop;
+            made = self.go_inside(ctx, pc);
             ctx.within = 0;
         }
         let quick_raised = std::mem::take(&mut self.quick_raised);
@@ -2307,10 +2441,12 @@ impl $Host<'_, '_, '_> {
     /// context says where.
     #[cold]
     #[inline(never)]
-    fn go_inside(&mut self, ctx: &mut NativeCtx) -> usize {
+    fn go_inside(&mut self, ctx: &mut NativeCtx, pc: u32) -> usize {
         let mut made = 0;
         if let Some(calls) = self.body.calls() {
-            self.make_frames(calls, ctx.within, self.base, &mut made);
+            let own = self.base;
+            self.make_frames(calls, ctx.within, own, &mut made);
+            self.make_functions(calls, (ctx.within, pc), own);
         }
         self.show_room(ctx);
         made
@@ -2323,6 +2459,7 @@ impl $Host<'_, '_, '_> {
             return;
         };
         self.make_frames(calls, call.within, own, made);
+        self.make_functions(calls, (call.within, call.pc), own);
         let Some(target) = self.program.funcs.get(call.func) else {
             return;
         };
@@ -2345,8 +2482,7 @@ impl $Host<'_, '_, '_> {
         let value = match call.by {
             native::By::Name => None,
             native::By::Value | native::By::Handed => {
-                let holds = own.saturating_add(call.holds);
-                self.m.stack.get(holds).cloned()
+                self.m.stack.get(own.saturating_add(call.holds)).cloned()
             }
             native::By::Builtin => self.m.written(self.program, call.func),
         };
@@ -2370,6 +2506,22 @@ impl $Host<'_, '_, '_> {
         self.m.frames.push(frame);
         (self.proto, self.base) = (target, first);
         *made += 1;
+    }
+
+    /// The functions that nobody has made and that the frame on top has in registers, which is of
+    /// call `within` and stands at `pc`: each is made there, or handed on, as the instructions
+    /// in front of that pc would have. `own` is where the body's registers start.
+    fn make_functions(&mut self, calls: &native::Calls, (within, pc): (u32, u32), own: usize) {
+        for late in calls.late(within, pc) {
+            let value = match late.is {
+                native::Is::Made(func) => self.m.written(self.program, func),
+                native::Is::From(from) => self.m.stack.get(own.saturating_add(from)).cloned(),
+            };
+            let slot = self.m.stack.get_mut(own.saturating_add(late.register));
+            if let (Some(slot), Some(value)) = (slot, value) {
+                overwrite(slot, value);
+            }
+        }
     }
 
     /// Give the body a fresh view of the context: `steps_left` set to
@@ -2475,7 +2627,7 @@ impl $Host<'_, '_, '_> {
         // function, and one may hold what nobody reads again. A function that is called from
         // here may lie over it, and be a body, which takes its registers for empty.
         if let Some(calls) = self.body.calls() {
-            let own = self.own.map_or(self.base, |((_, base), _)| base);
+            let own = self.own.map_or(self.base, |inside| inside.base);
             self.m.reaches(own.saturating_add(calls.regs));
         }
         loop {
@@ -3296,27 +3448,46 @@ impl Host for $Host<'_, '_, '_> {
 
     #[cold]
     #[inline(never)]
-    fn step_in(&mut self, ctx: &mut NativeCtx) -> bool {
+    fn step_in(&mut self, ctx: &mut NativeCtx, pc: u32) -> bool {
         if self.inside(ctx.within).is_none() {
             return false;
         }
-        let own = (self.proto, self.base);
-        self.own = Some((own, self.go_inside(ctx)));
+        let (proto, base, within) = (self.proto, self.base, ctx.within);
+        let made = self.go_inside(ctx, pc);
+        self.own = Some(Inside {
+            proto,
+            base,
+            within,
+            pc,
+            made,
+        });
         true
     }
 
     #[cold]
     #[inline(never)]
     fn step_out(&mut self, ctx: &mut NativeCtx) {
-        let Some((own, made)) = self.own.take() else {
+        let Some(inside) = self.own.take() else {
             return;
         };
-        for _ in 0..made {
+        for _ in 0..inside.made {
             if let Some(ended) = self.m.frames.pop() {
                 self.m.release(&ended);
             }
         }
-        (self.proto, self.base) = own;
+        (self.proto, self.base) = (inside.proto, inside.base);
+        // Machine code has null in the registers of functions that nobody has made, and lets go of
+        // nothing there.
+        if let Some(calls) = self.body.calls() {
+            let mut at = Some((inside.within, inside.pc));
+            while let Some((within, pc)) = at {
+                for late in calls.late(within, pc) {
+                    let slot = self.m.stack.get_mut(self.base.saturating_add(late.register));
+                    slot.map(|slot| overwrite(slot, Value::Null));
+                }
+                at = calls.call(within).map(|call| (call.within, call.pc));
+            }
+        }
         self.refresh_ctx(ctx);
     }
 
@@ -4408,15 +4579,13 @@ impl Tier for Bodied {
     }
 }
 
+/// In the order in which calls and returns ask for it: what lies in the first 128 bytes takes an
+/// instruction one byte to name.
+#[repr(C)]
 struct Machine<'i, T: Tier> {
-    /// Which machine it is: nothing is kept for it.
-    tier: std::marker::PhantomData<T>,
-    interp: &'i mut Interp,
-    /// Every frame's registers, frame after frame.
-    stack: Vec<Value>,
-    /// The cell each register carries, if any: beside `stack`, the same
-    /// length. A register with a cell reads and writes the cell.
-    cells: Vec<Option<Cell>>,
+    /// Every frame's registers, frame after frame. They stay where they are once machine code
+    /// runs on this machine, and so do the frames ([`Machine::settles`]).
+    stack: Pile<Value>,
     /// One record for each call that has not returned, 64 bytes that own
     /// nothing: ending a frame drops nothing. The tries and burns a frame opens
     /// are on the machine's two stacks from `tries` and `burns` up, and the
@@ -4428,15 +4597,19 @@ struct Machine<'i, T: Tier> {
     /// While a body runs, the calls that machine code made by itself since its
     /// host last looked are missing here ([`Host::stand`]).
     frames: Frames,
+    /// The burns open in every frame, frame after frame, innermost last.
+    burns: Vec<OpenBurn>,
     /// The tries open in every frame, frame after frame, innermost last. Of a frame
     /// whose function is quiet ([`Proto::quiet`]) only those in whose `finally` an error
     /// waits: which one takes an error is found when there is one ([`Machine::offer`]).
     tries: Vec<Open>,
-    /// The burns open in every frame, frame after frame, innermost last.
-    burns: Vec<OpenBurn>,
+    interp: &'i mut Interp,
     /// The closure each frame runs whose function captured anything: what
     /// it captured is read where it lies.
     closures: Vec<Rc<Function>>,
+    /// The cell each register carries, if any: beside `stack`, the same
+    /// length. A register with a cell reads and writes the cell.
+    cells: Vec<Option<Cell>>,
     /// Of a machine with bodies: no register from this one on owns anything, but
     /// for those of a body that runs, which knows of them. It is never below the end
     /// of the frame that the VM runs, whose registers may, and goes up to the end of a
@@ -4461,6 +4634,8 @@ struct Machine<'i, T: Tier> {
     ///
     /// [`NO_WINDOW`]: there is no memory for one.
     window: u32,
+    /// Which machine it is: nothing is kept for it.
+    tier: std::marker::PhantomData<T>,
 }
 
 /// How often the fast loop is started without a window of registers on a machine that was made
@@ -4471,16 +4646,16 @@ const WITHOUT_A_WINDOW: u32 = 32;
 /// [`Machine::window`] of a machine that can have none.
 const NO_WINDOW: u32 = u32::MAX;
 
-/// A machine's vectors between two runs. The interpreter keeps one set
-/// ([`Interp::vm_regs`]): a run takes it when it starts and gives it back,
+/// A machine's vectors between two runs. The interpreter keeps a few sets
+/// ([`Interp::vm_regs`]): a run takes one when it starts and gives it back,
 /// emptied, when it ends, so a builtin's callbacks (`xs.map(f)`) reuse
 /// one set of allocations instead of making three per element. A run
-/// inside a run (a callback inside a callback) finds none there and makes
-/// its own: two live machines never share one. A builtin that calls back
+/// inside a run (a callback inside a callback) takes another, and makes
+/// its own where none is left: two live machines never share one. A builtin that calls back
 /// for each element of a list holds one set for all of them ([`Again`]).
 #[derive(Default)]
 pub(crate) struct Regs {
-    stack: Vec<Value>,
+    stack: Pile<Value>,
     cells: Vec<Option<Cell>>,
     frames: Frames,
     tries: Vec<Open>,
@@ -4490,7 +4665,13 @@ pub(crate) struct Regs {
 
 /// The most registers a kept set holds room for: a run that grew its stack
 /// past this gives its vectors back to the allocator instead.
+///
+/// Not one whose registers stay where they are ([`Pile::settle`]). Its room is all there can
+/// ever be, and only what was used of it is memory.
 const KEPT_REGISTERS: usize = 1 << 14;
+
+/// The most sets that are kept: for calls back inside of calls back.
+const KEPT_SETS: usize = 4;
 
 /// What an instruction did to the flow.
 enum Flow {
@@ -4569,9 +4750,8 @@ fn body_of_top<'p>(
 }
 
 /// The address of `R(0)` in a frame at `base`: the first register of
-/// the frame, as a byte pointer. The register stack may grow during a
-/// helper call, so the caller reads this again after every call that
-/// returns. No `unsafe`: a mutable reference to the slot is a safe,
+/// the frame, as a byte pointer. Once machine code runs on the machine it stays there
+/// ([`Machine::settles`]). No `unsafe`: a mutable reference to the slot is a safe,
 /// bounds-checked operation, and a raw pointer from a reference is
 /// safe as long as it is not dereferenced here. `None` when the stack
 /// does not reach that register, which never happens in a well-pushed
@@ -4943,6 +5123,89 @@ impl Machine<'_, $Tier> {
         }
     }
 
+    /// A body is about to run that has these registers' variables in the registers by themselves
+    /// ([`native::Calls::alone`]): each comes out of its cell. Nobody reads that one any more. The
+    /// functions that share it in the bytecode were made for calls, which are over, and nobody has kept
+    /// one: that's what the body goes by.
+    ///
+    /// `false`, with nothing taken out, if somebody has one all the same: the bytecode goes on then.
+    /// (The frame has `regs` registers from `base` on. What the last such call was given may lie there
+    /// still. That is over, and goes here.)
+    #[inline(never)]
+    fn takes_out_of_cells(&mut self, calls: &native::Calls, (base, regs): (usize, usize)) -> bool {
+        if self.has_another(&calls.alone, base) {
+            let from = base.saturating_add(calls.left_from);
+            self.lets_go_of_who_shares(&calls.alone, base, from..base.saturating_add(regs));
+            if self.has_another(&calls.alone, base) {
+                return false;
+            }
+        }
+        for r in &calls.alone {
+            let i = base.saturating_add(*r);
+            let Some(Some(cell)) = self.cells.get(i) else {
+                continue;
+            };
+            let value = std::mem::replace(&mut *cell.borrow_mut(), Value::Null);
+            if let Some(slot) = self.stack.get_mut(i) {
+                overwrite(slot, value);
+            }
+            self.forget_cells(i, i.saturating_add(1));
+        }
+        true
+    }
+
+    /// Whether anybody but the frame at `base` has the cell of one of its registers `alone`.
+    fn has_another(&self, alone: &[usize], base: usize) -> bool {
+        alone.iter().any(|r| {
+            let cell = self.cells.get(base.saturating_add(*r));
+            cell.is_some_and(|cell| cell.as_ref().is_some_and(|cell| Rc::strong_count(cell) > 1))
+        })
+    }
+
+    /// The functions in the registers `from` that share the cell of one of the registers `alone` of the
+    /// frame at `base` go: they were given to a call that is over.
+    #[cold]
+    #[inline(never)]
+    fn lets_go_of_who_shares(
+        &mut self,
+        alone: &[usize],
+        base: usize,
+        from: std::ops::Range<usize>,
+    ) {
+        let (cells, stack) = (&self.cells, &mut self.stack);
+        let its = |r: &usize| cells.get(base.saturating_add(*r))?.as_ref();
+        let is_one = |cell: &Cell| alone.iter().filter_map(its).any(|own| Rc::ptr_eq(own, cell));
+        let end = from.end.min(stack.len());
+        for slot in stack.get_mut(from.start.min(end)..end).into_iter().flatten() {
+            let shares = match slot {
+                Value::Func(f) => match &f.body {
+                    FnBody::Compiled(f) => f.captures.all().iter().any(|captured| match captured {
+                        Capture::Cell(cell) => is_one(cell),
+                        Capture::Value(_) => false,
+                    }),
+                    FnBody::Walked(_) => false,
+                },
+                _ => false,
+            };
+            if shares {
+                overwrite(slot, Value::Null);
+            }
+        }
+    }
+
+    /// The bytecode goes on where such a body stopped, and there functions may share these variables:
+    /// each lies in a cell again. Where the bytecode would have none yet it makes one, with what the
+    /// register has, and never asks which one it was before that.
+    #[inline(never)]
+    fn puts_into_cells(&mut self, alone: &[usize], base: usize) {
+        for r in alone {
+            let i = base.saturating_add(*r);
+            if let (Some(slot), Some(carried)) = (self.stack.get_mut(i), self.cells.get_mut(i)) {
+                *carried = Some(cell(std::mem::replace(slot, Value::Null)));
+            }
+        }
+    }
+
     /// The frames of a body's calls in place can be made whenever somebody has
     /// to see one: so many calls may still nest, there is room for their records,
     /// and the register stack reaches as far as the functions' registers do; with a
@@ -4954,7 +5217,6 @@ impl Machine<'_, $Tier> {
             return false;
         }
         self.make_window(base.saturating_add(calls.last));
-        self.frames.has_room_for(calls.deep);
         true
     }
 
@@ -4998,12 +5260,20 @@ impl Machine<'_, $Tier> {
             }
         }
         let calls = body.calls();
-        if calls.is_some_and(|calls| !self.has_room_in_place(calls, base)) {
+        let regs = calls.map_or(0, |calls| calls.regs).max(proto.reg_count);
+        let has_room = calls.is_none_or(|calls| self.has_room_in_place(calls, base));
+        let most = self.room_for_calls(program, base.saturating_add(regs));
+        let Some(most) = most.filter(|_| has_room) else {
             // The bytecode goes on, which has each limit where it is.
             return Ok(BodyFlow::At(pc));
-        }
+        };
         // Its own registers are the body's to look at, which knows what is read.
         self.leave_nothing_from(base.saturating_add(proto.reg_count));
+        if let Some(calls) = calls.filter(|calls| !calls.alone.is_empty()) {
+            if !self.takes_out_of_cells(calls, (base, proto.reg_count)) {
+                return Ok(BodyFlow::At(pc));
+            }
+        }
         #[cfg(test)]
         native::ENTERED.with(|n| n.set(n.get() + 1));
         #[cfg(test)]
@@ -5019,9 +5289,7 @@ impl Machine<'_, $Tier> {
             }
         });
         let (budget, until) = body.share_of(self.interp);
-        let left = self.interp.calls_left();
-        let depth = i64::try_from(left).unwrap_or(i64::MAX);
-        let most = (self.frames.len()).saturating_add(left.min(native::bodies_that_fit()));
+        let depth = i64::try_from(self.interp.calls_left()).unwrap_or(i64::MAX);
         let (calls_now, loops) = self.interp.depth();
         let Some(frame) = self.frames.last_mut() else {
             return Err(Box::new(broken("an empty call stack", Span::default())));
@@ -5094,33 +5362,37 @@ impl Machine<'_, $Tier> {
         host.show_room(&mut ctx);
         // The body of a function that machine code can call begins as one that is
         // called: it is lent the arguments, and comes back with the result.
-        if pc == 0 && func != 0 && proto.can_be_called() {
+        let mut gives = Value::Null;
+        let bits = if pc == 0 && func != 0 && proto.can_be_called() {
             host.made = Some(made);
-            let (mut args, mut gives) = (NOTHING_LENT, Value::Null);
+            let mut args = NOTHING_LENT;
             let own = (base, proto.arity);
             swap_registers(&mut host.m.stack, own, &mut args);
             let closure = host.m.closures.get(made.up as usize);
             let on = Record::Ours(closure.map(cig_native::block::address_of));
             let lends = (&args, &mut gives);
-            let called = native.call_body(body, on, lends, &mut ctx, &mut host);
+            let mut bits = native.call_body(body, on, lends, &mut ctx, &mut host);
             host.has_its_record();
-            let stop = if layout::returned(called).is_some() {
-                // The VM returns from the frame, with that.
-                let (pc, r) = proto.ret.unwrap_or_default();
-                if let Some(to) = host.m.stack.get_mut(base.saturating_add(r as usize)) {
-                    overwrite(to, gives);
-                }
-                NativeStop::At(pc)
-            } else if called == layout::REFUSED {
+            if bits == layout::REFUSED {
                 swap_registers(&mut host.m.stack, own, &mut args);
-                native.$enter(body, at, &mut ctx, &mut host)
-            } else {
-                NativeStop::from_bits(called).unwrap_or(NativeStop::Defect(0))
-            };
+                bits = native.$enter(body, at, &mut gives, &mut ctx, &mut host);
+            }
             is_over(args, proto.arity);
-            return host.stopped(&mut ctx, stop);
-        }
-        let stop = native.$enter(body, at, &mut ctx, &mut host);
+            bits
+        } else {
+            native.$enter(body, at, &mut gives, &mut ctx, &mut host)
+        };
+        let stop = if layout::returned(bits).is_some() {
+            // The function got to its return, wherever the body was entered. The VM returns
+            // from the frame, with that.
+            let (pc, r) = proto.ret.unwrap_or_default();
+            if let Some(to) = host.m.stack.get_mut(base.saturating_add(r as usize)) {
+                overwrite(to, gives);
+            }
+            NativeStop::At(pc)
+        } else {
+            NativeStop::from_bits(bits).unwrap_or(NativeStop::Defect(0))
+        };
         host.stopped(&mut ctx, stop)
     }
 
@@ -5151,6 +5423,10 @@ impl Machine<'_, $Tier> {
         let Some(pair) = body.pair(0) else {
             return Ok(Called::Not);
         };
+        let end = base.saturating_add(proto.reg_count);
+        let Some(most) = self.room_for_calls(program, end) else {
+            return Ok(Called::Not);
+        };
         if self.interp.takes_samples() {
             proto.goes_into_code(d.pc);
         }
@@ -5159,18 +5435,15 @@ impl Machine<'_, $Tier> {
             if self.cells.get(reg).is_some_and(Option::is_some) {
                 return Ok(Called::Not);
             }
-            let end = base.saturating_add(proto.reg_count);
             self.hand_over(reg.saturating_add(1), d.b_u as usize, end);
         }
         // The function's arguments are all it finds, whatever the caller had there.
         let takes = program.funcs.get(func).map_or(0, |f| f.arity);
         let first = reg.saturating_add(1);
-        self.reaches(base.saturating_add(proto.reg_count));
+        self.reaches(end);
         self.leave_nothing_from(first.saturating_add(takes));
         let (budget, until) = body.share_of(self.interp);
-        let left = self.interp.calls_left();
-        let depth = i64::try_from(left).unwrap_or(i64::MAX);
-        let most = (self.frames.len()).saturating_add(left.min(native::bodies_that_fit()));
+        let depth = i64::try_from(self.interp.calls_left()).unwrap_or(i64::MAX);
         let (calls_now, loops) = self.interp.depth();
         let Some(r0) = frame_r0(&mut self.stack, first) else {
             return Ok(Called::Not);
@@ -5251,13 +5524,20 @@ impl Machine<'_, $Tier> {
 
 bodied_machine!(Bodied, BodyHost, enter_body);
 
+/// For how many registers a machine has room whose functions have machine code: for as many as
+/// the VM lets a script have ([`Machine::grow_to`]), or as fit in what one room may take.
+pub(crate) fn room_for_registers() -> usize {
+    let most = crate::value::max_alloc() / crate::value::COUNTED as usize;
+    most.min(cig_native::room::most() / size_of::<Value>())
+}
+
 impl<'i, T: Tier> Machine<'i, T> {
     /// A machine with nothing on it, on the vectors the last one gave back.
     #[inline(always)]
     fn start(interp: &'i mut Interp, window: bool) -> Machine<'i, T> {
         #[cfg(test)]
         MACHINES.with(|n| n.set(n.get() + 1));
-        let regs = interp.vm_regs.take().unwrap_or_default();
+        let regs = interp.vm_regs.pop().unwrap_or_default();
         Machine {
             tier: std::marker::PhantomData,
             interp,
@@ -5345,9 +5625,74 @@ impl<T: Tier> Machine<'_, T> {
             return Ok(());
         }
         crate::value::check_values(len as u128, "the VM's registers", span)?;
-        self.stack.resize(len, Value::Null);
+        // Where they stay where they are there is room for as many as that lets through, but
+        // for a process with a limit on its addresses ([`room_for_registers`]).
+        if !self.stack.grow_to(len) {
+            return Err(crate::value::no_memory("the VM's registers", span).into());
+        }
         self.cells.resize(len, None);
         Ok(())
+    }
+
+    /// How many frames there can be in all while machine code runs whose own registers end at
+    /// `end`: as many calls as may nest, and as have a place for their registers. A body takes no
+    /// more than [`layout::REGISTERS`] for each, and asks nobody. What a call is made with is
+    /// written to the next place before the call is refused, so one stays free. The first register
+    /// there is the VM's too from here on: a function lies in it that is called by its value.
+    ///
+    /// Machine code has the addresses of its registers and of its calls' records in registers of
+    /// the processor's, over calls and whatever it has the VM do. So before any runs on this
+    /// machine they are where they stay from then on. `None` where the system has no memory
+    /// of that length, or there is no such place left: then the bytecode runs.
+    #[inline(always)]
+    fn room_for_calls(&mut self, program: &Program, end: usize) -> Option<usize> {
+        /// With fewer places than this a machine asks for more.
+        const FEW: usize = 64;
+        if !self.stack.stay() && !self.moves_in(program) {
+            return None;
+        }
+        let places = |m: &Self| m.stack.capacity().saturating_sub(end) / layout::REGISTERS as usize;
+        let mut there = places(self);
+        if there < FEW {
+            self.stack
+                .opens(end.saturating_add(FEW * layout::REGISTERS as usize));
+            there = places(self);
+        }
+        self.grow_to(end.saturating_add(1), Span::default()).ok()?;
+        let left = self.interp.calls_left().min(native::bodies_that_fit());
+        Some((self.frames.len()).saturating_add(left.min(there.checked_sub(1)?)))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn moves_in(&mut self, program: &Program) -> bool {
+        let moved = self.has_a_place_to_stay();
+        if let Some(native) = program.native().filter(|_| !moved) {
+            native.has_no_room();
+        }
+        moved
+    }
+
+    fn has_a_place_to_stay(&mut self) -> bool {
+        /// What the system has refused it once, it will refuse again.
+        static IS_REFUSED: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        use std::sync::atomic::Ordering::Relaxed;
+        let most = room_for_registers();
+        #[cfg(test)]
+        let most = most.min(ROOM_FOR.with(std::cell::Cell::get));
+        if most == 0 || IS_REFUSED.load(Relaxed) {
+            return false;
+        }
+        /// As many registers can be used at the start: a place each for a thousand calls. Some
+        /// systems count what a process could write to as if it had it.
+        const AT_FIRST: usize = 1024 * layout::REGISTERS as usize;
+        // A frame for each call that can nest ([`Interp::enter_call`]), one for what the machine
+        // was made for, and one behind the last ([`Frames::room`]).
+        let settled = self.frames.settle(crate::interp::MAX_CALL_DEPTH + 2)
+            && self.stack.settle(most, AT_FIRST);
+        IS_REFUSED.store(!settled, Relaxed);
+        settled
     }
 
     /// The VM runs a frame whose registers end there, or put what a call is made with
@@ -5479,8 +5824,9 @@ impl<T: Tier> Machine<'_, T> {
         tries.clear();
         burns.clear();
         closures.clear();
-        if stack.capacity() <= KEPT_REGISTERS {
-            interp.vm_regs = Some(Regs {
+        let is_small = stack.capacity() <= KEPT_REGISTERS || stack.stay();
+        if is_small && interp.vm_regs.len() < KEPT_SETS {
+            interp.vm_regs.push(Regs {
                 stack,
                 cells,
                 frames,
@@ -9109,6 +9455,10 @@ thread_local! {
     /// How often a `steps` of this thread's machines was one the countdown
     /// did not hold ([`Machine::steps_at_the_stop`]).
     pub(crate) static AT_THE_STOP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// For how many registers of a machine of this thread there is memory in which they can
+    /// stay where they are ([`Machine::moves_in`]).
+    pub(crate) static ROOM_FOR: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(usize::MAX) };
     /// How often a machine of this thread handed its frames to the one that
     /// is in a build of native code that came ([`go_over`]).
     pub(crate) static WENT_OVER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };

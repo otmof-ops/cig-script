@@ -121,6 +121,9 @@ pub enum Unused {
     /// This cig was built by a Rust whose library lays a list or a map out
     /// otherwise than native code reads them ([`cig_native::block`]).
     Unlike,
+    /// The system has no memory of the length in which the registers that native code runs on
+    /// stay where they are ([`cig_native::room`]): a limit on the process's addresses.
+    NoRoom,
 }
 
 impl std::fmt::Display for Unused {
@@ -136,6 +139,11 @@ impl std::fmt::Display for Unused {
             Unused::Unlike => write!(
                 f,
                 "this cig was built by a Rust whose lists lie in memory otherwise than native code reads them"
+            ),
+            Unused::NoRoom => write!(
+                f,
+                "the system has no {} MiB of addresses for the registers that native code runs on",
+                (crate::vm::room_for_registers() * cig_native::value::SIZE).div_ceil(1 << 20)
             ),
         }
     }
@@ -1363,7 +1371,7 @@ pub(crate) mod tests {
                 self.calls += 1;
                 std::ptr::null()
             }
-            fn step_in(&mut self, _ctx: &mut Context) -> bool {
+            fn step_in(&mut self, _ctx: &mut Context, _pc: u32) -> bool {
                 self.calls += 1;
                 false
             }
