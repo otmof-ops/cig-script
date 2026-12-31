@@ -1,8 +1,8 @@
 [
     {
-        "name": "s27-both",
+        "name": "s28-look",
         "repository": "cig-compile",
-        "commit": "2abeb981f1686bcf00bbe6732ac21a706deeb5fe",
+        "commit": "0299c4c89598da75397aecadc7eccac2fdc961da",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
