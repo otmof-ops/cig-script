@@ -33,6 +33,13 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A board of the field can be about any language** (#388). `field.py board --about node` makes the
+  same three files with Node.js looked at and cig among its rivals, from the same rows, and the
+  first lines of every board say whom it's about and whose tool it is. A side with no build step
+  isn't judged on building: `cig run` had cells there that nothing could close. Output into a pipe
+  has a cell of its own. And what's built of one program lies by the program's name: all C#
+  programs of a suite had run as the first one built, and no board had a figure from them.
+  (Internal.)
 - **A function keeps its machine code when it's handed something wrong** (#388, decision 0008,
   section 4). A program that looks through a few thousand rows and catches the errors of the bad
   ones hands null to a function that wants a list. Each time the machine code left, which was
