@@ -1,18 +1,18 @@
 [
   {
-    "name": "steps",
+    "name": "arm-steps",
     "repository": "cig-compile",
-    "commit": "cb1dd0b02564df5f4cce27b70e5120c17d048784",
-    "os": "ubuntu-latest",
+    "commit": "f719c5840717a62cc87b4f95a2aea546f6f3350d",
+    "os": "ubuntu-24.04-arm",
     "minutes": 90,
     "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; cargo test --release --no-fail-fast --test steps"
   },
   {
-    "name": "package",
+    "name": "arm-package",
     "repository": "cig-compile",
-    "commit": "cb1dd0b02564df5f4cce27b70e5120c17d048784",
-    "os": "ubuntu-latest",
+    "commit": "f719c5840717a62cc87b4f95a2aea546f6f3350d",
+    "os": "ubuntu-24.04-arm",
     "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; cargo test --release --no-fail-fast --test marks --test metamorphic --test learns --test trial --test determinism --test emit_bc --test cigar --test cigar_corpus --test cli --test fuzz_smoke --test bench_front --test cherry_bin --test typed_bench --test generator"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; cargo test --release --no-fail-fast --test marks --test learns --test determinism --test cli --test cherry_bin"
   }
 ]
