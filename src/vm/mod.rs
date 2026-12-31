@@ -88,7 +88,8 @@ use crate::interp::{
 use crate::shape::{self, Entries};
 use crate::syntax::ast::BinOp;
 use crate::syntax::span::Span;
-use crate::value::{takes_items, text_of, Builtin, FnBody, Function, List, Map, Text, Value};
+use crate::value::{puts_behind, takes_items, text_of};
+use crate::value::{Builtin, FnBody, Function, List, Map, Text, Value};
 use cig_bytecode::opcode::{note, Fmt};
 use cig_bytecode::quiet::Takes;
 use cig_bytecode::{
@@ -467,7 +468,8 @@ impl Proto {
     /// The bytecode makes the call at `pc`, of a function that has machine code: some 850
     /// instructions for a body and 220 for a typed entry, where machine code makes the same
     /// call in thirty. The profile keeps how often ([`feedback::into_code`]), so that the
-    /// caller is machine code in the next build.
+    /// caller is machine code in the next build. A run without samples keeps no profile, and
+    /// doesn't come here: a compiled program's.
     fn goes_into_code(&self, pc: u32) {
         let made = || self.code.iter().map(|_| std::cell::Cell::new(0));
         let all = self.into_code.get_or_init(|| made().collect());
@@ -503,33 +505,43 @@ impl Proto {
     /// Every way to one says the same in what the lowering writes. A module written by hand may
     /// have two that `differ` at an instruction, and that has what one of them says.
     fn count_loops_or(&self, mut differ: impl FnMut(usize)) -> Box<[u32]> {
-        let mut all: Vec<Option<u32>> = vec![None; self.code.len()];
+        const UNSEEN: u32 = u32::MAX;
+        let mut all = vec![UNSEEN; self.code.len()];
         let mut open = vec![(0, 0)];
-        while let Some((pc, nest)) = open.pop() {
-            let (Some(Some(d)), Some(seen)) = (self.code.get(pc), all.get_mut(pc)) else {
-                continue;
-            };
-            if let Some(was) = *seen {
-                if was != nest {
-                    differ(pc);
+        while let Some((mut pc, mut nest)) = open.pop() {
+            // Straight on, to where that ends or somebody has been.
+            while let (Some(Some(d)), Some(seen)) = (self.code.get(pc), all.get_mut(pc)) {
+                if *seen != UNSEEN {
+                    if *seen != nest {
+                        differ(pc);
+                    }
+                    break;
                 }
-                continue;
-            }
-            *seen = Some(nest);
-            let nest = if d.op == Op::STEPS { d.a } else { nest };
-            open.extend(jump_target(d).map(|to| (to, nest)));
-            let ends = [Op::JMP, Op::LOOP, Op::RET, Op::THROW, Op::TAILCALL];
-            if !ends.contains(&d.op) {
-                open.push((pc + d.width as usize, nest));
-            }
-            if d.op == Op::TRY_ENTER {
-                let handler = self.handlers.get(d.b_u as usize);
-                let its = handler.map(|h| [h.handler_pc, h.finally_pc]);
-                let its = its.into_iter().flatten().filter(|pc| *pc != RESERVED_U32);
-                open.extend(its.map(|pc| (pc as usize, nest)));
+                *seen = nest;
+                if d.op == Op::STEPS {
+                    // No loop nests as deep as the number that stands for none.
+                    nest = d.a.min(UNSEEN - 1);
+                }
+                open.extend(jump_target(d).map(|to| (to, nest)));
+                if d.op == Op::TRY_ENTER {
+                    let handler = self.handlers.get(d.b_u as usize);
+                    let its = handler.map(|h| [h.handler_pc, h.finally_pc]);
+                    let its = its.into_iter().flatten().filter(|pc| *pc != RESERVED_U32);
+                    open.extend(its.map(|pc| (pc as usize, nest)));
+                }
+                if matches!(
+                    d.op,
+                    Op::JMP | Op::LOOP | Op::RET | Op::THROW | Op::TAILCALL
+                ) {
+                    break;
+                }
+                pc += d.width as usize;
             }
         }
-        all.into_iter().map(|nest| nest.unwrap_or(0)).collect()
+        for nest in all.iter_mut().filter(|nest| **nest == UNSEEN) {
+            *nest = 0;
+        }
+        all.into_boxed_slice()
     }
 
     /// A frame of it holds its registers and nothing beside them: no cell, no
@@ -5088,7 +5100,9 @@ impl Machine<'_, $Tier> {
         let Some(pair) = body.pair(0) else {
             return Ok(Called::Not);
         };
-        proto.goes_into_code(d.pc);
+        if self.interp.takes_samples() {
+            proto.goes_into_code(d.pc);
+        }
         if !proto.plain {
             // The result goes to a register, and to no cell one carries.
             if self.cells.get(reg).is_some_and(Option::is_some) {
@@ -5605,10 +5619,7 @@ impl<T: Tier> Machine<'_, T> {
             (Value::List(list), More::One(Value::List(more))) => {
                 let is_there = matches!(place, Value::List(is) if List::ptr_eq(is, list));
                 match (list.try_borrow_mut(), more.try_borrow()) {
-                    (Ok(mut items), Ok(more)) if is_there => {
-                        items.extend(more.iter().map(Value::copy));
-                        true
-                    }
+                    (Ok(mut items), Ok(more)) if is_there => puts_behind(&mut items, &more),
                     _ => false,
                 }
             }
@@ -6851,7 +6862,9 @@ impl<T: Tier> Machine<'_, T> {
                 let values = self.window(base, d.a, d.b_u, span)?;
                 let mut line = String::new();
                 for (i, v) in values.iter().enumerate() {
-                    exhale_part(&mut line, i, v);
+                    if !exhale_part(&mut line, i, v) {
+                        return Err(crate::value::too_long(span).into());
+                    }
                 }
                 self.interp.write_exhaled(line)?;
             }
@@ -6865,7 +6878,8 @@ impl<T: Tier> Machine<'_, T> {
                         text_of(parts.iter().map(Some))
                     }
                 };
-                let made = made.ok_or_else(|| broken("a part that is not there", span))?;
+                // Every part is there, so what isn't is memory for the text.
+                let made = made.ok_or_else(|| crate::value::too_long(span))?;
                 self.set(base, d.a, made, span)?;
             }
 
@@ -7665,7 +7679,9 @@ impl<T: Tier> Machine<'_, T> {
             true => native.late_unit()?,
         };
         native.opens_entry(coded, &program.functions, func, entry);
-        proto.goes_into_code(d.pc);
+        if self.interp.takes_samples() {
+            proto.goes_into_code(d.pc);
+        }
         if let Err(e) = self.interp.enter_call(Span::default()) {
             return Some(Err(e.at(span_at(proto, d.pc)).into()));
         }
@@ -10608,6 +10624,10 @@ fn fast_add<R: FrameRegs + ?Sized>(
     let (Value::Str(l), Value::Str(r)) = (regs.reg(d.b_u)?, right) else {
         return fast_join(regs, proto, d);
     };
+    // The general way says why not.
+    if !crate::value::has_room(l.len() as u128 + r.len() as u128) {
+        return None;
+    }
     let made = Value::Str(Text::joined(l, r));
     put_result(regs, d.a, made);
     Some(Ok(next))
@@ -10653,7 +10673,11 @@ fn fast_join<R: FrameRegs + ?Sized>(
     };
     let made = {
         let (l, r) = (l.try_borrow().ok()?, r.try_borrow().ok()?);
+        // The general way says why not.
         let room = l.len().checked_add(r.len())?;
+        if !crate::value::has_room_for(room) {
+            return None;
+        }
         Value::list_with(room, |items| {
             items.extend(l.iter().map(|v| v.copy()));
             items.extend(r.iter().map(|v| v.copy()));
@@ -11088,7 +11112,13 @@ fn list_form<R: FrameRegs + ?Sized>(
             })
             .ok_or_else(lost)?
         }
-        Op::INTERP_L => interpolate_list(regs, consts, list).ok_or_else(lost),
+        Op::INTERP_L => {
+            let is_there = |o: &Operand| operand(regs, consts, *o).is_some();
+            interpolate_list(regs, consts, list).ok_or_else(|| match list.iter().all(is_there) {
+                true => crate::value::too_long(span).into(),
+                false => lost(),
+            })
+        }
         Op::LISTOF => list_of(regs, consts, list).ok_or_else(lost),
         Op::MAPOF => {
             let site = proto
@@ -11147,6 +11177,8 @@ fn fast_iterprep<R: FrameRegs + ?Sized>(
         Value::List(_) if known == walks::UNASKED => return None,
         Value::List(list) => drop(list.try_borrow().ok()?),
         Value::Map(map) => drop(map.try_borrow().ok()?),
+        // The general way says why not.
+        Value::Str(text) if !crate::value::has_room_for_characters(text) => return None,
         Value::Str(_) => {}
         _ => return None,
     }

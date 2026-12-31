@@ -54,7 +54,7 @@ footer         80 bytes, at the body's end
 | 0 | 8 | magic, ASCII `CIGNATV1` |
 | 8 | 4 | format version: `4` |
 | 12 | 4 | architecture: `1` x86-64, `2` aarch64 |
-| 16 | 4 | interface version: `19` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
+| 16 | 4 | interface version: `20` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
 | 20 | 4 | code length |
 | 24 | 4 | entry count |
 | 28 | 4 | site count |

@@ -155,10 +155,23 @@ pub(crate) fn rows_to_text(
     };
     let list = list.borrow();
     let mut out = String::new();
+    // How long it may get before somebody asks for memory.
+    let mut most = crate::value::max_alloc();
     let mut columns: Option<Vec<Key>> = None;
+    // The text of a cell, and of nothing where there is none.
+    let cell = |v: Option<&Value>| {
+        let mut said = String::new();
+        match v.is_none_or(|v| v.write_display(&mut said)) {
+            true => Ok(said),
+            false => Err(crate::value::too_long(s)),
+        }
+    };
     for (n, row) in list.iter().enumerate() {
         let fields: Vec<String> = match row {
-            Value::List(r) => r.borrow().iter().map(|v| v.display()).collect(),
+            Value::List(r) => {
+                let r = r.borrow();
+                r.iter().map(|v| cell(Some(v))).collect::<Result<_, _>>()?
+            }
             Value::Map(m) => {
                 let m = m.borrow();
                 let cols = columns.get_or_insert_with(|| m.keys().cloned().collect());
@@ -173,8 +186,8 @@ pub(crate) fn rows_to_text(
                     out.push('\n');
                 }
                 cols.iter()
-                    .map(|c| m.get(c).map(|v| v.display()).unwrap_or_default())
-                    .collect()
+                    .map(|c| cell(m.get(c)))
+                    .collect::<Result<_, _>>()?
             }
             other => {
                 return Err(type_error(format!(
@@ -184,6 +197,11 @@ pub(crate) fn rows_to_text(
                 .at(s))
             }
         };
+        let row = fields.iter().map(|f| f.len() + 1).sum::<usize>();
+        if out.len() + row > most {
+            let next = crate::value::may_go_on(out.len() + row, None);
+            most = next.ok_or_else(|| crate::value::too_long(s))?;
+        }
         out.push_str(
             &fields
                 .iter()
@@ -193,7 +211,10 @@ pub(crate) fn rows_to_text(
         );
         out.push('\n');
     }
-    Ok(out)
+    match crate::value::has_room(out.len() as u128) {
+        true => Ok(out),
+        false => Err(crate::value::too_long(s)),
+    }
 }
 
 fn parse(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
