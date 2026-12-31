@@ -151,6 +151,7 @@ pub type BodyFn = native!(
 /// The body of no function, `$name`: it refuses every call, by either way in
 /// ([`layout::DOOR`]). By the first one it is a [`BodyFn`], and the context has the steps as
 /// they were given.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 macro_rules! refuses_by {
     ($name:literal: $($line:literal)+) => {
         core::arch::global_asm!(
@@ -210,6 +211,7 @@ pub(crate) fn refuses() -> u64 {
 /// # Safety
 ///
 /// `body` is a body that has such an index, and `ctx` is as it needs it.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline(always)]
 unsafe fn resumed(body: BodyFn, ctx: *mut Context, at: u32) -> Gave {
     let at = core::ptr::null_mut::<u8>().wrapping_byte_add(at as usize);
