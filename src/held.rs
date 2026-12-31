@@ -304,6 +304,12 @@ impl<N: Width> Row<N> {
     #[cold]
     #[inline(never)]
     fn push_elsewhere(&mut self, value: Value) {
+        self.push_with_more_room(value);
+    }
+
+    /// `value` behind the others, for which there is no room where they lie.
+    #[inline(always)]
+    fn push_with_more_room(&mut self, value: Value) {
         self.reserve(1);
         self.push(value);
     }
@@ -415,6 +421,12 @@ impl<N: Width> Row<N> {
     /// No values. The room stays.
     pub fn clear(&mut self) {
         self.truncate(0);
+    }
+
+    /// The address of the first value's place, for machine code that puts one behind the others
+    /// ([`cig_native::Helpers::make_room`]).
+    pub(crate) fn items_lie_at(&self) -> u64 {
+        self.head.items.as_ptr() as usize as u64
     }
 
     /// Room for `more` values, and for some that may follow them.
@@ -913,6 +925,19 @@ impl Part<AMap> {
         self.beside.own_keys_mut()
     }
 
+    /// `value` behind the others, if there is room for it where they lie. Otherwise it is given
+    /// back.
+    #[inline(always)]
+    pub(crate) fn push_value_in_room(&mut self, value: Value) -> Result<(), Value> {
+        self.row.push_in_room(value)
+    }
+
+    /// `value` behind the others, for which there is no room where they lie.
+    #[inline(always)]
+    pub(crate) fn push_value_with_more_room(&mut self, value: Value) {
+        self.row.push_with_more_room(value);
+    }
+
     /// `value` behind the others.
     #[inline(always)]
     pub(crate) fn push_value(&mut self, value: Value) {
@@ -1021,6 +1046,8 @@ const _: () = {
     assert!(offset_of!(Head<AMap>, part.beside) + 4 == block::SHAPE);
     assert!(offset_of!(Head<AMap>, part.row.items) == block::MAP_ITEMS);
     assert!(offset_of!(Head<AMap>, part.row.len) == block::MAP_LEN);
+    assert!(offset_of!(Head<AMap>, part.row.room) == block::MAP_ROOM);
+    assert!(size_of::<<<AMap as Kind>::Width as Width>::Room>() == 2);
     assert!(size_of::<Head<AMap>>() == block::VALUES);
     assert!(OWN == block::OWN);
 };
@@ -1440,7 +1467,7 @@ impl<K: Kind> Drop for Held<K> {
 /// `at` is a block nobody holds any more, and nobody else calls this for it.
 #[inline(never)]
 unsafe fn last<K: Kind>(at: At<K>) {
-    let _leave = drops::Leave::new();
+    let _level = drops::Level::new();
     /// Gives the block back when it is dropped, after what was in it: also where that
     /// fails.
     struct Back<K: Kind>(At<K>, Layout);

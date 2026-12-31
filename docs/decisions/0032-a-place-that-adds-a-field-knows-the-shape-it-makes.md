@@ -3,7 +3,7 @@
 
 # 0032: A place that adds a field knows the shape it makes
 
-**Status:** accepted and built, 2026-12-28 (#388, S5: experiment E12, idea I109).
+**Status:** accepted and built, 2026-12-28 (#388, S5: experiment E12, idea I109). Since 2026-12-31 the place says both shapes, and machine code adds the field by itself (section 3).
 
 ## Context
 
@@ -42,6 +42,16 @@ Both did nothing for a field that wasn't there, and now they add it. A map that 
 
 **A map may lie elsewhere after a field was written.** Its row of entries can have no room and move. Machine code may have in view where a map's values lie, and a field's write by the runtime used to leave that as it was. So this is interface 12 of native code: code that was made for interface 11 isn't loaded, and what `cig cherry` kept is made again.
 
+### 3. The cell has room for both shapes (since 2026-12-31)
+
+The cell of a field had four bytes for the shape, two for how far the value lies from the map's first, and two for the field's place. The place is that distance divided by sixteen, so it said nothing new. Now those two bytes hold the shape that the map had before it got the field, if the field is its last key (`FIELD_FROM`). A run gives at most 65,536 numbers for shapes, so any of them fits.
+
+A map is *the kept one without its last key* when its shape is that number. It's one compare, and nobody asks the tree or counts the map's keys: a map of a shape has the keys of that shape. The interpreter goes by that, and so does machine code (cig-compile's decision 0039, section 7). It puts the value behind the map's last one, says that there is one more, and gives the map the cell's shape. For that a map's block says how much room it has (`MAP_ROOM`). Both are part of interface 18.
+
+**A place that sees more maps than its cell holds.** The cell has what the place knows of the last map it had to look at. What stood there before goes into the table that all places of the program share, 1,024 rows. It's there under the shape that such a map has with the field, and now under the one it had before, too. So a place that gives a field to five kinds of objects by turns looks for it by its name five times and never again. @TURNS@ Where two shapes or two places choose the same row, the last one has it, and the other looks by the name once more.
+
+**There is no 65,537th shape.** The tree is full then, as it was before this. A map that gets a key for which there is no shape yet goes on with a list of its own keys, and its fields are looked for by their names. Machine code leaves such a map to the runtime. What the cells and the table know stays true: a map of a shape that is there still gets its field by one compare, and has one of the old shapes then.
+
 ## What it gives
 
 `cig run` on the build that ships beside the one before: the median ratio of twelve pairs of runs, moments apart, and its 95% interval. The programs are small, and each does one thing.
@@ -57,11 +67,12 @@ Machine code gets more of it, since its body goes on now: 200,000 objects of thr
 
 ## What was considered
 
-- **Both shapes in the place's cell,** the one before and the one after, as a literal's key has them. The cell of a field has a shape, the place and how far the value lies from the first, and machine code reads it as one word. There's no room for a second shape. Asking the tree where a shape came from is one read.
-- **Machine code that adds the field by itself.** The next step, if objects made this way turn out to be hot in real programs. It needs the tree of shapes where machine code can read it, and a rule for a row with no room.
-- **Room for all the fields at the first one.** A row grows from four entries to eight and so on, and each time its values move. The shape could say how many keys its maps got in the end. Left for later: it's worth something from the fifth field on.
+- **Both shapes in the place's cell,** the one before and the one after, as a literal's key has them. The cell of a field has a shape, the place and how far the value lies from the first, and machine code reads it as one word. It seemed to have no room for a second shape. (It has: section 3.)
+- **Machine code that adds the field by itself.** It seemed to need the tree of shapes where machine code can read it. (It doesn't: section 3.)
+- **Room for all the fields at the first one.** A row grows from four entries to eight and so on, and each time its values move. Compiled code does it since 2026-12-31: what follows a `{}` says how many fields it gets. For maps of data the shape remembers it ([0031](0031-a-map-read-from-data-is-a-record.md), section 5). The interpreter still begins with four.
 
 ## How it's held
 
 - `vm/tests.rs`: `a_key_is_added_without_a_look_at_the_keys_that_are_there` counts the lookups by name while fifty objects are made. There is one for each place in the code. `a_key_is_added_right_whatever_the_place_met_before` writes one field into fourteen kinds of maps, each after each other: empty, with the key at the front, in the middle, at the end or not at all, of data, a dictionary, one that lost a key, one with a row that's full. Both run on every path the VM has. `a_place_that_met_the_key_in_front_adds_none_to_a_map_that_ends_in_it` is the case that the number of keys is asked for: a map that came before the kept one and has the key already. `a_write_at_any_place_leaves_every_key_once_and_the_shape_its_own` makes 40,000 random writes at 22 places, to maps of any history, beside a model, and does it again with the tree of shapes full.
 - `shape.rs`: a shape comes before the ones that have a key more, and before no other. In a debug build the map itself is asked whether it has the key already.
+- `vm/ways.rs`: what a cell held is found by the shape with the field and by the one before it, and neither is taken for the other. The first of the tests above counts the lookups by name where two to five kinds of objects come to one place by turns.
