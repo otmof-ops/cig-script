@@ -1,8 +1,8 @@
 [
     {
-        "name": "s52-pair-base",
+        "name": "s52-pair-head",
         "repository": "cig-compile",
-        "commit": "b7ec6b9f6ee76e153736c201ef75e560c2f23bed",
+        "commit": "3db22d2d17b302917b848f7ac6f17c5c554851bc",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
