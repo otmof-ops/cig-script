@@ -32,13 +32,14 @@ fn prints(src: &str, what: &str) {
 }
 
 /// With arguments, which lie in a row behind the receiver, and with none, where
-/// the receiver is wherever it was. The first call of a function finds it not
-/// loaded yet, and that one is the general path's.
+/// the receiver is wherever it was. The first call of a function is one of them,
+/// though it finds the function not loaded yet: what the outermost method of a
+/// script calls would run on another machine otherwise, to the script's end.
 #[test]
 fn a_function_in_a_maps_field_is_called_with_a_frame() {
     let src = "pull add(self, x) {\n  self.n = self.n + x\n  snuff self.n\n}\npull get() { snuff 5 }\nstick o = {n: 0, add: add, get: get}\nroll t = 0\nfor i in 0..10 {\n  t = t + o.add(o, i) * o.get()\n}\nexhale t, o.n\n";
     prints(src, "825 45\n");
-    assert_eq!(methods(src), ("825 45\n".to_string(), 18));
+    assert_eq!(methods(src), ("825 45\n".to_string(), 20));
 }
 
 /// The call is in the middle of others' registers: what lies around it is what
@@ -49,7 +50,7 @@ fn a_methods_result_goes_to_its_own_register_and_no_other() {
     let each = |i: i64| format!("[{}, 0, [{}, [0, 0]], {}, 0, {i}]\n", i + 1, i + 1, i + 2);
     let want: String = (0..3).map(each).collect();
     prints(src, &want);
-    assert_eq!(methods(src).1, 15 - 2);
+    assert_eq!(methods(src).1, 15);
 }
 
 /// A map keeps its function for as long as the call runs, whoever else lets go
@@ -73,9 +74,8 @@ fn a_method_writes_no_register_of_its_caller() {
     let each = |i: i64| format!("[2, {}, {i}]\n", i + 1);
     let want: String = (0..4).map(each).collect();
     prints(src, &want);
-    // Every call but the first of each function, and `puts` is called again in
-    // every turn.
-    assert_eq!(methods(src).1, 4 * 5 - 2);
+    // Every call, and `puts` is called again in every turn.
+    assert_eq!(methods(src).1, 4 * 5);
 }
 
 /// Under a body that hands the interpreter what follows a method is made with a
@@ -95,8 +95,7 @@ fn a_method_under_a_body_is_no_run_of_its_own() {
     assert!(end.is_ok(), "{:?}", end.err().map(|e| e.message));
     assert_eq!(buf.text(), "6 7\n");
     assert!(native::ENTERED.get() > before.1);
-    // All but the first, which finds the function not loaded yet.
-    assert_eq!(QUICK_METHODS.get() - before.0, 10 - 1);
+    assert_eq!(QUICK_METHODS.get() - before.0, 10);
 }
 
 /// The operands of a method are where they were after it, as beside one of the
@@ -113,7 +112,7 @@ fn a_methods_arguments_stay_where_they_are() {
             abc(Op::INSERTMAP, 0, 2, 3),
             abc(Op::MOV, 1, 0, 0),
             int(2, 5),
-            abc(Op::CALLM, 1, 0, 1), // the general path: it isn't loaded yet
+            abc(Op::CALLM, 1, 0, 1),
             abc(Op::MOV, 1, 0, 0),
             int(2, 7),
             abc(Op::CALLM, 1, 0, 1),
@@ -149,8 +148,8 @@ fn a_place_that_meets_many_maps_finds_each_ones_function() {
 fn what_is_no_function_there_is_what_it_was() {
     let src = "pull f(x) { snuff x }\nstick o = {f: f, size: len, n: 3}\nexhale o.f(1), o.f(2)\nexhale o.size([1, 2])\nfor call in 0..5 {\n  try {\n    if call == 0 { o.n(1) }\n    if call == 1 { o.none(1) }\n    if call == 2 { o.f() }\n    if call == 3 { o.f(1, 2) }\n    if call == 4 { [1].f(2) }\n  } ashtray e { exhale e.message, e.line }\n}\n";
     script_agrees_under_bodies(src, 0);
-    // The second of the two that are right, whose function is there by then.
-    assert_eq!(methods(src).1, 1);
+    // The two that are right.
+    assert_eq!(methods(src).1, 2);
 }
 
 /// An error in a method is offered to the tries in it, and then at the call. One
@@ -346,4 +345,122 @@ fn the_last_call_leaves_nothing_while_the_next_runs_on_a_machine_of_its_own() {
         (101..160).contains(&most),
         "{most}, and a list of a hundred rows is 101"
     );
+}
+
+/// A function that doesn't verify is the same error behind a map's field as anywhere: the call finds
+/// out, and leaves it to the general path to say.
+#[test]
+fn a_method_that_does_not_verify_is_refused_at_its_first_call() {
+    let mut f = main_fn(
+        3,
+        vec![
+            abc(Op::NEWMAP, 0, 1, 0),
+            Instr::abx(Op::LOADK, 1, 0),
+            Instr::abx(Op::CLOSURE, 2, 0),
+            abc(Op::INSERTMAP, 0, 1, 2),
+            abc(Op::CALLM, 0, 0, 1),
+            ret(0),
+        ],
+    );
+    f.constants = vec![Constant::Str("f".into())];
+    f.children = vec![bad_fn()];
+    let before = QUICK_METHODS.get();
+    let end = run(&mut interp(), &opened(&module(f)));
+    assert_eq!(end.err().map(|e| e.code), Some("E1050"));
+    assert_eq!(QUICK_METHODS.get(), before);
+}
+
+/// What `src` prints on the VM, from bytecode that is read function by function as each is called for
+/// the first time, how many machines it took, and how often the fast loop had no window of registers.
+fn machines(src: &str, bodies: bool) -> (String, u64, u64) {
+    let p = script_program(src);
+    let style = styles().next().expect("the whole function");
+    if bodies {
+        super::super::stack_starts_here(2 << 20);
+        p.attach_test_bodies_for_every_pc();
+    }
+    let buf = Buf::default();
+    let mut i = interp();
+    i.out = Box::new(buf.clone());
+    let before = (MACHINES.get(), CHECKED_RUNS.get());
+    let end = in_style(style, || run_script(&mut i, &p));
+    assert!(end.is_ok(), "{src}: {:?}", end.err().map(|e| e.message));
+    (
+        buf.text(),
+        MACHINES.get() - before.0,
+        CHECKED_RUNS.get() - before.1,
+    )
+}
+
+/// **Whoever calls a function for the first time makes the call where any later one is made.** Bytecode
+/// that was kept is read function by function. If the first call of one went another way, a script whose
+/// last line is `app.run()` would run there from its first line to its last.
+///
+/// So each kind of call is the only one in its script, and each script takes one machine. (A builtin
+/// that calls back may have one more, for all of its calls.)
+#[test]
+fn a_first_call_is_made_as_every_other() {
+    let app = "pull run(self, n) {\n  roll t = 0\n  for i in 0..n { t = t + self.step(self, i) }\n  snuff t\n}\npull step(self, x) { snuff x + self.k }\npull handed(x) { snuff x + 1 }\nstick app = {k: 1, run: run, step: step, handed: handed}\n";
+    let calls = [
+        ("a method", "exhale app.run(app, 4)\n", "10\n"),
+        (
+            "a method where a receiver may be null",
+            "exhale app?.run(app, 4)\n",
+            "10\n",
+        ),
+        (
+            "a method behind a try",
+            "try { exhale app.run(app, 4) } ashtray e { exhale e.message }\n",
+            "10\n",
+        ),
+        (
+            "a method that a builtin calls",
+            "exhale [1, 2, 3].map(app.handed)\n",
+            "[2, 3, 4]\n",
+        ),
+        (
+            "a method's method, in the frame of a function",
+            "pull main() { snuff app.run(app, 4) }\nexhale main()\n",
+            "10\n",
+        ),
+        ("a function", "exhale run(app, 4)\n", "10\n"),
+        (
+            "a function by its value",
+            "stick f = app.run\nexhale f(app, 4)\n",
+            "10\n",
+        ),
+    ];
+    for (what, last, says) in calls {
+        for bodies in [false, true] {
+            let (said, machines, checked) = machines(&format!("{app}{last}"), bodies);
+            let what = format!("{what}, bodies: {bodies}");
+            assert_eq!((said.as_str(), checked), (says, 0), "{what}");
+            let most = 1 + u64::from(last.contains(".map("));
+            assert!(machines <= most, "{what}: {machines} machines");
+        }
+    }
+}
+
+/// A machine that was made for one call has no window of registers at first. If it's still there after
+/// some starts of the fast loop, or when a sample is taken, it gets one: what is inside of such a call
+/// may be the whole program, as it is where a script's last line is `files.map(work)`.
+#[test]
+fn a_machine_made_for_one_call_gets_a_window_when_it_stays() {
+    let run = |calls: usize| {
+        // The function that `map` is handed calls another, so its calls are on a machine, and for a
+        // list of one item that machine is made for a single call.
+        let src = format!("pull one(x) {{ snuff x + 1 }}\npull work(x) {{\n  roll t = x\n  for i in 0..{calls} {{ t = one(t) }}\n  snuff t\n}}\nexhale [0].map(work)\n");
+        let (says, machines, checked) = machines(&src, false);
+        assert_eq!(
+            (says, machines),
+            (format!("[{calls}]\n"), 2),
+            "{calls} calls"
+        );
+        checked
+    };
+    let few = run(4);
+    assert!(few > 4, "a machine for a short call has no window: {few}");
+    let many = [run(100), run(10_000)];
+    let most = u64::from(WITHOUT_A_WINDOW);
+    assert_eq!(many, [most; 2], "and one that stays gets it");
 }

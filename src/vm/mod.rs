@@ -4417,10 +4417,26 @@ struct Machine<'i, T: Tier> {
     /// The fast loop keeps [`REG_WINDOW`] registers in the stack from the
     /// running frame's base, growing it once for each new depth: a run's
     /// own machine, and one a builtin makes [`WINDOW_CALLS`] calls or more
-    /// on. A machine made for one call does not (its stack starts empty
-    /// each time, and the window would be filled at every call).
-    window: bool,
+    /// on. That is what 0 says.
+    ///
+    /// A machine made for one call begins without (its stack starts empty
+    /// each time, and the window would be filled at every call). This is how
+    /// often its fast loop is still started so ([`WITHOUT_A_WINDOW`] at
+    /// first). One that is still there then runs for long: `files.map(read)`
+    /// over three files is three calls, and may be the whole program. A
+    /// sample that is taken says the same.
+    ///
+    /// [`NO_WINDOW`]: there is no memory for one.
+    window: u32,
 }
+
+/// How often the fast loop is started without a window of registers on a machine that was made
+/// for one call ([`Machine::window`]). To fill a window takes about as long as so many starts
+/// lose without one.
+const WITHOUT_A_WINDOW: u32 = 32;
+
+/// [`Machine::window`] of a machine that can have none.
+const NO_WINDOW: u32 = u32::MAX;
 
 /// A machine's vectors between two runs. The interpreter keeps one set
 /// ([`Interp::vm_regs`]): a run takes it when it starts and gives it back,
@@ -5204,6 +5220,8 @@ impl<'i, T: Tier> Machine<'i, T> {
     /// A machine with nothing on it, on the vectors the last one gave back.
     #[inline(always)]
     fn start(interp: &'i mut Interp, window: bool) -> Machine<'i, T> {
+        #[cfg(test)]
+        MACHINES.with(|n| n.set(n.get() + 1));
         let regs = interp.vm_regs.take().unwrap_or_default();
         Machine {
             tier: std::marker::PhantomData,
@@ -5215,7 +5233,10 @@ impl<'i, T: Tier> Machine<'i, T> {
             burns: regs.burns,
             closures: regs.closures,
             high: 0,
-            window,
+            window: match window {
+                true => 0,
+                false => WITHOUT_A_WINDOW,
+            },
         }
     }
 }
@@ -5351,6 +5372,10 @@ impl<T: Tier> Machine<'_, T> {
             let keeps = from.max(base.saturating_add(REG_WINDOW));
             self.stack.truncate(keeps);
             self.cells.truncate(keeps);
+        }
+        if self.window != NO_WINDOW {
+            // Whatever it was made for, it runs for long.
+            self.window = 0;
         }
     }
 
@@ -6234,15 +6259,22 @@ impl<T: Tier> Machine<'_, T> {
     }
 
     /// Grow the stack to `end`, for a window: once for each new depth a
-    /// run reaches. Refused (the ceiling on the registers' memory), the
-    /// checked registers serve, and the machine stops asking: every later
-    /// entry would be refused the same way, at the price of an error built
-    /// and dropped each time.
+    /// run reaches. A machine made for one call has none at first
+    /// ([`Machine::window`]). Refused (the ceiling on the registers'
+    /// memory), the checked registers serve, and the machine stops asking:
+    /// every later entry would be refused the same way, at the price of an
+    /// error built and dropped each time.
     #[cold]
     #[inline(never)]
     fn grow_window(&mut self, end: usize) {
-        if self.window && self.grow_to(end, Span::default()).is_err() {
-            self.window = false;
+        match self.window {
+            0 => {
+                if self.grow_to(end, Span::default()).is_err() {
+                    self.window = NO_WINDOW;
+                }
+            }
+            NO_WINDOW => {}
+            _ => self.window -= 1,
         }
     }
 
@@ -8705,9 +8737,9 @@ fn to_register(extra: u32) -> usize {
 /// no field's cell: [`fast_callm_l`].)
 ///
 /// `None`, with nothing of the caller's changed, for any other: a receiver that
-/// is no map, a name that is no function's there, one of another program or not
-/// loaded yet, a wrong count of arguments, a typed entry, and where the stack has
-/// no room for a call. (Whether the depth has any, whoever makes it asks.)
+/// is no map, a name that is no function's there, one of another program or one
+/// that does not verify, a wrong count of arguments, a typed entry, and where the
+/// stack has no room for a call. (Whether the depth has any, whoever makes it asks.)
 #[inline(always)]
 fn method_of_a_map<T: Tier>(
     m: &mut Machine<'_, T>,
@@ -8748,7 +8780,10 @@ fn method_of_a_map<T: Tier>(
         return None;
     }
     let func = cf.index();
-    let target = program.funcs.get(func)?;
+    let target = match program.funcs.get(func) {
+        Some(target) => target,
+        None => first_call_of_a_method(program, func)?,
+    };
     if takes != target.arity || target.native.get().entry() {
         return None;
     }
@@ -8778,6 +8813,22 @@ fn method_of_a_map<T: Tier>(
     }
     overwrite(own, Value::Func(f));
     Some((func, at))
+}
+
+/// Function `func`, which a method's call is about to enter for the first time: loaded, and the
+/// machine code that was offered with it, as [`Machine::call_here`] has them loaded.
+///
+/// The general path would do that as well. But it makes a method's call on a machine of its own,
+/// which has no window of registers ([`Machine::window`]), and there everything runs that is called
+/// from there: of a script whose last line is `app.run()` that's all of it.
+///
+/// `None` for a function that does not verify: the general path has the error.
+#[cold]
+#[inline(never)]
+fn first_call_of_a_method(program: &Program, func: usize) -> Option<&Proto> {
+    program.ready(func, Span::default()).ok()?;
+    let _ = program.native();
+    program.funcs.get(func)
 }
 
 /// The call of function `func` by the `callm` or the `callm.l` `d`, whose
@@ -9058,6 +9109,11 @@ thread_local! {
     pub(crate) static DRIVEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// How many methods of maps were called with a frame ([`quick_method`]).
     pub(crate) static QUICK_METHODS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How many machines this thread started ([`Machine::start`]).
+    pub(crate) static MACHINES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How often the fast loop was started on registers read with a check
+    /// ([`fast_run_checked`]).
+    pub(crate) static CHECKED_RUNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Count one more in [`CELLS_BESIDE`], when `proto`'s registers carry cells.
@@ -9693,7 +9749,8 @@ fn fast_run_to<R: FrameRegs + ?Sized, S: StopAt>(
 
 /// [`fast_run`] on registers read with a check: the loop of a run whose
 /// registers are at the ceiling of their memory, so that no window of them
-/// could be made. Out of line, as [`fast_wide`] is, and for its reason.
+/// could be made, and of a machine that was made for one call
+/// ([`Machine::window`]). Out of line, as [`fast_wide`] is, and for its reason.
 #[cold]
 #[inline(never)]
 fn fast_run_checked(
@@ -9704,6 +9761,8 @@ fn fast_run_checked(
     pc: usize,
     captures: &[Capture],
 ) -> Left {
+    #[cfg(test)]
+    CHECKED_RUNS.with(|n| n.set(n.get() + 1));
     fast_run(regs, interp, frame, proto, pc, captures)
 }
 
@@ -9723,6 +9782,8 @@ fn fast_run_to_checked<S: StopAt>(
     captures: &[Capture],
     stops: &S,
 ) -> Left {
+    #[cfg(test)]
+    CHECKED_RUNS.with(|n| n.set(n.get() + 1));
     fast_run_to(
         regs, interp, frame, proto, first, later, pc, captures, stops,
     )

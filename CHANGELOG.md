@@ -33,6 +33,13 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A script whose last line is `app.run()` is as fast the second time as the first** (#388).
+  Bytecode that was kept is loaded function by function, and the first call of a function in a
+  map's field took the way that only a builtin's call takes: a machine of its own, which reads its
+  registers with a check. Everything that was called from there ran there. So such a script took 5
+  to 16% more instructions from its second run on, for as long as it had no machine code. That
+  first call is one like any other now. A call that does need a machine of its own, as those of
+  `files.map(work)` do, gets the faster registers when it turns out to run long.
 - **A compiler's answer isn't lost on a busy machine** (#388). When the compiler had ended, cig
   gave its last bytes two seconds by the clock. On a machine that had no processor to give for
   that long the reader hadn't run at all, and `cig cherry warm` said `E2382: it ended and its
