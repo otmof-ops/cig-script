@@ -1,8 +1,8 @@
 [
   {
-    "name": "s23-cig-all",
+    "name": "s23-cig-base",
     "repository": "cig-script",
-    "commit": "2ea25b74ad443d516444fd35f78e624486518a10",
+    "commit": "5e1af392f60e0a9c62cbec648ef79524209159ea",
     "bins": "cig",
     "trained": true,
     "layouts": {
