@@ -1,9 +1,16 @@
 [
-    {
-        "name": "s52-pair-head",
-        "repository": "cig-compile",
-        "commit": "3db22d2d17b302917b848f7ac6f17c5c554851bc",
-        "bins": "cigcompile cig-runtime cig-cherry",
-        "trained": false
-    }
+  {
+    "name": "x10-pieces",
+    "repository": "cig-script",
+    "commit": "f95cefdbfe8c2d018b3c2a30bbb56a85294e6b6a",
+    "bins": "cig cig-runtime",
+    "trained": false
+  },
+  {
+    "name": "x10-base",
+    "repository": "cig-script",
+    "commit": "6cff10c68aa1098106ffa5da0151d1fe2899b8d2",
+    "bins": "cig cig-runtime",
+    "trained": false
+  }
 ]
