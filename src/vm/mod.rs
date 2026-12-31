@@ -4416,16 +4416,13 @@ impl Tier for Bodied {
     }
 }
 
+/// In the order in which calls and returns ask for it: what lies in the first 128 bytes takes an
+/// instruction one byte to name.
+#[repr(C)]
 struct Machine<'i, T: Tier> {
-    /// Which machine it is: nothing is kept for it.
-    tier: std::marker::PhantomData<T>,
-    interp: &'i mut Interp,
     /// Every frame's registers, frame after frame. They stay where they are once machine code
     /// runs on this machine, and so do the frames ([`Machine::settles`]).
     stack: Pile<Value>,
-    /// The cell each register carries, if any: beside `stack`, the same
-    /// length. A register with a cell reads and writes the cell.
-    cells: Vec<Option<Cell>>,
     /// One record for each call that has not returned, 64 bytes that own
     /// nothing: ending a frame drops nothing. The tries and burns a frame opens
     /// are on the machine's two stacks from `tries` and `burns` up, and the
@@ -4437,15 +4434,19 @@ struct Machine<'i, T: Tier> {
     /// While a body runs, the calls that machine code made by itself since its
     /// host last looked are missing here ([`Host::stand`]).
     frames: Frames,
+    /// The burns open in every frame, frame after frame, innermost last.
+    burns: Vec<OpenBurn>,
     /// The tries open in every frame, frame after frame, innermost last. Of a frame
     /// whose function is quiet ([`Proto::quiet`]) only those in whose `finally` an error
     /// waits: which one takes an error is found when there is one ([`Machine::offer`]).
     tries: Vec<Open>,
-    /// The burns open in every frame, frame after frame, innermost last.
-    burns: Vec<OpenBurn>,
+    interp: &'i mut Interp,
     /// The closure each frame runs whose function captured anything: what
     /// it captured is read where it lies.
     closures: Vec<Rc<Function>>,
+    /// The cell each register carries, if any: beside `stack`, the same
+    /// length. A register with a cell reads and writes the cell.
+    cells: Vec<Option<Cell>>,
     /// Of a machine with bodies: no register from this one on owns anything, but
     /// for those of a body that runs, which knows of them. It is never below the end
     /// of the frame that the VM runs, whose registers may, and goes up to the end of a
@@ -4470,6 +4471,8 @@ struct Machine<'i, T: Tier> {
     ///
     /// [`NO_WINDOW`]: there is no memory for one.
     window: u32,
+    /// Which machine it is: nothing is kept for it.
+    tier: std::marker::PhantomData<T>,
 }
 
 /// How often the fast loop is started without a window of registers on a machine that was made

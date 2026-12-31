@@ -122,27 +122,33 @@ impl<T: Zero> Drop for Room<T> {
 
 /// Values one behind the other, the last one on top: a `Vec` of them, until
 /// somebody needs them to stay where they are ([`Pile::settle`]).
+///
+/// The VM's bytecode has its registers and its frames in two of these, whether anybody needs that
+/// or not. So one is as long as a `Vec` but for one word, and does what a `Vec` does by the same
+/// steps.
 #[derive(Debug)]
+#[repr(C)]
 pub struct Pile<T: Zero> {
-    first: NonNull<T>,
-    len: usize,
     /// How many there is memory for. In a room, how many of it are open.
     capacity: usize,
-    /// The memory, where they stay. `None` where it's a `Vec`'s.
+    first: NonNull<T>,
+    len: usize,
+    /// How many the [`Room`] is for whose memory it is, where they stay. Zero where it's a
+    /// `Vec`'s.
     ///
     /// In a room there is a value behind the last one too, wherever one can lie:
     /// zeros, as the system gave them, or what machine code left there.
-    room: Option<Room<T>>,
+    many: usize,
 }
 
 impl<T: Zero> Default for Pile<T> {
     #[inline(always)]
     fn default() -> Pile<T> {
         Pile {
+            capacity: 0,
             first: NonNull::dangling(),
             len: 0,
-            capacity: 0,
-            room: None,
+            many: 0,
         }
     }
 }
@@ -169,7 +175,7 @@ impl<T: Zero> core::ops::DerefMut for Pile<T> {
 impl<T: Zero> Pile<T> {
     /// Do something with the `Vec` that they are. Not where they stay.
     fn as_vec(&mut self, does: impl FnOnce(&mut Vec<T>)) {
-        debug_assert!(self.room.is_none(), "these stay where they are");
+        debug_assert!(!self.stay(), "these stay where they are");
         let was = ManuallyDrop::new(core::mem::take(self));
         // SAFETY: the three are those of a `Vec` that nobody has any more, or of
         // one that never had memory. `was` is not dropped, so it is one `Vec`.
@@ -178,6 +184,16 @@ impl<T: Zero> Pile<T> {
         let mut all = ManuallyDrop::new(all);
         self.first = NonNull::new(all.as_mut_ptr()).unwrap_or(NonNull::dangling());
         (self.len, self.capacity) = (all.len(), all.capacity());
+    }
+
+    /// The room that they lie in, where they stay. It's this one's own, and goes with it.
+    fn room(&self) -> ManuallyDrop<Room<T>> {
+        debug_assert!(self.stay(), "these lie in no room");
+        ManuallyDrop::new(Room {
+            at: self.first,
+            many: self.many,
+            open: self.capacity,
+        })
     }
 
     /// How many there is memory for now.
@@ -189,20 +205,22 @@ impl<T: Zero> Pile<T> {
     /// They stay where they are, however many there will be ([`Pile::settle`]).
     #[inline(always)]
     pub fn stay(&self) -> bool {
-        self.room.is_some()
+        self.many != 0
     }
 
     /// One more, on top. Where they stay there is room for it: that many was
     /// asked for.
     #[inline(always)]
     pub fn push(&mut self, one: T) {
-        if self.len == self.capacity {
+        // (It's read once. Behind the write nobody could say that it's the same.)
+        let len = self.len;
+        if len == self.capacity {
             self.has_no_more();
         }
         // SAFETY: there is memory for one behind the last. What lies there owns
         // nothing that this one doesn't know of.
-        unsafe { self.first.as_ptr().add(self.len).write(one) };
-        self.len += 1;
+        unsafe { self.first.as_ptr().add(len).write(one) };
+        self.len = len + 1;
     }
 
     #[cold]
@@ -222,8 +240,9 @@ impl<T: Zero> Pile<T> {
     #[cold]
     #[inline(never)]
     pub fn opens(&mut self, len: usize) {
-        if let Some(room) = &mut self.room {
-            let _ = room.opens(room.many()) || room.opens(len.min(room.many()));
+        if self.stay() {
+            let mut room = self.room();
+            let _ = room.opens(self.many) || room.opens(len.min(self.many));
             self.capacity = room.open();
         }
     }
@@ -236,7 +255,7 @@ impl<T: Zero> Pile<T> {
     #[inline(always)]
     pub fn grow_to(&mut self, len: usize) -> bool {
         if len > self.len {
-            if self.room.is_none() {
+            if !self.stay() {
                 self.as_vec(|all| all.resize_with(len, || T::ZERO));
                 return true;
             }
@@ -290,11 +309,12 @@ impl<T: Zero> Pile<T> {
             }
             *all = Vec::new();
         });
+        let room = ManuallyDrop::new(room);
         *self = Pile {
+            capacity: room.open(),
             first: room.first(),
             len,
-            capacity: room.open(),
-            room: Some(room),
+            many: room.many(),
         };
         true
     }
@@ -305,9 +325,10 @@ impl<T: Zero + Copy> Pile<T> {
     /// The one on top goes.
     #[inline(always)]
     pub fn pop(&mut self) -> Option<T> {
-        let last = self.last().copied()?;
-        self.len -= 1;
-        Some(last)
+        let len = self.len.checked_sub(1)?;
+        self.len = len;
+        // SAFETY: there was one more than these, and it was a value. It owns nothing.
+        Some(unsafe { self.first.as_ptr().add(len).read() })
     }
 
     /// The first `len` of them are left.
@@ -321,8 +342,9 @@ impl<T: Zero> Drop for Pile<T> {
     fn drop(&mut self) {
         // A room drops none of what's in it.
         self.clear();
-        if self.room.is_none() {
-            self.as_vec(|all| *all = Vec::new());
+        match self.stay() {
+            true => drop(ManuallyDrop::into_inner(self.room())),
+            false => self.as_vec(|all| *all = Vec::new()),
         }
     }
 }
