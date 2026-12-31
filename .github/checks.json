@@ -1,10 +1,10 @@
 [
   {
-    "name": "gate",
+    "name": "gate-3",
     "repository": "cig-compile",
-    "commit": "d8511ac3704ebb624e804e62b09314a5193da03a",
-    "os": "ubuntu-24.04-arm",
+    "commit": "765926b290030fbf4fb402a2f1c110b67134a42b",
+    "os": "ubuntu-latest",
     "minutes": 60,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; sudo apt-get update -qq; sudo apt-get install -y -qq musl-tools > /dev/null; export T=$(uname -m)-unknown-linux-musl CC_x86_64_unknown_linux_musl=musl-gcc CC_aarch64_unknown_linux_musl=musl-gcc; rustup target add $T; lscpu | grep \"Model name:\"; cargo build --release --locked --bins --target $T; (cd $CIGSCRIPT_SRC; rustup target add $T; CARGO_TARGET_DIR=/tmp/cig-target cargo build --release --locked --target $T --bin cig); cp /tmp/cig-target/$T/release/cig target/$T/release/cig-runtime; for i in 1 2 3; do target/$T/release/cigcompile bench --auto --runs 10 --markdown --json --only loop,fib,lists,maps,strings > /tmp/auto-$i.json 2> /tmp/auto-$i.md && echo \"GATE $i passes\" || echo \"GATE $i RED $?\"; head -40 /tmp/auto-$i.md | cut -c1-400; done"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; sudo apt-get update -qq; sudo apt-get install -y -qq musl-tools > /dev/null; export T=$(uname -m)-unknown-linux-musl CC_x86_64_unknown_linux_musl=musl-gcc CC_aarch64_unknown_linux_musl=musl-gcc; rustup target add $T; lscpu | grep \"Model name:\"; cargo build --release --locked --bins --target $T; (cd $CIGSCRIPT_SRC; rustup target add $T; CARGO_TARGET_DIR=/tmp/cig-target cargo build --release --locked --target $T --bin cig); cp /tmp/cig-target/$T/release/cig target/$T/release/cig-runtime; python3 -c \"import re; s=open('bench/auto.toml').read(); b=re.split(r'(?m)^(?=\\[\\[gap\\]\\])',s); k=[x for x in b if 'the start of' not in x]; print(len(b)-len(k),'rows left out'); open('/tmp/known.toml','w').write(''.join(k))\"; for i in 1 2; do target/$T/release/cigcompile bench --auto --runs 10 --markdown --json --known /tmp/known.toml > /tmp/auto-$i.json 2> /tmp/auto-$i.md && echo \"GATE $i passes\" || echo \"GATE $i says $?\"; head -42 /tmp/auto-$i.md | cut -c1-330; grep -A12 \"FAILS\" /tmp/auto-$i.md | cut -c1-300; done; for i in 1 2 3 4; do target/$T/release/cigcompile bench --auto --runs 10 --markdown --json --known /tmp/known.toml --only loop,fib,lists,maps,strings > /tmp/fast-$i.json 2> /tmp/fast-$i.md && echo \"FAST $i passes\" || echo \"FAST $i says $?\"; head -14 /tmp/fast-$i.md | cut -c1-330; done"
   }
 ]
