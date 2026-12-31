@@ -33,6 +33,15 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A variable that nobody shares needs no cell** (#388, decision 0019, section 6). A row of a body
+  names the instruction that would give it one. The runtime takes the value out of the cell before
+  such a body is entered, and puts it into one where that stops. (Internal.)
+- **Native code needn't make a function for one call** (#388, decision 0019, section 6; interface
+  21). Where a body has a call in place that is handed a function, and nobody in there reads a value
+  of it, the body makes none. Rows behind those of the calls say which registers would have it, and
+  the runtime makes it where it makes the frames. `cigscript::walks` says of a loop whether it may
+  walk its list itself when the functions in some registers are known (decision 0039, section 6).
+  (Internal.)
 - **`m[k] = v` finds its key as a read does** (#388, decision 0034). Where the script had worked the
   key out and the map had it already, the store looked for it in the tree of shapes each time. Now
   the keys of such maps are put side by side at the first store, and the interpreter's fast loop
