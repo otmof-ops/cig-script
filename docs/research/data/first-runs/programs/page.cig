@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# A list of books becomes a page: what a page can't show as it is gets escaped, a price gets its two digits, every second row a color.
+stick rounds = int(args.get(0, "40"))
+roll seed = 11
+
+pull random(limit) {
+  seed = seed * 16807 % 2147483647
+  snuff seed % limit
+}
+
+stick TITLES = ["War & Peace", "The \"Big\" Book", "Plain", "a < b", "Tea", "On Trees & Leaves", "Fish"]
+stick books = []
+for i in 0..220 {
+  books.push({title: "${TITLES[random(7)]} ${i}", cents: random(9000) + 99, left: random(9), by: TITLES[random(7)]})
+}
+
+pull escape(text) {
+  snuff text.replace("&", "&amp;").replace("<", "&lt;").replace('"', "&quot;")
+}
+
+pull price(cents) {
+  stick rest = cents % 100
+  snuff "${math.floor(cents / 100)}.${str(rest).pad_left(2, "0")}"
+}
+
+roll size = 0
+for round in 0..rounds {
+  roll page = "<ul>\n"
+  roll odd = false
+  for book in books {
+    odd = not odd
+    roll kind = "plain"
+    if odd { kind = "gray" }
+    roll note = ""
+    if book.left < 3 { note = " <b>only ${book.left} left</b>" }
+    page += "<li class=\"${kind}\"><i>${escape(book.title)}</i> by ${escape(book.by)}, ${price(book.cents)}${note}</li>\n"
+  }
+  page += "</ul>\n"
+  size = page.len()
+}
+exhale "${size} characters"

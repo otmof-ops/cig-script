@@ -31,7 +31,7 @@
 //! around that place ([`Stuck`]), and no more. The words for what is wrong are
 //! `serde_json`'s ([`super::read`]).
 
-mod chunk;
+pub(crate) mod chunk;
 mod scalar;
 mod ways;
 
@@ -66,6 +66,7 @@ pub(super) fn read(text: &str) -> Result<Value, Stuck> {
     // (There is none the first time, and none while the thread ends.)
     let kept = READER.try_with(Cell::take).ok().flatten();
     let mut reader = kept.unwrap_or_default();
+    reader.ways.begin();
     let read = reader.all(text).map_err(|at| Stuck {
         at,
         inside: match reader.open.get(reader.deep).map(|open| open.way) {
@@ -433,7 +434,10 @@ impl Reader {
         let there = self.ways.get(place).ok_or(*at)?;
         // As many values as the one it repeats has, or the last one at this place.
         let (is_row, room) = match &like {
-            Some(like) => (like.borrow().is_row(), like.borrow().len().min(ROOM)),
+            Some(like) => {
+                let room = like.borrow().len() + usize::from(there.spare);
+                (like.borrow().is_row(), room.min(ROOM))
+            }
             None => (true, there.values.into()),
         };
         // It most likely begins as the last one at this place.
@@ -703,7 +707,7 @@ impl Reader {
         if way >= TEXT {
             return self.own_map(values, way, like);
         }
-        self.ways.fit_map(&mut values, open.place);
+        self.ways.fit_map(&mut values, open.place, way);
         if let Some(like) = &like {
             // The first of them asks for its shape when a second one repeats it.
             if like.borrow().is_unasked() {

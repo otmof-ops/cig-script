@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# A document of people is read, each gets an age and a place, and the document is written again.
+stick rounds = int(args.get(0, "40"))
+stick people = []
+for i in 0..160 {
+  people.push({id: i, name: "Person ${i}", born: 1940 + i % 70, tags: ["a${i % 7}", "b${i % 5}"], home: {city: "City ${i % 12}", zip: 10000 + i * 7}})
+}
+stick document = json.stringify({people: people, year: 2026})
+
+roll last = ""
+for round in 0..rounds {
+  stick d = json.parse(document)
+  roll old = 0
+  for p in d.people {
+    p.age = d.year - p.born
+    p.where = "${p.home.city} ${p.home.zip}"
+    if p.age > 60 { old += 1 }
+  }
+  d.old = old
+  last = json.stringify(d)
+}
+exhale "${last.len()} characters, ${json.parse(last).old} old"
