@@ -1,0 +1,18 @@
+everyday.tsv, home known: 10 programs, against 590000-before
+  73000            0.982  [0.978, 0.986]  log.cig 1.17, page.cig 1.13, orders.cig 1.09
+  150000           0.982  [0.977, 0.986]  log.cig 1.17, orders.cig 1.07
+  225000           0.989  [0.985, 0.993]  log.cig 1.18, orders.cig 1.05
+  300000           0.998  [0.992, 1.002]  log.cig 1.17
+  590000           1.025  [1.021, 1.029]  log.cig 1.11, log.cig:160 1.09
+ports.tsv, home known: 12 programs, against 590000-before
+  73000            0.993  [0.988, 0.997]  towers.cig:Towers 600 1.50, nbody.cig:NBody 250000 1.10, list.cig:List 1500 1.07
+  150000           0.980  [0.976, 0.985]  json.cig:Json 100 1.27, havlak.cig:Havlak 1500 1.07
+  225000           0.955  [0.949, 0.961]  havlak.cig:Havlak 1500 1.09
+  300000           0.970  [0.967, 0.976]  havlak.cig:Havlak 1500 1.10
+  590000           1.006  [1.001, 1.009]  queens.cig:Queens 1000 1.07, cd.cig:CD 250 1.06
+small.tsv, home known: 15 programs, against 590000-before
+  73000            0.961  [0.955, 0.965]  nbody.cig 1.38, lists.cig 1.10, strings.cig 1.07, dispatch.cig 1.06
+  150000           0.964  [0.957, 0.971]  nbody.cig 1.27, fib.cig 1.11, lists.cig 1.07
+  225000           0.944  [0.938, 0.949]  closures.cig 1.08, fib.cig 1.06
+  300000           0.954  [0.946, 0.959]  fib.cig 1.07
+  590000           0.984  [0.978, 0.988]  

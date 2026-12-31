@@ -417,9 +417,10 @@ fn a_closure_is_held_for_as_long_as_a_call_of_it_lasts() {
 
 #[test]
 fn a_call_inside_a_call_in_place_leaves_a_word_for_each() {
-    // `sum` has a loop, so nobody has it in place, and `twice` and `more` have
-    // none: the top level has those in place, one in the other, and calls `sum`
-    // from inside the inner one.
+    // `sum` has a loop, and stays a call here. `twice` and `more` have none: the top
+    // level has those in place, one in the other, and calls `sum` from inside the
+    // inner one.
+    let _apart = native::LoopsApart::from_here();
     let functions = "pull sum(xs) {\n  roll t = 0\n  for x in xs {\n    t += x\n  }\n  snuff t\n}\npull twice(xs) {\n  stick a = sum(xs)\n  snuff a + sum(xs)\n}\npull more(xs, n) {\n  stick a = twice(xs)\n  snuff a + n\n}\n";
     let src =
         format!("{functions}roll t = 0\nfor i in 0..9 {{\n  t += more([i, 1], i)\n}}\nexhale t\n");
@@ -455,6 +456,8 @@ fn a_call_in_place_ends_with_what_it_called_however_deep_that_went() {
     // The tree-walker needs a deep stack for 240 calls inside one another.
     let deep = std::thread::Builder::new().stack_size(256 << 20);
     let run = deep.spawn(move || {
+        // Its loop would have `sum` in place as well.
+        let _apart = native::LoopsApart::from_here();
         let want = walked(src, 0).0;
         assert_eq!(want, "3\n63\n123\n183\n243\n");
         let first = script_program(src);
@@ -481,6 +484,39 @@ fn a_call_in_place_ends_with_what_it_called_however_deep_that_went() {
         }
     });
     run.expect("a thread").join().expect("it ends");
+}
+
+/// A body calls `g` from inside of a call in place, and `g` stops: the bytecode ends it. For that
+/// each call in place got a frame, with the closure it runs, and both go when `g` is over. So
+/// there are no more of them after a thousand calls than after two. What a closure captured
+/// would be kept with it. (A function that comes as a value has one there as well. The tests'
+/// bodies call nothing from inside of those, and cig-compile's corpus has a script that does.)
+#[test]
+fn a_call_in_place_leaves_no_closure_behind() {
+    // `g` has a loop, and stays a call here.
+    let _apart = native::LoopsApart::from_here();
+    let g = "pull g(x) {\n  roll t = 0\n  for i in 0..3 {\n    t += i\n  }\n  snuff t + x\n}\n";
+    let walk = "pull work(xs, k) {\n  snuff xs.map(pack(x) => g(x) + k).len()\n}\nexhale work((0..N).map(pack(i) => i), 2)\n";
+    let raises = "pull work(xs, k) {\n  roll t = 0\n  for x in xs {\n    try {\n      t += [x].map(pack(x) => g(null) + k).len()\n    } ashtray e {\n      t += 1\n    }\n  }\n  snuff t\n}\nexhale work((0..N).map(pack(i) => i), 2)\n";
+    let left: Style = (
+        "inside, and left",
+        Turn::One,
+        false,
+        None,
+        Place::Inside(Some(3)),
+    );
+    for (what, src) in [("a walk", walk), ("an error", raises)] {
+        let heights = |n: u64| {
+            let src = format!("{g}{}", src.replace('N', &n.to_string()));
+            native::CLOSURES.set(0);
+            native::HIGHEST.set(0);
+            let (_, (calls, _)) = called(&src, left);
+            // The VM makes the first call of `g`.
+            assert!(calls[1] >= n - 1, "{what}, {n}: {calls:?}");
+            (native::CLOSURES.get(), native::HIGHEST.get())
+        };
+        assert_eq!(heights(1000), heights(2), "{what}");
+    }
 }
 
 /// A program whose one function `inc` is called by the top level so many times,
@@ -784,7 +820,8 @@ fn a_call_that_the_runtime_carries_finds_nothing_of_one_in_place() {
     let (lists, numbers): (String, String) = (each("[i]"), each("i"));
     // The top level has `outer` in place, and `keeps` in that. `shares` is the runtime's to
     // call: a function inside it writes its variable. The body of `goes_on` has `between` in
-    // place, and calls `deep` from there by itself, since that has a loop.
+    // place, and calls `deep` from there by itself, since that has a loop and stays a call.
+    let _apart = native::LoopsApart::from_here();
     let src = format!(
         "pull keeps(i) {{\n{lists}  snuff len(v0) + len(v19)\n}}\n\
          pull deep(i) {{\n{numbers}  for j in 0..2 {{ v19 = v19 + j }}\n  snuff i + v19\n}}\n\
