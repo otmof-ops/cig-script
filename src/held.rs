@@ -417,6 +417,12 @@ impl<N: Width> Row<N> {
         self.truncate(0);
     }
 
+    /// The address of the first value's place, for machine code that puts one behind the others
+    /// ([`cig_native::Helpers::make_room`]).
+    pub(crate) fn items_lie_at(&self) -> u64 {
+        self.head.items.as_ptr() as usize as u64
+    }
+
     /// Room for `more` values, and for some that may follow them.
     #[inline(always)]
     pub fn reserve(&mut self, more: usize) {
@@ -1440,7 +1446,7 @@ impl<K: Kind> Drop for Held<K> {
 /// `at` is a block nobody holds any more, and nobody else calls this for it.
 #[inline(never)]
 unsafe fn last<K: Kind>(at: At<K>) {
-    let _leave = drops::Leave::new();
+    let _level = drops::Level::new();
     /// Gives the block back when it is dropped, after what was in it: also where that
     /// fails.
     struct Back<K: Kind>(At<K>, Layout);
