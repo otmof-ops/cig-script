@@ -562,7 +562,14 @@ impl Interp {
     /// What the run was armed with: the steps that a sample's count stands for, the program's
     /// address and its module's hash. `None` for a run that was never armed.
     pub(crate) fn sampling(&self) -> Option<(u64, usize, [u8; 32])> {
-        (self.quantum != 0).then_some((self.quantum, self.sampled, self.sampled_module))
+        self.takes_samples()
+            .then_some((self.quantum, self.sampled, self.sampled_module))
+    }
+
+    /// The run was armed with samples, so it keeps a profile.
+    #[inline(always)]
+    pub(crate) fn takes_samples(&self) -> bool {
+        self.quantum != 0
     }
 
     /// The count at which the next sample is due: `u64::MAX` for none.

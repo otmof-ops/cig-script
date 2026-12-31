@@ -33,6 +33,17 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A large compiled program starts sooner** (#388, decision 0051). It read all of its machine
+  code at each start: 6.5 MB for the 599 functions of cig-orchestrator, whose `help` runs four
+  of them. Now a function's code is read, checked and mapped when the function is first called,
+  on Linux. `cig-orchestrator help` takes 0.58 of its cycles, and 22 MB of memory where it took
+  46. A program carries a small section more for that, `pieces`, with a hash for each 16 KB of
+  its code.
+- **A list's head has room for what comes next** (#388, decision 0036, section 2; interface 20).
+  It gets a length each for whole numbers, floats and bools that lie in a list by themselves, and
+  its state gets bits for that and for data that holds itself. Nobody makes such a list yet, and no
+  script does anything else than before. A list can have 4,294,967,295 items at most, which take
+  64 GB. (Internal.)
 - **A run has its machine code as soon as the compiler has written it** (#388, decision 0015,
   amended). It waited until the compiler had given its memory back and the process that asked
   it was over, too. Now the answer is checked and kept as soon as it's whole, and the run
