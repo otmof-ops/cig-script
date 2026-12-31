@@ -523,6 +523,25 @@ pub struct Helpers {
     /// This one asks nothing of the frame either, and runs none of a script's code. A panic in
     /// it ends the process, since what it gives is an address that the body writes to.
     pub make_room: native!(fn(ctx: *mut Context, list: u64) -> u64),
+    /// Offset 200. `new_function(ctx, which, n, at)`: a new value of the program's function `which`,
+    /// by its number among the program's, as a `closure` makes one. What comes back is the
+    /// address of its block, whose one holder is the body's.
+    ///
+    /// `at` is the first of `n` places side by side, one for each variable that the function
+    /// captures, in the order in which the bytecode says them. Each is two words: the variable's
+    /// value, its kind in the first one, or [`block::SHARED`](crate::block::SHARED) and the
+    /// address of a register of the body's own. The variable is a shared one then, and that
+    /// register carries its cell. All of it is lent ([`LaidDown`]). The runtime counts the function as
+    /// one holder more of each.
+    ///
+    /// Zero, with nothing made, where the runtime has no such function, or one that captures
+    /// another number of variables, and where a register carries no cell.
+    ///
+    /// This one asks nothing of the frame either, and runs none of a script's code. It may let go
+    /// of what nobody can ask for any more: a search for that begins where functions are made. A
+    /// panic in it ends the process, since what it gives is an address that the body reads and
+    /// writes.
+    pub new_function: native!(fn(ctx: *mut Context, which: u32, n: u32, at: u64) -> u64),
 }
 
 /// What [`Helpers::look`] found, as it answers.
@@ -582,6 +601,7 @@ const _: () = {
     assert!(core::mem::offset_of!(Helpers, builtin) == layout::HELPERS_BUILTIN);
     assert!(core::mem::offset_of!(Helpers, at_key) == layout::HELPERS_AT_KEY);
     assert!(core::mem::offset_of!(Helpers, make_room) == layout::HELPERS_MAKE_ROOM);
+    assert!(core::mem::offset_of!(Helpers, new_function) == layout::HELPERS_NEW_FUNCTION);
 
     // Every helper by name, with no `..`, as the context's fields are.
     const _: fn(&Helpers) = |it| {
@@ -611,6 +631,7 @@ const _: () = {
             builtin: _,
             at_key: _,
             make_room: _,
+            new_function: _,
         } = it;
     };
 };
@@ -697,6 +718,56 @@ pub enum Came<V> {
     Raised,
     /// Nothing was done: the instruction is run where a frame stands.
     AnotherWay,
+}
+
+/// What a body has laid down of the variables that a new function captures, one behind the other
+/// ([`Helpers::new_function`]).
+pub struct LaidDown<'a, V> {
+    places: &'a [[u64; 2]],
+    of: core::marker::PhantomData<&'a V>,
+}
+
+/// What it says of one of them.
+pub enum Laid<'a, V> {
+    /// The variable's value, which somebody holds for as long as this runs.
+    Value(&'a V),
+    /// The address of the register that carries the cell the variable is shared in.
+    Shared(u64),
+}
+
+impl<'a, V> LaidDown<'a, V> {
+    /// The `n` places from `at` on.
+    ///
+    /// # Safety
+    ///
+    /// They are there and stay as they are for as long as the row is. A value of the host's is
+    /// laid out as native code knows it ([`value::is_laid_out`]). And each place has the bytes of
+    /// such a value, or a first word that is [`block::SHARED`](crate::block::SHARED).
+    unsafe fn lent(at: *const [u64; 2], n: usize) -> LaidDown<'a, V> {
+        LaidDown {
+            places: match n {
+                0 => &[],
+                // SAFETY: what the caller says.
+                _ => unsafe { core::slice::from_raw_parts(at, n) },
+            },
+            of: core::marker::PhantomData,
+        }
+    }
+
+    /// How many there are.
+    pub fn count(&self) -> usize {
+        self.places.len()
+    }
+
+    /// Each of them, in their order.
+    #[inline(always)]
+    pub fn each(&self) -> impl Iterator<Item = Laid<'a, V>> + '_ {
+        self.places.iter().map(|place| match place {
+            [kind, at] if *kind == u64::from(crate::block::SHARED) => Laid::Shared(*at),
+            // SAFETY: what whoever made the row said: these are the bytes of a value.
+            value => Laid::Value(unsafe { &*value.as_ptr().cast::<V>() }),
+        })
+    }
 }
 
 /// What the helpers are on the runtime's side: safe code the crate's
@@ -846,6 +917,15 @@ pub trait Host {
     /// ([`Helpers::make_room`]).
     fn make_room(_list: &Self::Value) -> u64 {
         none_to_give("room in a list")
+    }
+    /// A new value of the program's function `which` over what the body `laid` down for it
+    /// ([`Helpers::new_function`]). The host stands where it stood: nothing of a frame is looked at.
+    fn new_function(
+        &mut self,
+        _which: u32,
+        _laid: LaidDown<'_, Self::Value>,
+    ) -> Option<Self::Value> {
+        None
     }
     /// What the builtin that `which` names gives for these arguments, which it is lent
     /// ([`Helpers::builtin`]). An error stays with the host until the body has returned: the
@@ -1334,6 +1414,7 @@ macro_rules! helpers_of {
             builtin: glue::builtin_c::<$host>,
             at_key: glue::at_key_c::<$host>,
             make_room: glue::make_room_c::<$host>,
+            new_function: glue::new_function_c::<$host>,
         }
     };
 }
@@ -1751,7 +1832,7 @@ mod glue {
     //! its host by the context, asks it, and catches a panic: none
     //! crosses a frame of native code.
 
-    use super::{ByKey, Came, Compare, Gave, Host, Item, Lies, Stop};
+    use super::{ByKey, Came, Compare, Gave, Host, Item, LaidDown, Lies, Stop};
     use crate::frames::HERE;
     use crate::{layout, value, Context};
     use core::mem::{align_of, size_of};
@@ -2222,6 +2303,34 @@ mod glue {
                 // SAFETY: as in `compares_c`: a list that somebody holds for as long as this
                 // runs. The host is lent it, and it is not dropped here.
                 H::make_room(unsafe { &*core::ptr::from_ref(&list).cast::<H::Value>() })
+            })
+        }
+    }
+
+    native! {
+        /// The glue for `Host::new_function`.
+        pub(super) unsafe fn new_function_c<H: Host>(
+            ctx: *mut Context,
+            which: u32,
+            n: u32,
+            at: u64,
+        ) -> u64 {
+            // As in `let_go_c`: no body knows the values of such a host.
+            if !value::is_laid_out::<H::Value>() {
+                return 0;
+            }
+            // SAFETY: as in `asked`. The host is told of no frame.
+            let host = unsafe { &mut *((*ctx).host as *mut H) };
+            an_address(|| {
+                // SAFETY: `at` is the first of `n` places of the body's own, two words each,
+                // which it wrote for this and nobody writes to while this runs. What it says in
+                // them is what `LaidDown::lent` asks for.
+                let row = unsafe { LaidDown::lent(at as usize as *const [u64; 2], n as usize) };
+                match host.new_function(which, row) {
+                    // Its holder is the body from here on.
+                    Some(made) => value::taken_apart(&core::mem::ManuallyDrop::new(made)).1,
+                    None => 0,
+                }
             })
         }
     }

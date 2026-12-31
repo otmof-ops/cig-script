@@ -350,6 +350,146 @@ fn no_shape_leaves_anything_a_call_behind() {
     });
 }
 
+/// An object made field by field, with two functions that share it.
+const MADE: &str = "pull made(n) {
+  roll self = {}
+  self.n = n
+  self.get = pack() => self.n
+  pull add(k) { self.n += k; snuff self }
+  self.add = add
+  snuff self
+}
+roll t = 0
+";
+
+/// `body` in two hundred turns, on `on`.
+fn with_objects(body: &str, on: On, how: How) -> Ran {
+    let src = format!("{MADE}for i in 0..200 {{\n  {body}\n}}\nexhale t\n");
+    run(&src, on, how)
+}
+
+/// An object goes as soon as nobody but its own functions holds it. The search is switched off
+/// here, so nothing else can have found it.
+///
+/// The last turn's can still be in a register when the run ends, with one of its functions in
+/// another. Those go in the order in which they lie, and the object may come first. So there is
+/// what one turn makes at the most, after two hundred.
+#[test]
+fn an_object_goes_with_its_last_holder_and_its_functions_with_it() {
+    deep(|| {
+        for body in [
+            "stick o = made(i); t += o.get()",
+            "t += made(i).add(1).get()",
+            "stick all = [made(i), made(i + 1)]; t += all[0].get() + all[1].add(2).n",
+            "roll o = made(i); o = o.add(2); t += o.get(); o = null",
+            "stick o = {inside: made(i)}; t += o.inside.get()",
+            // One of its functions goes before it, and it gets another one.
+            "stick o = made(i); o.get = pack() => 7; t += o.get()",
+            "stick o = made(i); stick had = o.remove(\"get\"); t += o.n",
+            // As many fields as a map has that is a row.
+            "stick o = made(i); for k in 0..29 { o[\"k${k}\"] = k }; t += o.get() + o.len()",
+        ] {
+            let want = with_objects(body, On::Tree, How::AsEver).printed;
+            let ran = with_objects(body, On::Vm, How::Off);
+            assert_eq!(ran.printed, want, "{body}");
+            assert!(ran.left < 10, "{body}: {} left", ran.left);
+            assert!(ran.most < 64, "{body}: {} at once", ran.most);
+            // Without the quick ways a call's registers may have the function longer than the
+            // object is there, and then a look finds it.
+            let ran = with_objects(body, On::VmPlainly, How::AsEver);
+            assert_eq!((ran.printed, ran.left), (want, 0), "{body}");
+        }
+    });
+}
+
+/// Somebody has a function that leads to the object, whoever that is: it's all there as long as
+/// that is, and a look finds it when that is gone.
+#[test]
+fn an_object_stays_for_whoever_has_one_of_its_functions() {
+    // (What the program does, and whether it's certain that only a look can find it.)
+    const BODIES: [(&str, bool); 14] = [
+        ("stick f = made(i).get; t += f() + f()", false),
+        // A function that isn't in it, and that calls one which is. (The second object has the
+        // registers that the first one's functions were made in, so nobody but it has those.)
+        (
+            "pull keeps(n) { stick o = made(n); made(0); snuff pack() => o.add(1).get() }; stick f = keeps(i); t += f() + f()",
+            false,
+        ),
+        // One of its own functions is over another map: it has as many as captured it, and they
+        // aren't the same ones.
+        (
+            "pull linked(n) { stick a = made(n); stick b = {n: n}; a.f = pack() => b.n; snuff a }; pull keeps(n) { stick o = linked(n); linked(0); snuff pack() => o.f() + o.get() }; stick f = keeps(i); t += f() + f()",
+            false,
+        ),
+        // The register that it was made in has it still, and so has the call that it was given to.
+        (
+            "stick o = made(i); o.more = pack() => o.n + 1; t += o.more()",
+            false,
+        ),
+        (
+            "stick o = made(i); t += [1, 2].map(pack(x) => x + o.n)[1]",
+            false,
+        ),
+        (
+            "stick add = made(i).add; add(1); add(2); t += add(3).get()",
+            false,
+        ),
+        // One function of it has captured another one.
+        (
+            "stick o = made(i); stick f = pack() => o.n; o.f = f; o.g = pack() => f(); t += o.g()",
+            true,
+        ),
+        (
+            "stick o = made(i); pull f() { snuff o.n }; o.f = f; t += f()",
+            false,
+        ),
+        // It's asked once, and then it's held as anything is.
+        (
+            "roll f = made(i).get; for k in 0..5 { stick g = f; t += g(); f = g }",
+            false,
+        ),
+        // Two that know each other, by functions of each.
+        (
+            "stick a = made(i); stick b = made(1); a.f = pack() => b.n; b.f = pack() => a.n; t += a.f() + b.f()",
+            true,
+        ),
+        // The function lies in something that lies in the object.
+        (
+            "stick o = made(i); o.inside = {f: pack() => o.n}; t += o.inside.f()",
+            true,
+        ),
+        (
+            "stick o = made(i); o.all = [pack() => o.n]; t += o.all[0]()",
+            true,
+        ),
+        // One field more than a row has: it's a table, and nobody goes through that for this.
+        (
+            "stick o = made(i); for k in 0..30 { o[\"k${k}\"] = k }; t += o.get() + o.len()",
+            true,
+        ),
+        (
+            "stick o = made(i); stick kept = [o.get]; t += kept[0]()",
+            false,
+        ),
+    ];
+    deep(|| {
+        for (body, takes_a_look) in BODIES {
+            let want = with_objects(body, On::Tree, How::AsEver).printed;
+            for on in [On::Vm, On::VmPlainly] {
+                for how in [How::AsEver, How::Eager] {
+                    let ran = with_objects(body, on, how);
+                    assert_eq!(ran.printed, want, "{body}, {on:?}, {how:?}");
+                    assert_eq!(ran.left, 0, "{body}, {on:?}, {how:?}");
+                }
+                let off = with_objects(body, on, How::Off);
+                assert_eq!(off.printed, want, "{body}, {on:?}");
+                let stays = off.left >= 200;
+                assert!(stays || !takes_a_look, "{body}, {on:?}: {} left", off.left);
+            }
+        }
+    });
+}
+
 /// Eighty functions, each of which calls the next: more than is looked at when a
 /// call ends, and all of it goes with the interpreter.
 #[test]

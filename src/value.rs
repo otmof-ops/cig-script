@@ -44,16 +44,12 @@ pub type Items = crate::held::Part<AList>;
 pub enum AList {}
 
 impl Kind for AList {
-    type Beside = Nothing;
+    /// There is nothing beside a list's items.
+    type Beside = ();
+    /// It's the row's.
+    type State = ();
     type Width = usize;
 }
-
-/// What a list has beside its items. (In a build for 32 bits a map has more than fits
-/// there, and the two heads are as long as each other.)
-#[cfg(target_pointer_width = "64")]
-pub type Nothing = ();
-#[cfg(not(target_pointer_width = "64"))]
-pub type Nothing = [u64; 2];
 
 impl std::ops::Deref for Items {
     type Target = Row<usize>;
