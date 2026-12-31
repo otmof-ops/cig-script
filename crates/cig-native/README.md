@@ -54,7 +54,7 @@ footer         80 bytes, at the body's end
 | 0 | 8 | magic, ASCII `CIGNATV1` |
 | 8 | 4 | format version: `4` |
 | 12 | 4 | architecture: `1` x86-64, `2` aarch64 |
-| 16 | 4 | interface version: `18` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
+| 16 | 4 | interface version: `19` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
 | 20 | 4 | code length |
 | 24 | 4 | entry count |
 | 28 | 4 | site count |
@@ -351,7 +351,7 @@ where the stack has room for it.
 
 ## The helpers
 
-There are twenty-five helper functions a body calls, through its
+There are twenty-six helper functions a body calls, through its
 `ctx.helpers`:
 
 | offset | signature | what |
@@ -381,6 +381,7 @@ There are twenty-five helper functions a body calls, through its
 | 176 | `builtin(ctx, which, tags, a, b, c) -> (u64, u64)` | what a builtin or a method gives that looks at nothing but its up to three arguments, which are lent: the tag and the word of the result; or `RAISED`, and the host keeps the error; or `ANOTHER_WAY`, with nothing done |
 | 184 | `at_key(ctx, how, map, key) -> u64` | the address of the value that the map at `map` has under the text at `key`; `NO_KEY` where it has none, and `NOT_BY_KEY` where the runtime can't say. For a write and for `inc` a key that isn't there is made |
 | 192 | `make_room(ctx, list) -> u64` | the list at `list` gets room for one item more, or for many: the address where its items lie from then on. The body puts the new one there and says that there is one more |
+| 200 | `new_function(ctx, which, n, at) -> u64` | the address of the block of a new value of the program's function `which`, held once by the body. The `n` variables that it captures are laid down from the address `at` on, two words each: a value, or `SHARED` and the address of the register that carries the cell. They are lent. 0 with nothing made where the runtime has no such function, or where a register carries no cell |
 
 **`run` may carry a call.** Where the range holds a `call`, the runtime
 makes it and runs the callee to its return under the body (on frames

@@ -13164,6 +13164,7 @@ fn closure_over(p: &Rc<Program>, what: Vec<Capture>) -> Value {
             program: Rc::clone(p),
             index: 0,
             arity: 0,
+            place: std::cell::Cell::new(0),
             captures: Captures(held, crate::drops::Leave::new()),
         }),
     }))
