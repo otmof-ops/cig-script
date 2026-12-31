@@ -6388,10 +6388,9 @@ mod tests {
                 Err(Stopped::Failed(d, _)) => assert_eq!(d.code, "E2384"),
                 other => panic!("the stand-in is built for another cig: {other:?}"),
             }
-            assert_eq!(
-                fs::read_to_string(&started).expect("it was started"),
-                "--versions\n"
-            );
+            let line = fs::read_to_string(&started).expect("it was started");
+            assert!(line.starts_with("--versions --file "), "{line}");
+            assert_eq!(line.lines().count(), 1, "{line}");
         }
     }
 
