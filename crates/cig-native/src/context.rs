@@ -6,7 +6,7 @@
 use crate::frames::Frame;
 use crate::loader::Helpers;
 
-/// The 192 bytes native code and its caller share for one call from the
+/// The 184 bytes native code and its caller share for one call from the
 /// caller: the two counts native code spends, where it writes why it
 /// left, and (for a body) the frame, the helper table and the host the
 /// helpers find their host by.
@@ -25,6 +25,10 @@ pub struct Context {
     /// (a body) when that took it below zero. However it comes back,
     /// what it took from this is the steps it ran. `i64::MAX` when there
     /// is no budget.
+    ///
+    /// A body has the number in a register while it runs, and hands it to one that it
+    /// calls. It writes it here before it calls a helper that wants to know, and before it
+    /// returns.
     pub steps_left: i64,
     /// How deep native code's own calls may nest from here. An entry
     /// leaves with [`Exit::Depth`](crate::Exit) at a call that finds it
@@ -47,10 +51,10 @@ pub struct Context {
     /// Bodies: after [`Helpers::list`] returns 1, how many elements the
     /// list has.
     pub right: u64,
-    /// Bodies: the address of the frame's `R(0)`. Register `r` is at
-    /// `frame + r * value::SIZE`. It is valid until the body's next
-    /// helper call returns; after every helper call the body reads this
-    /// field again. Null for an entry.
+    /// Bodies: the address of the frame's `R(0)`, for one that is entered at a
+    /// resume index. Register `r` is at `frame + r * value::SIZE`, and stays there
+    /// for as long as the body runs ([`mod@room`](crate::room)): a body reads this
+    /// once. Null for an entry.
     pub frame: *mut u8,
     /// Bodies: the runtime's functions. Native code calls each through
     /// this table ([`Helpers`]). Null for an entry.
@@ -58,7 +62,8 @@ pub struct Context {
     /// Bodies: what the helpers find their host by; native code never
     /// reads it. Null for an entry.
     pub host: *mut core::ffi::c_void,
-    /// Nobody's: how many loops a frame is in the runtime reads from its pc.
+    /// Nobody's, and zero. Bodies that audit themselves tell each other here where the
+    /// registers of a function are, and take it back at once.
     pub free: u32,
     /// Bodies: the call in place the body is in, by its place among the
     /// body's calls counted from 1 ([`Placed`](crate::Placed)); 0 in the
@@ -104,20 +109,22 @@ pub struct Context {
     /// Null for an entry.
     pub functions: *const u64,
     /// Bodies: the record of the innermost call ([`Frame`]), which is the one
-    /// the running body is on. A body that calls a function by itself moves
-    /// this on to the record behind it, and that function's body moves it back
-    /// when it returns. The records may lie elsewhere when a helper returns,
-    /// and the runtime has set this again then. Null for an entry.
+    /// the running body is on. A record stays where it is for as long as
+    /// its call takes. Null for an entry.
+    ///
+    /// **The body writes it** before it calls a helper that looks at a frame. At any other
+    /// time it may be the record of a call around this one, or of one that is over: nobody
+    /// moves it where a function is called or returns, or where a body stops. Whoever called
+    /// that one knows which record it gave it. A helper leaves there what the body that
+    /// called it wrote, and the runtime writes there the record of the body it enters at a
+    /// resume index.
     pub top: *mut Frame,
     /// Bodies: a call can be made where its record would lie below this
-    /// address. The runtime sees to it that there is memory for the record, that
-    /// so many calls may still nest, and that the machine's own stack has room
+    /// address. The runtime sees to it that there is memory for the record and
+    /// for the registers of the call ([`layout::REGISTERS`](crate::layout::REGISTERS)),
+    /// that so many calls may still nest, and that the machine's own stack has room
     /// for the bodies of them all. Null for an entry.
     pub top_end: *const Frame,
-    /// Bodies: where the register stack ends: a call can be made where the
-    /// function's last register ends at this address or before it. Null for an
-    /// entry.
-    pub regs_end: *const u8,
     /// Bodies: where machine code puts the arguments of a typed entry it calls
     /// by itself ([`layout::FUNCTION_ENTRY`](crate::layout::FUNCTION_ENTRY)),
     /// and in the last of them the entry puts its result. It reads them before
@@ -186,7 +193,6 @@ impl Context {
             functions: core::ptr::null(),
             top: core::ptr::null_mut(),
             top_end: core::ptr::null(),
-            regs_end: core::ptr::null(),
             slots: [0; crate::MAX_ARGS + 1],
             letters: core::ptr::null(),
         }
@@ -218,12 +224,12 @@ const _: () = {
     assert!(core::mem::offset_of!(Context, frame) == layout::CONTEXT_FRAME);
     assert!(core::mem::offset_of!(Context, helpers) == layout::CONTEXT_HELPERS);
     assert!(core::mem::offset_of!(Context, host) == layout::CONTEXT_HOST);
+    assert!(core::mem::offset_of!(Context, free) == layout::CONTEXT_FREE);
     assert!(core::mem::offset_of!(Context, within) == layout::CONTEXT_WITHIN);
     assert!(core::mem::offset_of!(Context, ways) == layout::CONTEXT_WAYS);
     assert!(core::mem::offset_of!(Context, functions) == layout::CONTEXT_FUNCTIONS);
     assert!(core::mem::offset_of!(Context, top) == layout::CONTEXT_TOP);
     assert!(core::mem::offset_of!(Context, top_end) == layout::CONTEXT_TOP_END);
-    assert!(core::mem::offset_of!(Context, regs_end) == layout::CONTEXT_REGS_END);
     assert!(core::mem::offset_of!(Context, slots) == layout::CONTEXT_SLOTS);
     assert!(core::mem::offset_of!(Context, letters) == layout::CONTEXT_LETTERS);
 
@@ -247,7 +253,6 @@ const _: () = {
             functions: _,
             top: _,
             top_end: _,
-            regs_end: _,
             slots: _,
             letters: _,
         } = it;
@@ -268,7 +273,7 @@ mod tests {
         assert!(c.host.is_null());
         assert_eq!(c.within, 0);
         assert!(c.ways.is_null() && c.functions.is_null());
-        assert!(c.top.is_null() && c.top_end.is_null() && c.regs_end.is_null());
+        assert!(c.top.is_null() && c.top_end.is_null());
         assert_eq!(c.slots, [0; 9]);
     }
 
