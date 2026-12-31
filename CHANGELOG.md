@@ -33,6 +33,13 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **The first run on a machine has its machine code sooner** (#388, decision 0015, section 3). Where
+  no compiler is known yet, a run waited until the compiler had hashed its own file to say which one
+  it is, while `cig` hashed the same file beside it. Now the compiler is told which file was
+  started, and says so if it's that one: 2 ms and not 13. It's asked for the code right then, and
+  `cig`'s own hash goes on beside that. First runs that last until their machine code comes take
+  0.76 of the time on x86-64 and 0.85 on aarch64, and shorter ones 0.92 and 0.99. This needs a
+  `cig-cherry` that takes `--versions --file`; an older one is asked as before.
 - **`m[k] = v` finds its key as a read does** (#388, decision 0034). Where the script had worked the
   key out and the map had it already, the store looked for it in the tree of shapes each time. Now
   the keys of such maps are put side by side at the first store, and the interpreter's fast loop
