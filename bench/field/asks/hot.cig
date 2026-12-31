@@ -1,0 +1,8 @@
+# What the field asks `cig run` with: a loop that goes on until its machine code has had time to come. It goes by the
+# clock, since a loop with a number of turns is over the sooner the faster cig gets, and on a busy machine before the compiler is.
+stick begin = time.mono_ns()
+roll n = 0
+while time.mono_ns() - begin < 2000000000 {
+  for i in 0..100000 { n = (n * 31 + i) % 1000003 }
+}
+exhale "hot"

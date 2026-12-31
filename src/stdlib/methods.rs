@@ -838,9 +838,7 @@ fn m_merge(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let x = expect_map(a, 0, "merge", s)?;
     let y = expect_map(a, 1, "merge", s)?;
     let mut out = x.borrow().copied();
-    for (k, v) in y.borrow().iter() {
-        out.insert(k.clone(), v.clone());
-    }
+    out.takes_in(&y.borrow());
     Ok(Value::record(out))
 }
 fn m_copy(a: &[Value], s: Span) -> Result<Value, Diagnostic> {

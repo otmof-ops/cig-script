@@ -186,4 +186,10 @@ fn a_call_that_goes_into_machine_code_has_its_count_in_the_profile() {
     let again = script_program(src);
     again.attach_test_bodies_resuming(&[(step, &[0])]);
     assert_eq!(sampled_run(&again, Some(kept)).1, None);
+    // And a run without samples counts none of them.
+    let p = script_program(src);
+    p.attach_test_bodies_resuming(&[(step, &[0])]);
+    in_style(into_bodies, || run(&mut interp(), &p)).expect("ran");
+    assert!(p.funcs.get(0).expect("it ran").into_code.get().is_none());
+    assert!(p.native_worked().is_some_and(|worked| worked.entered == 1));
 }

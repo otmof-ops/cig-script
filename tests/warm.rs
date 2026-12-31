@@ -2638,6 +2638,195 @@ fn a_run_that_goes_on_has_its_native_code_before_it_ends() {
     assert_eq!(said["timing"]["held_to"], "beginning", "{said}");
 }
 
+/// A script that goes on until the file `over` is there.
+fn until_it_is_over() -> String {
+    LONG.to_string() + "while not fs.exists(\"over\") { sum(20000) }\n"
+}
+
+/// Wait until `is` says so.
+fn until(what: &str, is: impl Fn() -> bool) {
+    let began = Instant::now();
+    while !is() {
+        assert!(began.elapsed() < Duration::from_secs(180), "never: {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The run has its answer as soon as that is whole and kept. This compiler is there still when
+/// the run is over: it ends when it is let.
+#[test]
+fn a_run_has_its_native_code_before_the_compiler_has_ended() {
+    let script = until_it_is_over();
+    let runs_on_for = |seconds| {
+        let place = Place::new(&script);
+        let lingers = format!(
+            "{}\nwhile [ ! -e '{}' ]; do sleep 0.02; done",
+            place.answer(&stopping(&script)),
+            place.at("go").display()
+        );
+        place.stand_in_in(
+            &place.own_bin(),
+            "started",
+            &print(&versions(true)),
+            &lingers,
+            "exit 4",
+        );
+        let args = ["run", "--explain-tiers", "--json", "s.cig"];
+        let vars = [("CIG_WARM", "on"), ("CIG_MAX_STEPS", "0")];
+        let mut run = place.command(&args, &vars);
+        let run = run.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+        let run = run.expect("cig runs");
+        until("an entry", || !place.entries().is_empty());
+        std::thread::sleep(Duration::from_secs(seconds));
+        fs::write(place.at("over"), "").expect("ends the run");
+        let out = run.wait_with_output().expect("cig ends");
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        // The compiler hasn't been let yet.
+        assert!(place.ended().is_empty(), "{:?}", place.ended());
+        let came = tiers_object(&out)["native"]["why"] == "came";
+        // What is left of the process does what it always did. What turned warm since is asked
+        // about behind it.
+        fs::write(place.at("go"), "").expect("lets it go");
+        until("the end", || place.ended().len() == place.processes());
+        assert_eq!(place.ended()[0], "Kept");
+        came
+    };
+    // The run takes its answer at a sample, which is soon. A machine with much else to do may
+    // need longer.
+    assert!([1, 5, 25].into_iter().any(runs_on_for));
+}
+
+/// A compiler that fails behind a whole answer has failed, and is said to `cig doctor` and
+/// judged as any that does. What the run got is kept: it was whole and right. One whose answer
+/// is cut short gave none.
+#[test]
+fn a_compiler_that_fails_behind_its_answer_is_reported_and_the_answer_stays() {
+    let section = stopping(LONG);
+    // All of it but its last byte.
+    let cut = format!("\nhead -c {} '", section.len() - 1);
+    for (is_kept, ends) in [
+        (true, "echo 'it broke' >&2\nexit 4"),
+        (true, "kill -SEGV $$"),
+        (false, "kill -SEGV $$"),
+    ] {
+        let place = Place::new(LONG);
+        let mut does = format!("{}\n{ends}", place.answer(&section));
+        if !is_kept {
+            does = does.replace("\ncat '", &cut);
+        }
+        place.stand_in_in(
+            &place.own_bin(),
+            "started",
+            &print(&versions(true)),
+            &does,
+            "exit 4",
+        );
+        let args = ["run", "--explain-tiers", "--json", "s.cig"];
+        let out = place.cig(&args, &[("CIG_WARM", "wait")]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        let said = tiers_object(&out);
+        let has_come = said["native"]["why"] == "came";
+        assert_eq!(has_come, is_kept, "{ends}: {said}");
+        assert_eq!(place.entries().len(), usize::from(is_kept), "{ends}");
+        // Without an answer the run goes on by its bytecode, and asks again about what else
+        // turned hot.
+        let ended = place.ended();
+        let failed = ended.iter().all(|came| came.starts_with("Failed("));
+        assert!(failed && !ended.is_empty(), "{ended:?}");
+        assert_eq!(place.doctor().len(), 1, "{ends}: {:?}", place.doctor());
+    }
+}
+
+/// The process says that the entry is there with one byte, to a run that waits for it, and only
+/// where that is so. One compiler has the cache's folder gone before it answers, and one is
+/// another file by then.
+#[test]
+fn a_process_says_that_an_entry_is_kept_to_a_run_that_waits_and_only_then() {
+    let waits = &["cherry", "__warm", "--running", "0", "s.cig"][..];
+    let gone = |cache: &str| format!("mv '{cache}' '{cache}-was'\n: > '{cache}'\n");
+    let another = |_: &str| "cp \"$0\" \"$0.new\"\nmv \"$0.new\" \"$0\"\n".to_string();
+    let nothing = |_: &str| String::new();
+    for (args, first, says, came) in [
+        (waits, nothing as fn(&str) -> String, "+", "Kept"),
+        (&["cherry", "__warm", "s.cig"], nothing, "", "Kept"),
+        (waits, gone, "", "cannot keep the native code"),
+        (waits, another, "", "was replaced while it ran"),
+    ] {
+        let place = Place::new(HOT);
+        for _ in 0..4 {
+            place.run_with(&[("CIG_WARM", "off")]);
+        }
+        assert!(place.settled(), "{}", place.kept());
+        let cache = place.tin.home().join("tin").join("native");
+        let first = first(&cache.display().to_string());
+        place.stand_in_in(
+            &place.own_bin(),
+            "started",
+            &print(&versions(true)),
+            &(first + &place.answer(&stopping(HOT))),
+            "exit 4",
+        );
+        let out = place.cig(args, &[]);
+        assert_eq!(text(&out.stderr), "");
+        assert_eq!(text(&out.stdout), says, "{came}");
+        assert_eq!(place.entries().len(), usize::from(came == "Kept"), "{came}");
+        let ended = place.ended();
+        assert!(ended.len() == 1 && ended[0].contains(came), "{ended:?}");
+    }
+}
+
+/// One process asks at a time in a home, and none waits for another. A run that has its answer
+/// while the process is at its end still asks its next question behind that. When the run is over
+/// and that second one is at work, it gives way.
+#[test]
+fn a_question_right_behind_an_answer_waits_for_the_process_that_gave_it() {
+    if std::thread::available_parallelism().map_or(1, |n| n.get()) == 1 {
+        return; // There the next question comes much later.
+    }
+    // The run goes on until its second question has come to the compiler.
+    let until_then = "roll k = 0\nwhile k < 100000 and not fs.exists(\"twice\") {\n  \
+                      s += second(10000)\n  k += 1\n}\n";
+    let script = TWO_PHASES.replace("for k in 0..25 { s += second(10000) }\n", until_then);
+    assert!(script.contains(until_then), "{script}");
+    let place = Place::new(&script);
+    let at = |name: &str| place.at(name).display().to_string();
+    let does = format!(
+        "if [ -e '{once}' ]; then\n: > '{twice}'\nwhile [ ! -e '{go}' ]; do sleep 0.02; done\n\
+         cat /proc/self/stat > '{later}.new'\nmv '{later}.new' '{later}'\nfi\n\
+         : > '{once}'\n{answer}\nsleep 0.3",
+        once = at("once"),
+        twice = at("twice"),
+        go = at("go"),
+        later = at("later"),
+        answer = place.answer(&stopping_in(&script, 2)),
+    );
+    place.stand_in_in(
+        &place.own_bin(),
+        "started",
+        &print(&versions(true)),
+        &does,
+        "exit 4",
+    );
+    let args = ["run", "--explain-tiers", "--json", "s.cig"];
+    let out = place.cig(&args, &[("CIG_WARM", "on"), ("CIG_MAX_STEPS", "0")]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(place.at("twice").exists(), "{}", tiers_object(&out));
+    fs::write(place.at("go"), "").expect("lets it go");
+    wait_for(&place.at("later"), "the second question, after the run");
+    #[cfg(target_os = "linux")]
+    {
+        let stat = |file: &Path| priority(&fs::read_to_string(file).expect("a stat"));
+        let own = stat(Path::new("/proc/self/stat"));
+        assert_eq!(stat(&place.at("later")), (19, own.1));
+    }
+    until("the end", || place.ended().len() == place.processes());
+    let ended = place.ended();
+    let kept = ended.iter().filter(|came| *came == "Kept").count();
+    assert!(kept >= 2, "{ended:?}");
+    let in_vain = ended.iter().any(|came| came.contains("another is at work"));
+    assert!(!in_vain, "{ended:?}");
+}
+
 /// `sum` asks after 225,000 steps. By the end `rest` has taken 70,000, and no other question was
 /// due: it begins right behind a look for something new, and is over before the next one.
 const LATER: &str =
@@ -2836,6 +3025,37 @@ fn a_run_that_ends_before_its_answer_leaves_one_that_waits_for_it() {
     place.let_go();
     assert_eq!(place.after(2, 2), ["Kept", "Kept"]);
     assert_eq!(place.questions(), 2, "{:?}", place.started());
+}
+
+/// The same where the run has its answer already, and the process that gave it is at its end
+/// still. (Where the run doesn't come to take it, it ends as in the test above.)
+#[test]
+fn a_run_that_ends_while_the_process_is_at_its_end_asks_once_more_behind_it() {
+    let source = later_until_it_began("").replace("began", "kept");
+    let place = Place::new(&source);
+    let lingers = format!(
+        "{}\nwhile [ ! -e '{}' ]; do sleep 0.02; done",
+        place.answer(&stopping_in(&source, 2)),
+        place.at("let-go").display()
+    );
+    place.stand_in_in(
+        &place.own_bin(),
+        "started",
+        &print(&versions(true)),
+        &lingers,
+        "exit 4",
+    );
+    let mut run = place.command(&["run", "--engine", "vm", "s.cig"], &[("CIG_WARM", "on")]);
+    let run = run.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let run = run.expect("cig starts");
+    until("an entry", || !place.entries().is_empty());
+    std::thread::sleep(Duration::from_millis(200));
+    fs::write(place.at("kept"), "").expect("lets the run go on");
+    let out = run.wait_with_output().expect("cig ends");
+    assert_eq!(text(&out.stdout), LATER_SAYS, "{}", text(&out.stderr));
+    assert!(place.after(2, 0).is_empty());
+    place.let_go();
+    assert_eq!(place.after(2, 2), ["Kept", "Kept"]);
 }
 
 /// Two runs of one script, side by side. Each asks while it runs and has more to ask at its
