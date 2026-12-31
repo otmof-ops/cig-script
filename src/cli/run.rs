@@ -1707,10 +1707,11 @@ fn on_one_processor() -> bool {
     cfg!(unix) && std::thread::available_parallelism().is_ok_and(|n| n.get() == 1)
 }
 
-/// The process that shares this run's one processor, by its number, for as long as the number
-/// is its own ([`shared_until_over`]). It leads a process group.
+/// The processes that share the processors with this run, by their numbers, each for as long as
+/// the number is its own ([`shared_until_over`]): the one that was asked last, and the one before
+/// it where that's at its end still. Each leads a process group.
 #[cfg(unix)]
-static SHARES: std::sync::Mutex<Option<u32>> = std::sync::Mutex::new(None);
+static SHARES: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
 
 /// The run is over: whoever shares its processor, with all it started, has the lowest niceness
 /// from here on. Nobody waits for that work now, and nobody is to wait behind it.
@@ -1719,37 +1720,43 @@ fn nobody_shares_any_more() {
     {
         // Held until the call is made: the number stays its own for as long.
         let Ok(shares) = SHARES.lock() else { return };
-        let Some(leader) = *shares else { return };
         let lowest = 19;
-        // SAFETY: `setpriority` takes three integers, and changes nothing but the niceness of
-        // the processes of a group, which a child of this process leads.
-        #[cfg(target_os = "linux")]
-        let _ = unsafe {
-            // By number, and in the types a C library leaves open, as in `give_way`.
-            let which = libc::PRIO_PGRP as libc::c_long;
-            let lowest: libc::c_long = lowest;
-            libc::syscall(libc::SYS_setpriority, which, leader as libc::c_long, lowest)
-        };
-        // SAFETY: the same call by its name.
-        #[cfg(not(target_os = "linux"))]
-        let _ = unsafe { libc::setpriority(libc::PRIO_PGRP, leader as _, lowest) };
+        for leader in shares.iter() {
+            // SAFETY: `setpriority` takes three integers, and changes nothing but the niceness
+            // of the processes of a group, which a child of this process leads.
+            #[cfg(target_os = "linux")]
+            let _ = unsafe {
+                // By number, and in the types a C library leaves open, as in `give_way`.
+                let which = libc::PRIO_PGRP as libc::c_long;
+                let lowest: libc::c_long = lowest;
+                libc::syscall(
+                    libc::SYS_setpriority,
+                    which,
+                    *leader as libc::c_long,
+                    lowest,
+                )
+            };
+            // SAFETY: the same call by its name.
+            #[cfg(not(target_os = "linux"))]
+            let _ = unsafe { libc::setpriority(libc::PRIO_PGRP, *leader as _, lowest) };
+        }
         drop(shares);
     }
 }
 
-/// Wait until `child` is over, which shares this run's one processor until then.
+/// Wait until `child` is over, which shares this run's one processor until then. `meanwhile` is
+/// done behind its start.
 ///
 /// A process that has ended keeps its number until somebody waits for it. So it's waited for
 /// in two goes: first until it has ended and no more, then its number leaves [`SHARES`], and
 /// then it goes. Nobody ever finds another's number there.
 #[cfg(unix)]
-fn shared_until_over(child: &mut std::process::Child) -> Option<std::process::ExitStatus> {
-    let shares = |who| {
-        if let Ok(mut shares) = SHARES.lock() {
-            *shares = who;
-        }
-    };
-    shares(Some(child.id()));
+fn shared_until_over(child: &mut std::process::Child, meanwhile: impl FnOnce()) {
+    let id = child.id();
+    if let Ok(mut shares) = SHARES.lock() {
+        shares.push(id);
+    }
+    meanwhile();
     let look = libc::WEXITED | libc::WNOWAIT;
     // SAFETY: `waitid` writes one record, which lives on this stack through the call (all zeros
     // are one of it), and with `WNOWAIT` it leaves the process as it is. A call that fails or
@@ -1768,14 +1775,17 @@ fn shared_until_over(child: &mut std::process::Child) -> Option<std::process::Ex
         #[cfg(not(target_os = "linux"))]
         let _ = libc::waitid(libc::P_PID, child.id() as _, &mut record, look);
     }
-    shares(None);
-    child.wait().ok()
+    if let Ok(mut shares) = SHARES.lock() {
+        shares.retain(|one| *one != id);
+    }
+    let _ = child.wait();
 }
 
 /// No other system shares ([`on_one_processor`]).
 #[cfg(not(unix))]
-fn shared_until_over(child: &mut std::process::Child) -> Option<std::process::ExitStatus> {
-    child.wait().ok()
+fn shared_until_over(child: &mut std::process::Child, meanwhile: impl FnOnce()) {
+    meanwhile();
+    let _ = child.wait();
 }
 
 /// Have the process `child`, just started in the background, give way to
@@ -2206,7 +2216,8 @@ pub(crate) fn limit_cpu(child: u32, seconds: u64) {
 /// `cig cherry __warm <script>`: the process a run starts once its kept profile
 /// has settled ([`warm_after`]). All of it is [`crate::cherry::warm_unasked`];
 /// here it takes its priority first, where nobody waits for it. It prints
-/// nothing, and its exit status is always 0: nothing reads it, and what
+/// one byte at the most: that the entry is kept, to a run that waits for it
+/// ([`says_so`]). Its exit status is always 0: nothing reads it, and what
 /// it could not do is in the tin (a profile judged or not, one line for
 /// `cig doctor`).
 pub fn internal_warm(
@@ -2232,8 +2243,15 @@ pub fn internal_warm(
     if let Some(log) = &log {
         append_line(log, "started\n");
     }
+    // The run that waits reads one byte: the entry is kept ([`says_so`]).
+    let tells = || {
+        use std::io::Write;
+        let mut out = std::io::stdout();
+        let _ = out.write_all(b"+").and_then(|()| out.flush());
+    };
+    let tells = (!running.is_empty()).then_some(&tells as &dyn Fn());
     let looked = match tries {
-        None => crate::cherry::warm_unasked(file, running, again),
+        None => crate::cherry::warm_unasked(file, running, again, tells),
         Some(func) => crate::cherry::try_unasked(file, running, func),
     };
     if let Some(log) = &log {
@@ -2249,12 +2267,13 @@ const WARM_LOG_ENV: &str = "CIG_INTERNAL_WARM_LOG";
 /// The `cig cherry __warm <script>` command this cig would run, started as a
 /// `__lower` child is ([`prepare_detached`]): its three standard streams
 /// on the null device, so it holds no pipe of the run's open, and a
-/// process group of its own. `--` stands before the script, so a script
+/// process group of its own. (A run that goes on listens to it, through a
+/// pipe of their own: [`asked_of`].) `--` stands before the script, so a script
 /// whose name starts with a dash is a script. Unless the run waits for
 /// it (`waited`), the child is told that nobody does (`--background`).
 /// A run that is not over names the functions it has a frame of
-/// (`running`), one that is over and asked before has the child wait for the
-/// one it asked with (`again`, decision 0015, section 5), and one that asks
+/// (`running`), one that asked before has the child wait for the one it asked
+/// with where that is there still (`again`, decision 0015, section 5), and one that asks
 /// for a function to be tried names it (`tries`, decision 0023).
 pub(crate) fn warm_command(
     script: &std::path::Path,
@@ -2393,19 +2412,21 @@ fn keep_and_ask<W: Watch>(
         };
         let mut left = kept && found.news.is_some();
         let more = more.filter(|_| kept);
+        nobody_shares_any_more();
         // A process the run started is at work for this script still, and
         // one works at a time.
         if crate::vm::asking::is_awaited(interp) {
-            nobody_shares_any_more();
             watch.asked(Asked::Before);
             if let Some(stands) = more {
                 watch.more(warm_after(script, &stands, config, true));
             }
             return true;
         }
+        // One that has given its answer may be at its end still.
+        let again = is_at_its_end();
         if let (true, Some(stands)) = (kept, &found.agreed) {
             watch.settled(stands, script);
-            let mut came = warm_after(script, stands, config, false);
+            let mut came = warm_after(script, stands, config, again);
             // The model has said all it can. What it refused is tried, one
             // function at a time and within a budget (decision 0023).
             if came == Asked::Stands {
@@ -2414,7 +2435,7 @@ fn keep_and_ask<W: Watch>(
             left |= matches!(came, Asked::Started | Asked::Waited | Asked::Trying(..));
             watch.asked(came);
         } else if let Some(stands) = more {
-            let came = warm_after(script, &stands, config, false);
+            let came = warm_after(script, &stands, config, again);
             left |= matches!(came, Asked::Started | Asked::Waited);
             watch.more(came);
         }
@@ -2677,47 +2698,104 @@ fn ask_beside(
     if !setting.asks() {
         return Some(Asked::Answered(Came::Never));
     }
-    if setting == crate::config::Warm::Wait {
-        return Some(Asked::Answered(asked_beside(&script, &question, true)));
-    }
     let (tell, answer) = std::sync::mpsc::sync_channel(1);
-    let work = move || {
-        // The run may be over: then nobody listens.
-        let _ = tell.send(asked_beside(&script, &question, false));
+    // The run may be over: then nobody listens.
+    let came = move |came| {
+        let _ = tell.send(came);
     };
+    if setting == crate::config::Warm::Wait {
+        asked_beside(&script, &question, true, false, &came);
+        return Some(Asked::Answered(answer.try_recv().ok()?));
+    }
+    // The process that gave the last answer may be at its end still.
+    let again = is_at_its_end();
+    let work = move || asked_beside(&script, &question, false, again, &came);
     // A thread that cannot be started is a question that is not asked.
     let thread = std::thread::Builder::new().name("cig-ask".into());
-    thread.spawn(work).ok()?;
+    let thread = thread.spawn(work).ok()?;
+    if let Ok(mut asks) = ASKS.lock() {
+        *asks = Some(thread);
+    }
     Some(Asked::AtWork(answer))
 }
 
-/// [`ask_beside`]'s work.
+/// The thread that asked last, which is over when its process is. The run has its answer sooner
+/// ([`says_so`]).
+static ASKS: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+
+/// Whether the process that was asked last is there still, though its answer is too. One at a time
+/// asks in a home, and the next one is told to wait for it ([`warm_command`]).
+fn is_at_its_end() -> bool {
+    let asks = ASKS.lock();
+    asks.is_ok_and(|asks| asks.as_ref().is_some_and(|thread| !thread.is_finished()))
+}
+
+/// [`ask_beside`]'s work. What came of it goes to `came`, once, as soon as it's known; this is
+/// over when the process is that was started for it.
 fn asked_beside(
     script: &std::path::Path,
     question: &crate::vm::asking::Question,
     waits: bool,
-) -> crate::vm::asking::Came {
+    again: bool,
+    came: &dyn Fn(crate::vm::asking::Came),
+) {
     use crate::vm::asking::Came;
     if !crate::native::WARMS_ITSELF || !crate::program::native_by_env() {
-        return Came::Never;
+        return came(Came::Never);
     }
     let Some(compiler) = crate::cherry::unasked() else {
-        return Came::Never;
+        return came(Came::Never);
     };
-    match asked_of(&compiler, script, question, waits) {
-        Some(entry) => Came::Entry(Box::new(entry)),
-        None => Came::Nothing,
+    let Some(mut child) = asked_of(&compiler, script, question, waits, again) else {
+        return came(Came::Nothing);
+    };
+    let told = child.stdout.take();
+    let left = || match left_for(&question.stands) {
+        Some(entry) => came(Came::Entry(Box::new(entry))),
+        None => came(Came::Nothing),
+    };
+    // Where it says that the entry is there, that is looked for at once: what the process has to
+    // do behind that is nothing to this run.
+    let is_said = std::cell::Cell::new(false);
+    let listens = || {
+        is_said.set(told.is_some_and(says_so));
+        if is_said.get() {
+            left();
+        }
+    };
+    if !waits && is_waited_for(script) {
+        shared_until_over(&mut child, listens);
+    } else {
+        if !waits {
+            have_it_give_way(child.id());
+        }
+        listens();
+        let _ = child.wait();
+    }
+    if !is_said.get() {
+        left();
     }
 }
 
-/// The entry `compiler` leaves for what a run has seen, where it leaves one.
+/// Whether the process that writes there says that the entry is kept, with one byte: this waits
+/// for that, or for its end. The byte is no authority for anything: what is kept is found, read
+/// and checked as any entry is ([`left_for`]).
+fn says_so(mut out: std::process::ChildStdout) -> bool {
+    use std::io::Read;
+    let mut one = [0];
+    out.read_exact(&mut one).is_ok()
+}
+
+/// The process that asks `compiler` about what a run has seen, started: none where there's
+/// nothing to ask.
 fn asked_of(
     compiler: &crate::cherry::Unasked,
     script: &std::path::Path,
     question: &crate::vm::asking::Question,
     waits: bool,
-) -> Option<crate::vm::asking::Entry> {
-    use crate::burn::{nativecache, paces, profiles};
+    again: bool,
+) -> Option<std::process::Child> {
+    use crate::burn::profiles;
     let stands = &question.stands;
     // That compiler judged this very profile, or was started three times for
     // it and never finished.
@@ -2743,17 +2821,15 @@ fn asked_of(
     if let Some(news) = &question.news {
         profiles::keep(news).ok()?;
     }
-    let mut child = warm_command(script, waits, &question.running, false, tries)?
-        .spawn()
-        .ok()?;
-    if !waits && is_waited_for(script) {
-        shared_until_over(&mut child)?;
-    } else {
-        if !waits {
-            have_it_give_way(child.id());
-        }
-        child.wait().ok()?;
-    }
+    let mut process = warm_command(script, waits, &question.running, again, tries)?;
+    // Its one word to a run goes through a pipe that is nobody else's.
+    process.stdout(std::process::Stdio::piped());
+    process.spawn().ok()
+}
+
+/// The entry that is kept for the profile's module, where a run is to take it.
+fn left_for(stands: &cig_native::profile::Profile) -> Option<crate::vm::asking::Entry> {
+    use crate::burn::{nativecache, paces};
     let found = nativecache::find(&stands.module)?;
     // Not where the script's runs were slower with this very code.
     let choice = paces::choose(&stands.module, &found.build(), || false);
