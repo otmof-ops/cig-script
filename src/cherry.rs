@@ -1241,11 +1241,7 @@ fn another_cigs(theirs: &Versions, machines: &[String]) -> Option<String> {
 /// answer more, [`Unanswered::NoProfile`]: exit status 2, which from
 /// that command can only be the option.
 #[cfg(all(test, unix))]
-pub(crate) fn ask(
-    compiler: &Path,
-    what: Ask<'_>,
-    profile: Option<&[u8]>,
-) -> Result<(Vec<u8>, String), Unanswered> {
+pub(crate) fn ask(compiler: &Path, what: Ask<'_>, profile: Option<&[u8]>) -> Said {
     ask_as(compiler, what, profile, How::default())
 }
 
@@ -1301,12 +1297,7 @@ struct How<'a> {
 
 /// [`ask`], put some way. With none said the command line is, byte for
 /// byte, [`ask`]'s.
-fn ask_as(
-    compiler: &Path,
-    what: Ask<'_>,
-    profile: Option<&[u8]>,
-    how: How<'_>,
-) -> Result<(Vec<u8>, String), Unanswered> {
+fn ask_as(compiler: &Path, what: Ask<'_>, profile: Option<&[u8]>, how: How<'_>) -> Said {
     let How {
         auto,
         running,
@@ -2709,6 +2700,9 @@ fn known_unasked(
 /// one thing after the other.
 pub(crate) const ONE_BY_ONE_ENV: &str = "CIG_INTERNAL_ONE_BY_ONE";
 
+/// What a compiler says to a question: a section of machine code and its report.
+type Said = Result<(Vec<u8>, String), Unanswered>;
+
 /// A question that is put before it's known to whom (decision 0015, section 2): in a home that
 /// trusts no compiler yet, beside the two looks that say which one it is ([`known_unasked`]). They
 /// take as long as a small compile, and a run is waiting for that.
@@ -2722,7 +2716,7 @@ struct Ahead<'a> {
     /// The profile as any compiler is handed it that has no marks in it.
     profile: Vec<u8>,
     how: How<'a>,
-    answer: std::sync::Mutex<Option<Result<(Vec<u8>, String), Unanswered>>>,
+    answer: std::sync::Mutex<Option<Said>>,
 }
 
 impl<'a> Ahead<'a> {
@@ -2763,11 +2757,7 @@ impl<'a> Ahead<'a> {
     }
 
     /// Its answer, where the question would be put with this `profile`, `how` it was.
-    fn answer(
-        &self,
-        profile: Option<&[u8]>,
-        how: &How<'_>,
-    ) -> Option<Result<(Vec<u8>, String), Unanswered>> {
+    fn answer(&self, profile: Option<&[u8]>, how: &How<'_>) -> Option<Said> {
         let own = &self.how;
         // The answer is the same with any number of threads, but not every compiler takes one.
         let is_this = profile == Some(self.profile.as_slice())
@@ -6335,7 +6325,7 @@ mod tests {
             )
         };
         let asked = || fs::read_to_string(&args).expect("it was started");
-        let failed = |answer: Result<(Vec<u8>, String), Unanswered>| match answer {
+        let failed = |answer: Said| match answer {
             Err(Unanswered::Failed { what, said }) => (what, said),
             other => panic!("a failure: {other:?}"),
         };
@@ -6422,7 +6412,7 @@ mod tests {
             )
         };
         let asked = || fs::read_to_string(&args).expect("it was started");
-        let failed = |answer: Result<(Vec<u8>, String), Unanswered>| match answer {
+        let failed = |answer: Said| match answer {
             Err(Unanswered::Failed { what, said }) => (what, said),
             other => panic!("a failure: {other:?}"),
         };

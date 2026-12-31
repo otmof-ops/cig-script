@@ -33,6 +33,10 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A compiled program can have `map` and `filter` in place** (#388, decision 0047,
+  amended). Machine code has the walk over the list, the function and the list that is made,
+  and calls no builtin. Where it stops in the middle the function goes on by the bytecode,
+  and the builtin makes the calls that are left.
 - **A move to another disk that fails no longer destroys the original** (decision 0049). cig
   can't rename across disks, so `fs.mv` copies and removes. When the other disk filled up on
   the way, the script ended with an error, and the rollback took the original away to move
@@ -139,7 +143,8 @@ the release does not publish without one (`tests/release_corpus.rs`,
   builtins and methods are given their arguments and nothing else, and their type says so now.
   A body calls one with up to three values in the machine's registers, and an error gets its
   line when the VM has the frame. A text in quotes with up to three parts that aren't
-  constants is put together the same way. And a body asks once where the value under a
+  constants is put together the same way, and one that grows, `page += "<${x}>"`, gets its
+  parts straight behind it. And a body asks once where the value under a
   key of a map lies, for `m[k]`, `m[k] = v`, `m.has(k)`, `m.get(k)` and `m.inc(k)`.
   Nothing in cig asks for any of this yet; the next CigCompile does.
   `cig-native`'s interface is 18, so machine code that was made for an older one is made
@@ -197,6 +202,17 @@ the release does not publish without one (`tests/release_corpus.rs`,
   quarter of the time and one that does half, a script that makes a page from a template
   0.70, and one that counts words 0.59. A script that makes its patterns while it runs no
   longer keeps all of them: there are 256 at the most.
+- **`replace` writes its text once, and small numbers have their texts ready** (#388, decision
+  0045, amended). A `replace` that finds something wrote its text into a buffer and copied it
+  from there. Now the places it found say how long the text gets, and it's written where it
+  stays: 0.79 of the cycles for a word with one such character. `text.contains` looks
+  the way `find` does and takes 0.46 in a text of 500 characters. `str(n)` from 0 to 255
+  gives the thread's own text for that number, in 0.40.
+- **A float becomes a text in half of the time** (#388, decision 0045, amended). `str(x)`,
+  `"${x}"` and `exhale x` of a float went through the standard library's formatting. Now they
+  take the algorithm that `json.stringify` has used all along. Where the two would write
+  something else the old one still does it: a float with an exponent, and one that lies in the
+  middle between two texts of the same length. So a script prints what it printed.
 - **A word is found in a large map in two thirds of the time** (#388, decision 0044). Nearly
   half of a lookup was the library's SipHash. A key's hash is two multiplications now, with a
   secret that each thread draws at random, so that nobody can choose keys that pile up. If

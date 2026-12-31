@@ -86,6 +86,25 @@ pub trait Program {
 /// copy.
 const MOST: usize = 32;
 
+/// Whether a call of function `func` writes to no list that was there before it, whatever the
+/// `takes` arguments are that it's given: itself, or by the functions that it calls by name.
+///
+/// So a builtin that hands it one item of a list after another can walk that list itself.
+pub fn writes_to_none(program: &impl Program, func: u32, takes: usize) -> bool {
+    let Some(code) = program.code(func) else {
+        return false;
+    };
+    let all = 0..code.instrs.len() as u32;
+    // Any argument may be the list that is walked, or have it somewhere.
+    let given = vec![From::Unknown; takes];
+    let looks = Looks {
+        program,
+        open: vec![(Part::new(code, func, all), Some(given))],
+        seen: BTreeSet::new(),
+    };
+    matches!(looks.at_all(), Some(found) if found.is_empty())
+}
+
 /// What the loop that the `iterprep` `d` of `func` begins may do to lists.
 pub fn of_a_loop(program: &impl Program, func: u32, d: &DecodedInstr) -> Writes {
     let Some(code) = program.code(func) else {
@@ -100,19 +119,14 @@ pub fn of_a_loop(program: &impl Program, func: u32, d: &DecodedInstr) -> Writes 
     let mut own = Part::new(code, func, turns);
     // These hold something else as soon as the loop has begun.
     own.written.extend([1, 2].map(|n| d.a.saturating_add(n)));
-    let mut found = BTreeMap::new();
-    let mut looks = Looks {
+    let looks = Looks {
         program,
         open: vec![(own, None)],
         seen: BTreeSet::new(),
     };
-    let mut looked = 0;
-    while let Some((part, given)) = looks.open.pop() {
-        looked += 1;
-        if looked > MOST || !looks.through(&part, given.as_deref(), &mut found) {
-            return Writes::Anything;
-        }
-    }
+    let Some(found) = looks.at_all() else {
+        return Writes::Anything;
+    };
     let all = found
         .into_iter()
         .map(|(register, (writes, calls))| Through {
@@ -305,16 +319,28 @@ struct Looks<'a, P> {
     seen: BTreeSet<(u32, Vec<Option<u32>>)>,
 }
 
+/// The registers that something is written through, or whose methods are called.
+type Found = BTreeMap<u32, (bool, bool)>;
+
 impl<'a, P: Program> Looks<'a, P> {
+    /// What all of the functions do that are open, and those that they call. None where nobody
+    /// can say.
+    fn at_all(mut self) -> Option<Found> {
+        let mut found = Found::new();
+        let mut looked = 0;
+        while let Some((part, given)) = self.open.pop() {
+            looked += 1;
+            if looked > MOST || !self.through(&part, given.as_deref(), &mut found) {
+                return None;
+            }
+        }
+        Some(found)
+    }
+
     /// Puts into `found` what the instructions of `part` do to lists that were there when the loop
     /// began. Of a function that the loop calls, `given` says where its arguments come from: by
     /// the loop's registers. This is false where nobody can say.
-    fn through(
-        &mut self,
-        part: &Part<'a>,
-        given: Option<&[From]>,
-        found: &mut BTreeMap<u32, (bool, bool)>,
-    ) -> bool {
+    fn through(&mut self, part: &Part<'a>, given: Option<&[From]>, found: &mut Found) -> bool {
         // By the loop's registers. What a function didn't get as an argument is null when it begins.
         let whose = |from: From| match (from, given) {
             (From::Before(r), Some(given)) => given.get(r as usize).copied().unwrap_or(From::Made),
@@ -488,6 +514,31 @@ mod tests {
             writes,
             calls,
         }])
+    }
+
+    #[test]
+    fn a_function_writes_to_lists_of_its_own_alone() {
+        let spares = |all: &[Instr]| {
+            let (_, code) = decode_table(all).expect("it decodes");
+            let handlers = Vec::new();
+            writes_to_none(&One { code, handlers }, 0, 1)
+        };
+        let puts = |r: u8| Instr::abc(Op::SETINDEX, r, 6, 3);
+        let ends = Instr::abc(Op::RET, 0, 0, 0);
+        assert!(spares(&[ends]));
+        // Its argument, and what it got out of that. What it isn't given is null.
+        assert!(!spares(&[puts(0), ends]));
+        assert!(!spares(&[Instr::abc(Op::GETINDEX, 2, 0, 1), puts(2), ends]));
+        assert!(spares(&[puts(1), ends]));
+        // A list that it makes, by an instruction and by a method.
+        let makes = Instr::abc(Op::NEWLIST, 2, 0, 0);
+        assert!(spares(&[makes, puts(2), ends]));
+        assert!(spares(&[makes, Instr::abc(Op::CALLM, 2, 0, 1), ends]));
+        // A variable that it captured, and a function that is a value.
+        assert!(!spares(&[Instr::abc(Op::GETUP, 2, 0, 0), puts(2), ends]));
+        assert!(!spares(&[Instr::abc(Op::CALL, 2, 0, 0), ends]));
+        // The one that it calls by name does nothing.
+        assert!(spares(&[Instr::abc(Op::CALLF, 2, 1, 0), ends]));
     }
 
     #[test]

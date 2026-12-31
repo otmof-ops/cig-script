@@ -115,7 +115,10 @@ pub const VERSION: u32 = 4;
 /// in is the bytecode's from its first turn to its last. The builtins that look at nothing but
 /// their arguments are called with no frame since then, and texts are put together the same way
 /// ([`Helpers::builtin`](crate::Helpers::builtin)). And the runtime says where the value under
-/// a key of a map lies ([`Helpers::at_key`](crate::Helpers::at_key)).
+/// a key of a map lies ([`Helpers::at_key`](crate::Helpers::at_key)). And a body may have the
+/// walk of a list's `map` or `filter` in place, with the function that it calls: a row at a
+/// `callm` says so ([`Placed`], [`layout::WALK_LIST`](crate::layout::WALK_LIST)). A VM without
+/// that refuses the row, and with it the body.
 pub const INTERFACE: u32 = 18;
 
 /// A `native` body starts at a file offset that is a multiple of this:
@@ -358,6 +361,14 @@ impl Rule {
 /// `R(0)` is `R(A + 1)` of the function the call is in, so its arguments are
 /// where the bytecode puts them, and every register of it is at a place in the
 /// body's frame that both sides reckon from the bytecode alone.
+///
+/// **By a builtin.** A `callm` of a list's `map` or `filter` calls a function for each
+/// item. A body has all of it in place: the walk over the list, on registers behind those of
+/// the function ([`layout::WALK_LIST`](crate::layout::WALK_LIST) and those that follow it),
+/// and the call of the function that is made in there, which is this row. If the runtime
+/// has to go on inside that call, what it gives goes to the walk, and the rest of the
+/// walk is the builtin's. So whatever the body has done by then stays done, and nothing is
+/// done twice. Between two calls no body stops.
 ///
 /// **What the runtime does for one.** Nothing while machine code runs. Where
 /// somebody has to see the frame, it makes it, from this row: when the body

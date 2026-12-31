@@ -1665,9 +1665,35 @@ impl Entries {
     #[inline(never)]
     pub fn set(&mut self, key: &Key, value: Value) -> Option<Value> {
         match self.table_mut() {
-            Some(table) => table.insert(Text::clone(key), value),
+            Some(table) => table.set(key, value),
             None => self.set_in_row(key, value),
         }
+    }
+
+    /// The place of `key`, which has `first` there from now on if it isn't in the map yet: one
+    /// search for both.
+    #[inline]
+    pub fn place_or_put(&mut self, key: &Key, first: Value) -> usize {
+        if let Some(table) = self.table_mut() {
+            return table.place_or_put(key, first);
+        }
+        match self.get_index_of(key) {
+            Some(place) => place,
+            None => self.insert_full(Text::clone(key), first).0,
+        }
+    }
+
+    /// Whether the map is a table: it had more keys once than a row takes.
+    #[inline(always)]
+    pub fn is_table(&self) -> bool {
+        self.table().is_some()
+    }
+
+    /// Whether a method's name may be a key here. A table knows it of itself; a row has to be
+    /// looked through ([`Entries::under_a_methods_name`]).
+    #[inline(always)]
+    pub fn may_have_a_methods_name(&self) -> bool {
+        self.table().is_none_or(Table::has_a_methods_name)
     }
 
     /// [`Entries::set`] for a map that is a row.

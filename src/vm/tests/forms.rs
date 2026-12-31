@@ -11,7 +11,7 @@
 
 use super::loops::{first_tier, mixed_items, second_tier, shown};
 use super::*;
-use crate::stdlib::{parts_by_their_number, Alone, Parts};
+use crate::stdlib::{parts_behind_another, parts_by_their_number, Alone, Parts};
 
 /// `add R2, R0, R1` and a `ret`: the program and the instruction.
 fn sum() -> (Rc<Program>, DecodedInstr) {
@@ -448,6 +448,77 @@ fn a_text_made_with_no_frame_is_the_one_the_frame_gives() {
         let parts = parts_by_their_number(parts).expect("a list");
         assert!(made_text(&program, parts, &[]).is_none(), "{none:?}");
     }
+}
+
+/// A text that is handed over gets longer by what the same call would have made of the parts:
+/// where it lies if nobody else holds it, and whoever does keeps what it was. So it is where a
+/// part is that very text.
+#[test]
+fn a_text_that_is_handed_over_gets_longer_by_its_parts() {
+    let mut main = main_fn(4, vec![abc(Op::INTERP_L, 0, 0, 0), ret(0)]);
+    main.constants = vec![Constant::Str("<\u{fc}".into()), Constant::Str(">".into())];
+    main.lists = vec![vec![
+        Operand::Const(0),
+        Operand::Reg(1),
+        Operand::Const(1),
+        Operand::Reg(2),
+    ]];
+    let program = program(&module(main));
+    let number = |its: Alone| parts_behind_another(its.number()).expect("parts");
+    let list = Alone::text(0, 0).and_then(Alone::behind_another);
+    let list = number(list.expect("a number"));
+    let all = number(Alone::TEXT_OF_ALL.behind_another().expect("a number"));
+    let each = [
+        Value::Null,
+        Value::Int(-40),
+        Value::float(0.1),
+        Value::str(""),
+        Value::str("a piece"),
+        Value::str("\u{e9}t\u{e9}".repeat(400)),
+        Value::list(vec![Value::Int(1), Value::str("two")]),
+    ];
+    let texts = [
+        "",
+        "a",
+        "fifteen of them",
+        "\u{e9}",
+        &"sixteen or more ".repeat(300),
+    ];
+    for text in texts {
+        for x in &each {
+            for y in &each {
+                let args = [x.copy(), y.copy()];
+                for parts in [list, all] {
+                    let more = made_text(&program, parts, &args).expect("a text").display();
+                    let want = format!("{text}{more}");
+                    let mut alone = Text::new(text);
+                    assert!(made_longer(&program, parts, &mut alone, &args));
+                    assert_eq!((&*alone, Text::count(&alone)), (want.as_str(), 1));
+                    assert_eq!(Text::is_one_byte(&alone), want.is_ascii());
+                    // Somebody else holds it.
+                    let kept = Text::new(text);
+                    let mut held = Text::clone(&kept);
+                    assert!(made_longer(&program, parts, &mut held, &args));
+                    assert_eq!((&*held, &*kept), (want.as_str(), text));
+                    assert_eq!((Text::count(&held), Text::count(&kept)), (1, 1));
+                }
+            }
+        }
+        // One of the parts is the text itself.
+        let mut own = Text::new(text);
+        let args = [Value::Int(7), Value::Str(Text::clone(&own))];
+        assert!(made_longer(&program, all, &mut own, &args));
+        assert_eq!(&*own, format!("{text}7{text}").as_str());
+    }
+    let mut text = Text::new("as it was");
+    let none = number(
+        Alone::text(1, 0)
+            .and_then(Alone::behind_another)
+            .expect("a number"),
+    );
+    assert!(!made_longer(&program, none, &mut text, &[]));
+    assert!(!made_longer(&program, list, &mut text, &[Value::Null]));
+    assert_eq!((&*text, Text::count(&text)), ("as it was", 1));
 }
 
 /// Where the value under a key lies, for machine code to read it and to write another one: in

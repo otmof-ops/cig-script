@@ -170,8 +170,30 @@ pub(crate) struct Call {
     /// The function it calls, and that one's `R(0)`, counted from the body's.
     pub(super) func: usize,
     pub(super) first: usize,
-    /// It is a `call`: of the function the register below that one holds.
-    pub(super) through: bool,
+    /// The register that has the function that is called, if one has it.
+    pub(super) holds: usize,
+    pub(super) by: By,
+}
+
+/// Who makes a call that a body has in place.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum By {
+    /// A `callf`, which names the function.
+    Name,
+    /// A `call`, of the function that the register below its own holds.
+    Value,
+    /// A builtin, in a `callm`: for one item of a list after another, a function that is
+    /// written there ([`layout::WALK_LIST`]).
+    Builtin,
+    /// The same of a function that the register behind the `callm`'s `R(A)` holds.
+    Handed,
+}
+
+impl By {
+    /// Whether it's a builtin that makes the call.
+    pub(super) fn is_a_builtin(self) -> bool {
+        matches!(self, By::Builtin | By::Handed)
+    }
 }
 
 impl Calls {
@@ -183,25 +205,32 @@ impl Calls {
 
     /// The call `placed` is one of these, after the ones that are there: its
     /// function has `regs` registers, and the instruction its `a` and its
-    /// width, and calls `through` a value or not.
+    /// width. The function that the call is in has `own` registers.
     pub(super) fn add(
         &mut self,
         placed: Placed,
-        (a, width, through): (u32, u32, bool),
-        regs: usize,
+        (a, width, by): (u32, u32, By),
+        (own, regs): (usize, usize),
     ) -> Option<()> {
         let around = match placed.within {
             0 => 0,
             within => self.call(within)?.first,
         };
-        let first = around.checked_add(a as usize)?.checked_add(1)?;
+        let first = match by.is_a_builtin() {
+            true => own.checked_add(layout::WALK_FIRST as usize)?,
+            false => (a as usize).checked_add(1)?,
+        };
+        let first = around.checked_add(first)?;
+        // It's the register of a call's result, or a builtin's argument.
+        let holds = (a as usize).checked_add(usize::from(by == By::Handed))?;
         self.each.push(Call {
             within: placed.within,
             pc: placed.pc,
             after: placed.pc.checked_add(width)? as usize,
             func: placed.func as usize,
             first,
-            through,
+            holds: around.checked_add(holds)?,
+            by,
         });
         self.regs = self.regs.max(first.checked_add(regs)?);
         self.last = self.last.max(first);
@@ -2661,6 +2690,24 @@ impl Placing {
             let can = every.filter(|func| can_be(*func) && takes(d, *func));
             can.take(EACH).collect::<Vec<_>>()
         };
+        // A builtin has the function in place that is written in its call, or some that its
+        // argument's register may have.
+        let handed_over = |of: &super::Proto, d: &DecodedInstr| {
+            let one = |func: &usize| {
+                let head = program.heads.get(*func);
+                head.is_some_and(|head| head.arity == 1) && can_be(*func)
+            };
+            match super::again::written_in(of, d) {
+                Some(func) => Some(func).into_iter().filter(one).collect(),
+                // Those that are made in the function around first.
+                None if super::again::is_a_walk(of, d) => {
+                    let own = of.children.iter().copied();
+                    let every = own.chain(1..program.heads.len());
+                    every.filter(one).take(EACH).collect::<Vec<_>>()
+                }
+                None => Vec::new(),
+            }
+        };
         let calls = |func: usize| {
             let _ = program.ready(func, Span::default());
             let of = program.funcs.get(func);
@@ -2674,6 +2721,7 @@ impl Placing {
                 let funcs = match d.op {
                     Op::CALLF if can_be(named) => vec![named],
                     Op::CALL if d.c == 0 => of_a_value(d),
+                    Op::CALLM => handed_over(of, d),
                     _ => continue,
                 };
                 calls.extend(funcs.into_iter().map(|func| (d.pc, func)));
@@ -2742,6 +2790,20 @@ impl Placing {
                 break Stop::At(now);
             }
             done += 1;
+            if d.op == Op::RET && here.by.is_a_builtin() {
+                let of = (entry.code_index, within);
+                match self.gives_the_walk(calls, of, first + d.a, ctx, host) {
+                    Some(true) => now = 0,
+                    Some(false) => {
+                        (within, now) = (here.within, here.after as u32);
+                        if within == 0 {
+                            break Stop::At(now);
+                        }
+                    }
+                    None => break Stop::At(now),
+                }
+                continue;
+            }
             if d.op == Op::RET {
                 // The result is moved, as a return moves it: nothing the
                 // function held is held any longer.
@@ -2812,7 +2874,7 @@ impl Placing {
         while let Some(call) = calls.call(at) {
             // A frame of a call through a value holds the closure, which is the
             // runtime's to make.
-            if call.through {
+            if call.by == By::Value {
                 return None;
             }
             around.insert(0, call.pc);
@@ -2840,15 +2902,126 @@ impl Placing {
             Op::CALLF => d.c as usize,
             // Whatever the register holds is what is called.
             Op::CALL => host.which(first + d.a).checked_sub(1)? as usize,
+            Op::CALLM => {
+                let of = self.program.as_deref()?.funcs.get(caller)?;
+                match super::again::written_in(of, d) {
+                    Some(func) => func,
+                    None if !super::again::is_a_walk(of, d) => return None,
+                    None => host.which(first + d.a + 1).checked_sub(1)? as usize,
+                }
+            }
             _ => return None,
         };
         let id = calls.at(within, pc, func)?;
         let call = calls.call(id)?;
         let of = self.program.as_deref()?.funcs.get(call.func)?;
+        if call.by.is_a_builtin() {
+            return self
+                .begins_a_walk(call, first + d.a, ctx, host)
+                .then_some(id);
+        }
         for reg in d.b_u..of.reg_count as u32 {
             assert!(host.clear(ctx, call.first as u32 + reg));
         }
         Some(id)
+    }
+
+    /// The walk of a builtin over the list in register `of`: its registers are made, and the
+    /// function has the first item. `false`, with nothing changed, where there is no list or
+    /// nothing in it: the call is one like any other then.
+    fn begins_a_walk<H: Host>(&self, call: Call, of: u32, ctx: &mut Context, host: &mut H) -> bool {
+        let at = call.first as u32 - layout::WALK_FIRST;
+        // The function may write to the list, and the walk is over what it was: a copy.
+        let items = (0..).map_while(|n| by_hand::item(ctx.frame, of as usize, n));
+        let items: Vec<_> = items.collect();
+        if items.is_empty() {
+            return false;
+        }
+        for n in layout::WALK_LIST..layout::WALK_FIRST {
+            assert!(host.clear(ctx, at + n));
+        }
+        let list = H::new_list(items.len() as u32);
+        by_hand::fills(list, &items, None);
+        let list = (cig_native::value::LIST, list);
+        let walked = (at + layout::WALK_LIST) as usize;
+        by_hand::puts(ctx.frame, walked, list);
+        let item = by_hand::item(ctx.frame, walked, 0).unwrap_or_default();
+        by_hand::puts(ctx.frame, (at + layout::WALK_ITEM) as usize, item);
+        // No value of a function that is written there is left: whoever needs one makes it.
+        if call.by == By::Builtin {
+            assert!(host.clear(ctx, of + 1));
+        }
+        let made = (cig_native::value::LIST, H::new_list(0));
+        by_hand::puts(ctx.frame, (at + layout::WALK_MADE) as usize, made);
+        self.has_the_item(call, at, 1, ctx, host);
+        true
+    }
+
+    /// The function `call` has the item that the walk is at, and null in all other registers;
+    /// item `next` is the one behind it.
+    fn has_the_item<H: Host>(
+        &self,
+        call: Call,
+        at: u32,
+        next: u64,
+        ctx: &mut Context,
+        host: &mut H,
+    ) {
+        let of = self.program.as_deref().and_then(|p| p.funcs.get(call.func));
+        for reg in 0..of.map_or(0, |of| of.reg_count) {
+            assert!(host.clear(ctx, (call.first + reg) as u32));
+        }
+        let int = (cig_native::value::INT, next);
+        by_hand::puts(ctx.frame, (at + layout::WALK_NEXT) as usize, int);
+        assert!(host.copy(ctx, call.first as u32, at + layout::WALK_ITEM));
+    }
+
+    /// The function of the call in place `within`, which a builtin made, gives what register
+    /// `gives` has: whether there is another call to make, which has begun then. Where there
+    /// is none, the builtin's call has its result. `None`, with nothing done, where this body
+    /// can't say what `filter` makes of it.
+    fn gives_the_walk<H: Host>(
+        &self,
+        calls: &Calls,
+        (own, within): (usize, u32),
+        gives: u32,
+        ctx: &mut Context,
+        host: &mut H,
+    ) -> Option<bool> {
+        let call = calls.call(within)?;
+        let around = calls.call(call.within);
+        let (caller, first) = around.map_or((own, 0), |around| (around.func, around.first));
+        let d = self.instr(caller, call.pc)?;
+        let of = self.program.as_deref()?.funcs.get(caller)?;
+        let name = of.consts.get(d.b_u as usize);
+        let filters = matches!(name, Some(Value::Str(name)) if &**name == "filter");
+        let at = call.first as u32 - layout::WALK_FIRST;
+        let (made, item) = (at + layout::WALK_MADE, at + layout::WALK_ITEM);
+        // The push itself gives null, where nobody looks any more.
+        let puts = match filters {
+            false => Some((gives, item)),
+            true => match by_hand::holds(ctx.frame, gives as usize) {
+                (cig_native::value::BOOL, is) => (is != 0).then_some((item, call.first as u32)),
+                _ => return None,
+            },
+        };
+        if let Some((value, null)) = puts {
+            assert!(host.push(ctx, made, value, null));
+        }
+        let (_, next) = by_hand::holds(ctx.frame, (at + layout::WALK_NEXT) as usize);
+        if let Some(it) = by_hand::item(ctx.frame, (at + layout::WALK_LIST) as usize, next as usize)
+        {
+            assert!(host.clear(ctx, item));
+            by_hand::puts(ctx.frame, item as usize, it);
+            self.has_the_item(call, at, next + 1, ctx, host);
+            return Some(true);
+        }
+        assert!(host.copy(ctx, first as u32 + d.a, made));
+        let regs = self.program.as_deref()?.funcs.get(call.func)?.reg_count;
+        for reg in at + 1..(call.first + regs) as u32 {
+            assert!(host.clear(ctx, reg));
+        }
+        Some(false)
     }
 
     /// The instruction at `pc` of `func`, by the helper this body runs its

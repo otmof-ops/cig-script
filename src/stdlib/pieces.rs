@@ -21,6 +21,13 @@ use memchr::{memchr, memchr_iter, memmem};
 /// first byte. In a longer one the plan for a search pays.
 const NEAR: usize = 256;
 
+/// In a text of no more bytes, one byte is looked for eight at a time. To begin with more of
+/// them at once takes longer than that.
+const SHORT: usize = 64;
+
+/// So many places are kept when a text is to be put together anew. Most have one or two.
+const KEPT: usize = 16;
+
 /// Where `what` begins in `text`, the first time. `what` isn't empty.
 #[inline]
 pub(super) fn first(text: &[u8], what: &[u8]) -> Option<usize> {
@@ -35,19 +42,52 @@ pub(super) fn first(text: &[u8], what: &[u8]) -> Option<usize> {
     memchr_iter(begins, starts).find(|&at| text.get(at + 1..at + what.len()) == Some(rest))
 }
 
-/// `see` for every place where `what` begins in `text`, first to last. None of them
-/// lies in the one before. `what` isn't empty.
+/// `see` for every place of the byte `one` in `text`, first to last, as long as it says yes.
 #[inline]
-fn each(text: &[u8], what: &[u8], mut see: impl FnMut(usize)) {
+fn each_one(text: &[u8], one: u8, mut see: impl FnMut(usize) -> bool) {
+    const ONES: u64 = u64::MAX / 255;
+    const UPPER: u64 = ONES << 7;
+    if text.len() > SHORT {
+        memchr_iter(one, text).all(see);
+        return;
+    }
+    let mut words = text.chunks_exact(8);
+    for (n, word) in words.by_ref().enumerate() {
+        let Ok(word) = <[u8; 8]>::try_from(word) else {
+            break;
+        };
+        // The byte that is the one is zero here, and gets no upper bit from either.
+        let odd = u64::from_le_bytes(word) ^ (ONES * u64::from(one));
+        let mut hits = !(((odd & !UPPER) + !UPPER) | odd) & UPPER;
+        while hits != 0 {
+            if !see(8 * n + hits.trailing_zeros() as usize / 8) {
+                return;
+            }
+            hits &= hits - 1;
+        }
+    }
+    let left = words.remainder();
+    let from = text.len() - left.len();
+    let mut its = left.iter().enumerate().filter(|(_, byte)| **byte == one);
+    its.all(|(at, _)| see(from + at));
+}
+
+/// `see` for every place where `what` begins in `text`, first to last, as long as it says yes.
+/// None of them lies in the one before. `what` isn't empty.
+#[inline]
+fn each(text: &[u8], what: &[u8], mut see: impl FnMut(usize) -> bool) {
     if let [one] = what {
-        return memchr_iter(*one, text).for_each(see);
+        return each_one(text, *one, see);
     }
     if text.len() > NEAR {
-        return memmem::find_iter(text, what).for_each(see);
+        memmem::find_iter(text, what).all(see);
+        return;
     }
     let mut from = 0;
     while let Some(at) = text.get(from..).and_then(|rest| first(rest, what)) {
-        see(from + at);
+        if !see(from + at) {
+            return;
+        }
         from += at + what.len();
     }
 }
@@ -58,7 +98,10 @@ pub(super) fn count(text: &str, what: &str) -> usize {
         return memchr_iter(*one, text.as_bytes()).count();
     }
     let mut many = 0;
-    each(text.as_bytes(), what.as_bytes(), |_| many += 1);
+    each(text.as_bytes(), what.as_bytes(), |_| {
+        many += 1;
+        true
+    });
     many
 }
 
@@ -88,6 +131,7 @@ pub(super) fn split(text: &Text, by: &str) -> Value {
         each(text.as_bytes(), by.as_bytes(), |at| {
             to.push(piece(text, from, at));
             from = at + by.len();
+            true
         });
         to.push(piece(text, from, text.len()));
     })
@@ -116,9 +160,24 @@ pub(super) fn lines(text: &Text) -> Value {
 }
 
 /// `text` with `with` in each place of `what`, which isn't empty.
-pub(super) fn replace(text: &Text, what: &str, with: &str) -> Value {
-    if first(text.as_bytes(), what.as_bytes()).is_none() {
+///
+/// The places say how long that is, so it's written once, where it stays. Where there are more
+/// of them than are kept nobody looks for the rest: it's written into the thread's buffer first,
+/// and a text with thousands of them is looked through once.
+pub(super) fn replace(text: &Text, what: &str, with: &Text) -> Value {
+    let (mut places, mut many) = ([0; KEPT], 0);
+    each(text.as_bytes(), what.as_bytes(), |at| {
+        if let Some(place) = places.get_mut(many) {
+            *place = at;
+        }
+        many += 1;
+        many <= KEPT
+    });
+    if many == 0 {
         return Value::Str(Text::clone(text));
+    }
+    if let Some(places) = places.get(..many) {
+        return Value::Str(Text::with_instead(text, places, what.len(), with));
     }
     crate::value::build_str(|out| {
         let mut from = 0;
@@ -126,6 +185,7 @@ pub(super) fn replace(text: &Text, what: &str, with: &str) -> Value {
             out.push_str(&text[from..at]);
             out.push_str(with);
             from = at + what.len();
+            true
         });
         out.push_str(&text[from..]);
     })
@@ -201,6 +261,100 @@ mod tests {
             };
             let got: Vec<String> = got.borrow().iter().map(Value::display).collect();
             assert_eq!(got, says.lines().collect::<Vec<_>>(), "{says:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_is_replaced_in_as_a_str_is() {
+        let mut x = 11_u64;
+        let mut below = |limit: u64| {
+            x = x * 16_807 % 2_147_483_647;
+            x % limit
+        };
+        let of = [
+            "a",
+            "b",
+            "&",
+            "é",
+            "\u{a6}",
+            "語",
+            "\0",
+            "ab",
+            "a longer piece",
+            "",
+        ];
+        let (mut found, mut most) = (0, 0);
+        for n in 0..20_000 {
+            // Short ones mostly, and some that have more places than are kept.
+            let long = if n % 10 == 0 { 120 } else { 14 };
+            let says: String = (0..below(long)).map(|_| of[below(10) as usize]).collect();
+            let what = of[below(9) as usize];
+            let with = of[below(10) as usize].repeat(below(3) as usize);
+            let (text, with) = (Text::new(&says), Text::new(&with));
+            if below(2) == 0 {
+                let _ = (Text::is_one_byte(&text), Text::is_one_byte(&with));
+            }
+            let Value::Str(got) = replace(&text, what, &with) else {
+                panic!("a text")
+            };
+            assert_eq!(&*got, says.replace(what, &with), "{says:?}, {what:?}");
+            // What it says of itself has to be so.
+            assert!(!Text::is_known_one_byte(&got) || got.is_ascii(), "{got:?}");
+            let many = says.matches(what).count();
+            (found, most) = (found + usize::from(many > 0), most.max(many));
+            // What nothing is found in is the same text, and nobody has to read a new one
+            // where both were read.
+            assert_eq!(Text::ptr_eq(&got, &text), many == 0, "{says:?}, {what:?}");
+            if many > 0 && Text::is_known_one_byte(&text) && Text::is_known_one_byte(&with) {
+                assert!(Text::is_known_one_byte(&got), "{says:?}, {what:?}");
+            }
+        }
+        assert!(found > 5_000 && most > KEPT, "{found}, {most}");
+    }
+
+    #[test]
+    fn a_byte_is_found_in_each_of_its_places() {
+        for len in (0..=40).chain(SHORT - 1..=SHORT + 9) {
+            for one in [0, 1, b'&', 127, 128, 255] {
+                for every in 1..=9 {
+                    let other = [
+                        one ^ 1,
+                        one ^ 0x80,
+                        one.wrapping_sub(1),
+                        one.wrapping_add(1),
+                    ];
+                    let byte = |at: usize| match at % every {
+                        0 => one,
+                        _ => other[at % 4],
+                    };
+                    let text: Vec<u8> = (0..len).map(byte).collect();
+                    let mut got = Vec::new();
+                    each_one(&text, one, |at| {
+                        got.push(at);
+                        true
+                    });
+                    let want: Vec<usize> = (0..len).step_by(every).collect();
+                    assert_eq!(got, want, "{one} in {text:?}");
+                }
+            }
+        }
+    }
+
+    /// Whoever looks for places has as many as it wants. A `replace` in a text with thousands of
+    /// them looks for the first few, and then does it another way.
+    #[test]
+    fn nobody_is_shown_a_place_after_a_no() {
+        for (what, long) in [("a", 5), ("a", 50), ("ab", 9), ("ab", 300)] {
+            let text = "ab-".repeat(long);
+            for most in 1..=long + 1 {
+                let mut got = Vec::new();
+                each(text.as_bytes(), what.as_bytes(), |at| {
+                    got.push(at);
+                    got.len() < most
+                });
+                let want: Vec<usize> = (0..long.min(most)).map(|n| 3 * n).collect();
+                assert_eq!(got, want, "{most} of {what:?} in {long}");
+            }
         }
     }
 
@@ -305,7 +459,7 @@ mod tests {
             );
             for with in ["", "-", "éé", &what] {
                 assert_eq!(
-                    replace(&it, &what, with).display(),
+                    replace(&it, &what, &Text::new(with)).display(),
                     text.replace(&*what, with)
                 );
             }
@@ -320,7 +474,7 @@ mod tests {
         let small = Text::new("small letters");
         assert!(same(&small, &lower(&small)));
         assert!(!same(&small, &upper(&small)));
-        assert!(same(&small, &replace(&small, "&", "&amp;")));
+        assert!(same(&small, &replace(&small, "&", &Text::new("&amp;"))));
         assert!(same(&small, &within(&small, small.trim())));
         let one = Text::new("x");
         assert!(same(&one, &piece(&one, 0, 1)));

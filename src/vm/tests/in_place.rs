@@ -223,7 +223,7 @@ fn a_frame_that_holds_more_than_registers_is_never_in_place() {
     // A try that the VM keeps a record of, a register a closure shares, an open burn, and a
     // loop's nesting.
     let a_record =
-        of("  try {\n    snuff x\n  } finally {\n    x += [1].map(pack(y) => y)[0]\n  }\n");
+        of("  try {\n    snuff x\n  } finally {\n    x += [1].reduce(pack(a, y) => y, 0)\n  }\n");
     let shared = of("  roll n = x\n  stick g = pack() => n\n  n = n + 1\n  snuff g()\n");
     let a_burn = of("  burn {\n    snuff x\n  }\n");
     for (what, src, others) in [
@@ -471,6 +471,97 @@ fn a_row_of_a_call_through_a_value_is_of_a_function_that_takes_its_arguments() {
         f.children = vec![child_fn("f", 1, 1, vec![ret(0)])];
         let p = program(&module(f));
         assert_eq!(has_body_with(&p, &[(0, 2, 1)]), is_used, "{more} more");
+    }
+}
+
+/// A row at a `callm` says that the body has a builtin's walk with a function in it. The builtin
+/// is `map` or `filter`, it's given one thing and nothing else, and it calls a function with one
+/// argument. Where the function is written in the call it's that one, and else it's one that the
+/// argument's register may have.
+#[test]
+fn a_row_of_a_builtins_call_is_of_a_function_that_it_may_be_given() {
+    let rows = |src: &str| {
+        let p = script_program(src);
+        let top = p.funcs.get(0).expect("the top level");
+        let is_a_methods = |d: &&DecodedInstr| matches!(d.op, Op::CALLM | Op::CALLM_L);
+        let calls = top.code.iter().flatten().filter(is_a_methods);
+        let calls: Vec<u32> = calls.map(|d| d.pc).collect();
+        let [call] = calls[..] else {
+            panic!("{src}: {calls:?}");
+        };
+        let count = p.heads.len();
+        let of = move |func: usize| (0, call, func);
+        let used = (1..count).filter(|func| has_body_with(&script_program(src), &[of(*func)]));
+        used.collect::<Vec<usize>>()
+    };
+    let functions =
+        "pull one(x) {\n  snuff x + 1\n}\npull two(x, y) {\n  snuff x\n}\nstick xs = [1, 2]\n";
+    let is = |call: &str| rows(&format!("{functions}exhale {call}\n"));
+    // The functions are numbered as they are written: `one` is the first. One that is written
+    // in the call is the only one that is called there.
+    assert_eq!(is("xs.map(pack(x) => x * 2)"), [3]);
+    assert_eq!(is("xs.filter(pack(x) => x > 1)"), [3]);
+    // With something it captures, which is a register of the function around.
+    assert_eq!(
+        rows("stick k = 3\nstick xs = [1]\nexhale xs.map(pack(x) => x * k)\n"),
+        [1]
+    );
+    // One with a loop, and one with a `try`: a frame of either is its registers.
+    assert_eq!(
+        is("xs.map(pack(x) { for i in 0..3 { x += i }; snuff x })"),
+        [3]
+    );
+    assert_eq!(
+        is("xs.map(pack(x) { try { snuff 1 / x } ashtray e { snuff 0 } })"),
+        [3]
+    );
+    // A register has any, if it takes one argument.
+    assert_eq!(is("xs.map(one)"), [1]);
+    assert_eq!(is("xs.filter(two)"), [1]);
+    for call in [
+        // Another method, and one that takes more.
+        "xs.each(pack(x) => x)",
+        "xs.any(one)",
+        "xs.reduce(pack(a, x) => a + x, 0)",
+        // One that takes two arguments, or none.
+        "xs.map(pack(x, y) => x)",
+        "xs.map(pack() => 1)",
+        // Functions whose frames hold more than registers: a burn, and a cell.
+        "xs.map(pack(x) { burn unlit { x += 1 }; snuff x })",
+        "xs.map(pack(x) { roll y = x; stick add = pack() { y += 1 }; add(); snuff y })",
+    ] {
+        assert_eq!(is(call), Vec::<usize>::new(), "{call}");
+    }
+    // It's written there if between the two there are copies of other registers, and nothing
+    // else: whatever else there is may bring another function.
+    let code = |between: Instr| {
+        vec![
+            Instr::abc(Op::NEWLIST, 0, 0, 0),
+            Instr::abx(Op::CLOSURE, 1, 0),
+            between,
+            abc(Op::CALLM, 0, 0, 1),
+            ret(0),
+        ]
+    };
+    for (between, may_be) in [
+        (abc(Op::MOV, 2, 0, 0), &[1][..]),
+        (abc(Op::MOV, 1, 0, 0), &[1, 2]),
+        (Instr::abc(Op::LOADNULL, 1, 0, 0), &[1, 2]),
+        (Instr::abc(Op::LOADNULL, 2, 0, 0), &[1, 2]),
+        // The last one that is made is the one that is handed on.
+        (Instr::abx(Op::CLOSURE, 1, 1), &[2]),
+    ] {
+        let mut f = main_fn(3, code(between));
+        f.constants = vec![Constant::Str("map".into())];
+        f.children = vec![
+            child_fn("f", 1, 1, vec![ret(0)]),
+            child_fn("g", 1, 1, vec![ret(0)]),
+        ];
+        let p = || program(&module(f.clone()));
+        let used = [1, 2]
+            .into_iter()
+            .filter(|func| has_body_with(&p(), &[(0, 3, *func)]));
+        assert_eq!(used.collect::<Vec<_>>(), may_be, "{between:?}");
     }
 }
 

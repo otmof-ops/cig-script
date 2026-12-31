@@ -371,18 +371,30 @@ pub(crate) enum Parts {
     List(usize, usize),
 }
 
+/// Both say that a text gets longer by such parts, and that it's the first argument.
+const LONGER: u32 = cig_native::layout::BUILTIN_GROWS;
+const _: () = assert!(LONGER == FUNCTION | TEXT);
+
 /// The parts of the text that machine code asks for by this number. `None` for a builtin's.
 #[inline(always)]
 pub(crate) fn parts_by_their_number(which: u32) -> Option<Parts> {
-    if which & (TEXT | FUNCTION) != TEXT {
-        return None;
-    }
-    if which == Alone::TEXT_OF_ALL.0 {
-        return Some(Parts::All);
-    }
+    (which & LONGER == TEXT).then(|| parts_of(which))
+}
+
+/// The same of a text that gets longer by them ([`Alone::behind_another`]).
+#[inline(always)]
+pub(crate) fn parts_behind_another(which: u32) -> Option<Parts> {
+    (which & LONGER == LONGER).then(|| parts_of(which))
+}
+
+#[inline(always)]
+fn parts_of(which: u32) -> Parts {
     let of = which & (TEXT - 1);
+    if of == TEXT - 1 {
+        return Parts::All;
+    }
     let list = of & ((1 << OF_FUNCTION) - 1);
-    Some(Parts::List((of >> OF_FUNCTION) as usize, list as usize))
+    Parts::List((of >> OF_FUNCTION) as usize, list as usize)
 }
 
 impl Alone {
@@ -419,6 +431,12 @@ impl Alone {
         (func < most && list <= most).then_some(Alone(TEXT | func << OF_FUNCTION | list))
     }
 
+    /// This text not by itself but behind another one, which is handed over as the first
+    /// argument ([`cig_native::layout::BUILTIN_GROWS`]). `None` for a builtin or a method.
+    pub fn behind_another(self) -> Option<Alone> {
+        (self.0 & LONGER == TEXT).then_some(Alone(self.0 | LONGER))
+    }
+
     /// What machine code says for it.
     pub fn number(self) -> u32 {
         self.0
@@ -429,7 +447,7 @@ impl Alone {
     /// which is called so, and for a text that is put together.
     #[inline]
     pub fn on(self, tag: u8) -> Option<&'static Builtin> {
-        if self.0 & (TEXT | FUNCTION) == TEXT {
+        if self.0 & TEXT != 0 {
             return None;
         }
         if self.0 & FUNCTION != 0 {
@@ -1390,19 +1408,31 @@ mod tests {
             let parts = Parts::List(func as usize, list as usize);
             assert_eq!(parts_by_their_number(its.number()), Some(parts));
             assert!((0..=u8::MAX).all(|tag| its.on(tag).is_none()), "no builtin");
+            // The same behind another text has a number of its own.
+            let behind = its.behind_another().expect("a text");
+            assert_eq!(parts_by_their_number(behind.number()), None);
+            assert_eq!(parts_behind_another(behind.number()), Some(parts));
+            assert_eq!(parts_behind_another(its.number()), None);
+            assert!((0..=u8::MAX).all(|tag| behind.on(tag).is_none()));
+            assert_eq!(behind.behind_another(), None);
         }
         assert_eq!(Alone::text(most, 0), None);
         assert_eq!(Alone::text(0, most + 1), None);
         let all = Alone::TEXT_OF_ALL.number();
         assert_eq!(parts_by_their_number(all), Some(Parts::All));
+        let behind = Alone::TEXT_OF_ALL.behind_another().expect("a text");
+        assert_eq!(parts_behind_another(behind.number()), Some(Parts::All));
         // And what goes by a builtin's number is no text.
         let functions = (0..builtin_catalogue().len() as u32).map(|at| Alone(FUNCTION | at));
         let methods = methods::STR.iter().chain(methods::LIST).chain(methods::MAP);
         let names = methods.filter_map(|b| b.name.split_once('.'));
         let methods = names.flat_map(|(_, name)| (1..=3).filter_map(|n| Alone::method(name, n)));
-        let numbers: Vec<u32> = functions.chain(methods).map(Alone::number).collect();
-        assert!(numbers.len() > 150, "{}", numbers.len());
-        assert!(numbers.iter().all(|n| parts_by_their_number(*n).is_none()));
+        let all: Vec<Alone> = functions.chain(methods).collect();
+        assert!(all.len() > 150, "{}", all.len());
+        assert!(all.iter().all(|its| its.behind_another().is_none()));
+        let mut numbers = all.into_iter().map(Alone::number);
+        assert!(numbers
+            .all(|n| { parts_by_their_number(n).is_none() && parts_behind_another(n).is_none() }));
     }
 
     /// A map that has a function, or a builtin, under the name of a method has that called. With

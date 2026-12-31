@@ -1603,21 +1603,30 @@ impl Program {
             let d = of.code.get(placed.pc as usize)?.as_ref()?;
             let callee = placed.func as usize;
             // A `callf` names its function. A `call` calls whatever `R(A)`
-            // holds, and gives one register back here (`C` is how many more).
-            let names_it = match d.op {
-                Op::CALLF => d.c == placed.func,
-                Op::CALL => d.c == 0,
-                _ => false,
+            // holds, and gives one register back here (`C` is how many more). A
+            // builtin calls what is written in its call, or else what it's handed in a
+            // register, on registers behind all of the function's: no cell of that one is in
+            // the way.
+            let (by, takes) = match d.op {
+                Op::CALLF if d.c == placed.func => (native::By::Name, d.b_u),
+                Op::CALL if d.c == 0 => (native::By::Value, d.b_u),
+                Op::CALLM if again::is_a_walk(of, d) => match again::written_in(of, d) {
+                    Some(func) if func == callee => (native::By::Builtin, 1),
+                    Some(_) => return None,
+                    None => (native::By::Handed, 1),
+                },
+                _ => return None,
             };
-            if !names_it || of.ends_a_cell(d) || !self.can_be_in_place(callee) {
+            let ends_a_cell = !by.is_a_builtin() && of.ends_a_cell(d);
+            if ends_a_cell || !self.can_be_in_place(callee) {
                 return None;
             }
             let target = self.funcs.get(callee)?;
-            if target.arity != d.b_u as usize {
+            if target.arity != takes as usize {
                 return None;
             }
-            let through = d.op == Op::CALL;
-            calls.add(*placed, (d.a, d.width, through), target.reg_count)?;
+            let regs = (of.reg_count, target.reg_count);
+            calls.add(*placed, (d.a, d.width, by), regs)?;
         }
         Some(calls)
     }
@@ -1934,8 +1943,13 @@ impl $Host<'_, '_, '_> {
         let Some(Some(d)) = self.proto.code.get(pc as usize) else {
             return;
         };
-        // A method's call lies above the caller's registers.
+        // A method's call lies above the caller's registers, and so does one that a builtin
+        // makes whose walk is in place ([`layout::WALK_FIRST`]).
         let (at, extra) = match d.op {
+            Op::CALLM if made.marks & IN_PLACE != 0 => {
+                let first = layout::WALK_FIRST as usize;
+                (self.proto.reg_count + first - 1, again::TO_WALK)
+            }
             Op::CALLM | Op::CALLM_L => (self.proto.reg_count, TO_REGISTER | d.a),
             _ => (d.a as usize, 0),
         };
@@ -1946,7 +1960,11 @@ impl $Host<'_, '_, '_> {
         let (func, up) = match d.op {
             Op::CALLF => (d.c as usize, NO_UPVALUES),
             _ => {
-                let held = self.m.stack.get(at);
+                let handed = match extra {
+                    again::TO_WALK => self.handed_by(number.saturating_sub(1), d),
+                    _ => None,
+                };
+                let held = handed.as_ref().or_else(|| self.m.stack.get(at));
                 let Some((func, closure)) = held.and_then(|v| compiled_parts(v, self.program))
                 else {
                     return;
@@ -1983,6 +2001,24 @@ impl $Host<'_, '_, '_> {
             native::TAKEN_IN.with(|n| n.set((n.get().0, n.get().1 + 1)));
             native::CLOSURES.with(|n| n.set(n.get().max(self.m.closures.len())));
         }
+    }
+
+    /// The function that the builtin is given in the call `d` of record `number`, whose walk is
+    /// in place ([`Machine::handed`]).
+    ///
+    /// Machine code runs in that record's function, and may have what this captures in registers
+    /// of the processor. So the variables in here can be older ones. Nobody reads them: the frame
+    /// it is for goes when the call that this one made is over ([`Host::carry`]), and machine
+    /// code goes on. Where that stops itself its registers are home, and the frame is made anew.
+    #[cold]
+    #[inline(never)]
+    fn handed_by(&mut self, number: usize, d: &DecodedInstr) -> Option<Value> {
+        let innermost = self.m.frames.len().checked_sub(1)?;
+        // It's asked of the frame on top.
+        self.m.frames.set_innermost(number);
+        let handed = self.m.handed(self.program, self.proto, d);
+        self.m.frames.set_innermost(innermost);
+        handed
     }
 
     /// Give the bodies the room there is for calls of their own, where the
@@ -2173,11 +2209,19 @@ impl $Host<'_, '_, '_> {
         }
         let first = own.saturating_add(call.first);
         // A closure is held for as long as a frame runs it, as a call holds it
-        // ([`quick_call`]): where the call finds it, below its registers.
-        let closure = (self.m.stack.get(first.wrapping_sub(1)))
-            .filter(|_| call.through)
-            .and_then(|value| compiled_parts(value, self.program))
-            .and_then(|(_, closure)| closure);
+        // ([`quick_call`]): where the call finds it, below its registers. Of a function that
+        // a builtin was to be given nobody has made one yet.
+        let value = match call.by {
+            native::By::Name => None,
+            native::By::Value | native::By::Handed => {
+                let holds = own.saturating_add(call.holds);
+                self.m.stack.get(holds).cloned()
+            }
+            native::By::Builtin => self.m.written(self.program, call.func),
+        };
+        let closure = value
+            .and_then(|value| Some(compiled_parts(&value, self.program)?.1))
+            .flatten();
         let up = match closure {
             None => NO_UPVALUES,
             Some(f) => {
@@ -2185,7 +2229,12 @@ impl $Host<'_, '_, '_> {
                 (self.m.closures.len() - 1) as u32
             }
         };
-        let mut frame = Frame::new(call.func, first, 0, up, tries, burns);
+        // What the function gives a builtin goes to the walk.
+        let extra = match call.by.is_a_builtin() {
+            true => again::TO_WALK,
+            false => 0,
+        };
+        let mut frame = Frame::new(call.func, first, extra, up, tries, burns);
         frame.set_depth(depth.0, depth.1);
         self.m.frames.push(frame);
         (self.proto, self.base) = (target, first);
@@ -3224,29 +3273,35 @@ impl Host for $Host<'_, '_, '_> {
         let (Value::Map(map), Value::Str(key)) = (map, key) else {
             return NativeLies::AnotherWay;
         };
-        let makes = match how {
-            NativeByKey::Item | NativeByKey::Has | NativeByKey::Get => None,
-            NativeByKey::Inc => Some(Value::Int(0)),
-            NativeByKey::Set => Some(Value::Null),
-        };
         let found = {
             let Ok(map) = map.try_borrow() else {
                 return NativeLies::AnotherWay;
             };
-            let own = how.method().and_then(|name| map.under_a_methods_name(name));
-            if matches!(own, Some(Value::Func(_) | Value::Builtin(_))) {
-                return NativeLies::AnotherWay;
+            // (Which name it is is asked behind that: it's a table of its own.)
+            if map.may_have_a_methods_name() {
+                let own = how.method().and_then(|name| map.under_a_methods_name(name));
+                if matches!(own, Some(Value::Func(_) | Value::Builtin(_))) {
+                    return NativeLies::AnotherWay;
+                }
             }
-            let found = map.get_index_of(key).and_then(|at| map.value_at(at));
-            found.map(std::ptr::from_ref)
+            let writes = matches!(how, NativeByKey::Inc | NativeByKey::Set) && map.is_table();
+            match writes {
+                true => None,
+                false => map.get(key).map(std::ptr::from_ref),
+            }
         };
-        let (None, Some(first)) = (found, makes) else {
-            return found.map_or(NativeLies::Nowhere, NativeLies::At);
+        if let Some(found) = found {
+            return NativeLies::At(found);
+        }
+        let first = match how {
+            NativeByKey::Item | NativeByKey::Has | NativeByKey::Get => return NativeLies::Nowhere,
+            NativeByKey::Inc => Value::Int(0),
+            NativeByKey::Set => Value::Null,
         };
         let Some(mut map) = map.plain_mut() else {
             return NativeLies::AnotherWay;
         };
-        let (at, _) = map.insert_full(Text::clone(key), first);
+        let at = map.place_or_put(key, first);
         let made = map.value_at(at).map(std::ptr::from_ref);
         made.map_or(NativeLies::AnotherWay, NativeLies::At)
     }
@@ -3256,6 +3311,13 @@ impl Host for $Host<'_, '_, '_> {
             NativeCompare::Equal => Some(cmp_eq(x, y)),
             NativeCompare::Less => cmp_lt(x, y),
             NativeCompare::LessOrEqual => cmp_le(x, y),
+        }
+    }
+
+    fn grows(&mut self, which: u32, text: &mut Value, args: &[Value]) -> bool {
+        match (crate::stdlib::parts_behind_another(which), text) {
+            (Some(parts), Value::Str(text)) => made_longer(self.program, parts, text, args),
+            _ => false,
         }
     }
 
@@ -4353,7 +4415,7 @@ impl Machine<'_, Bodied> {
                 Op::CALL => self.call_here(program, proto, d, base),
                 Op::CALLF => self.callf_here(program, proto, d, base).map(|()| true),
                 Op::RET => self
-                    .ret_here::<true>(proto, d, base)
+                    .ret_here::<true>(program, proto, d, base)
                     .and_then(|v| above_the_entry(v, proto, pc)),
                 Op::TAILCALL => self.tail_here(program, proto, d, base),
                 _ => Ok(false),
@@ -5758,7 +5820,7 @@ impl<T: Tier> Machine<'_, T> {
                 Op::CALLF => self
                     .callf_here(program, proto, d, base)
                     .map(|()| Some(None)),
-                Op::RET => self.ret_here::<false>(proto, d, base).map(Some),
+                Op::RET => self.ret_here::<false>(program, proto, d, base).map(Some),
                 Op::TAILCALL => self
                     .tail_here(program, proto, d, base)
                     .map(|c| c.then_some(None)),
@@ -7704,6 +7766,7 @@ impl<T: Tier> Machine<'_, T> {
     #[inline]
     fn ret_here<const RECORDED: bool>(
         &mut self,
+        program: &Rc<Program>,
         proto: &Proto,
         d: &DecodedInstr,
         base: usize,
@@ -7750,6 +7813,9 @@ impl<T: Tier> Machine<'_, T> {
         if self.frames.is_empty() {
             return Ok(Some(v));
         }
+        if frame.extra & again::TO_WALK != 0 {
+            return self.walks_on(program, v).map(|()| None);
+        }
         if !self.give_result(&frame, v) {
             return Err(broken("a result register past its frame", span_at(proto, d.pc)).into());
         }
@@ -7765,7 +7831,7 @@ impl<T: Tier> Machine<'_, T> {
     /// of its own, so the driver's copy keeps the one caller it had.
     fn ret<const RECORDED: bool>(
         &mut self,
-        program: &Program,
+        program: &Rc<Program>,
         v: Value,
         span: Span,
     ) -> Result<Option<Value>, Fault> {
@@ -7780,6 +7846,9 @@ impl<T: Tier> Machine<'_, T> {
         self.end_cells(program, &frame);
         if self.frames.is_empty() {
             return Ok(Some(v));
+        }
+        if frame.extra & again::TO_WALK != 0 {
+            return self.walks_on(program, v).map(|()| None);
         }
         if !self.give_result(&frame, v) {
             return Err(broken("a result register past its frame", span).into());
@@ -8652,6 +8721,10 @@ fn quick_ret<'p, T: Tier>(
         overwrite(kept.get_mut(row)?, Value::Null);
         to = m.frames.get(below)?.base + to_register(f.extra);
     } else if f.extra != 0 {
+        // What a builtin is given is not a register's.
+        if f.extra & again::TO_WALK != 0 {
+            return None;
+        }
         nulls = f.extra as usize;
         ended.get(..nulls)?;
     }
@@ -10641,6 +10714,58 @@ fn made_text(program: &Program, parts: crate::stdlib::Parts, args: &[Value]) -> 
         Operand::Reg(_) => given.next(),
     };
     text_of(proto.lists.get(list)?.iter().map(part))
+}
+
+/// [`made_text`], put behind `text`: where that lies if nobody else holds it, and else in a new
+/// one, which takes its place here. `false` with nothing done where there is no such list, or
+/// it wants other arguments.
+#[inline(always)]
+fn made_longer(
+    program: &Program,
+    parts: crate::stdlib::Parts,
+    text: &mut Text,
+    args: &[Value],
+) -> bool {
+    let (func, list) = match parts {
+        crate::stdlib::Parts::All => return longer(text, args.iter().map(Some)),
+        crate::stdlib::Parts::List(func, list) => (func, list),
+    };
+    let proto = program.funcs.get(func);
+    let Some((proto, list)) = proto.and_then(|p| Some((p, p.lists.get(list)?))) else {
+        return false;
+    };
+    let mut given = args.iter();
+    let part = move |o: &Operand| match o {
+        Operand::Const(k) => proto.consts.get(*k as usize),
+        Operand::Reg(_) => given.next(),
+    };
+    longer(text, list.iter().map(part))
+}
+
+/// `text` gets longer by `parts`, where it lies or in a new text. `false` with nothing done
+/// where a part is none.
+///
+/// A part may be this very text: whoever lends it here has it from the place that the text was
+/// taken out of, and there is no holder more. Nothing is written to that one.
+#[inline(always)]
+fn longer<'a>(text: &mut Text, parts: impl Iterator<Item = Option<&'a Value>> + Clone) -> bool {
+    let is_lent = parts.clone().flatten().any(|part| is_this(part, text));
+    if !is_lent && crate::value::grows(text, parts.clone()) {
+        return true;
+    }
+    /// As long as this text is there, and no longer.
+    fn beside<'b, 'a: 'b>(part: Option<&'a Value>) -> Option<&'b Value> {
+        part
+    }
+    let had = Value::Str(Text::clone(text));
+    let all = std::iter::once(Some(&had)).chain(parts.map(beside));
+    match text_of(all) {
+        Some(Value::Str(whole)) => {
+            *text = whole;
+            true
+        }
+        _ => false,
+    }
 }
 
 /// `interp.l`'s string: every part read in place, and none written before

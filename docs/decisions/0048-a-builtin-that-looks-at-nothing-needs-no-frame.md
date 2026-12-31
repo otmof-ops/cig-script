@@ -43,6 +43,8 @@ A builtin puts the call's position into its error, and here nobody knows it: the
 
 `t = "${t}..."` goes the way it went: the runtime makes `t` longer where it lies, and for that it has to have the register.
 
+**A text that grows is handed over** (2026-12-31). For `t += "<${x}>"` the parts are known and `t` is, and what the runtime needs is not the register but the holder that `t` has there. So `which` has a mark for that (`BUILTIN_GROWS`): the first value isn't lent then, it's the runtime's to change. If nobody else holds it, it gets longer in its block or moves to a larger one ([0033](0033-a-text-grows-where-it-lies.md)). If somebody does, that one keeps what it was, and a new text is made. What comes back is the text as it is now, and the body puts it where the old one was. No text is made of the parts by themselves. One of the parts may be `t` itself, lent from the place that it was taken out of, where no holder more is counted. The runtime looks for that, and copies.
+
 ### 5. Where the value under a key lies (2026-12-30)
 
 `m[k]` with a text looked for the key, and so did `m.has(k)` in front of it and `m[k] = v` behind. `at_key(ctx, how, map, key)` says where the value lies. The body reads it there and puts another one there, as with a field, and asks no more until some map may have got a key or lost one. For a write (`SET`) and for `inc` the runtime makes a key that isn't there, with null or 0 under it, so a new key is looked for once as well.
@@ -55,6 +57,7 @@ A map may have a function of its own under `has`, `get` or `inc`. `how` says for
 - Another calls each with something wrong: the error is the same with a position and without, and has none but the one it was told.
 - The library's 109 are held to being pure, to calling no function of a script's, and to a recording having nothing to say of them.
 - A test's body calls one in a function that another called. The error is the one that the bytecode raises, place and all, and the steps that the body took are the run's.
+- A text that is handed over is held to the one that the same call makes of the parts by themselves, behind it: with a holder and with two, with itself among the parts, with an empty text and with 5,000 bytes. Whoever else holds it has what it was.
 - A text made with no frame is held to the one that the frame gives, for each pair of values of every kind, with texts of 3,000 bytes and of more than a byte a character. No number of a text is a builtin's, and none of theirs a text's.
 - Where a value lies is held to the maps themselves: rows, tables and tables that lost keys, for each key and for one that isn't there. Only the two that write make one.
 

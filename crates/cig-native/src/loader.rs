@@ -481,6 +481,11 @@ pub struct Helpers {
     /// **The values are lent.** Somebody holds each for as long as this runs, and a builtin
     /// counts a holder of what it keeps or gives back.
     ///
+    /// **A text that grows is handed over** ([`layout::BUILTIN_GROWS`]). It's made longer where
+    /// it lies if nobody else holds it, and what comes back is that one, in its block or in
+    /// another. Of a text that somebody else holds too this holder goes, and a new text comes
+    /// back. Whoever asked puts it where the old one was, and lets go of nothing.
+    ///
     /// This one asks nothing of the frame either, and none of a script's code runs in it. It
     /// may change a list or a map that it is lent, if the builtin is one that does. All else
     /// that the body knows stands.
@@ -829,6 +834,12 @@ pub trait Host {
     /// anywhere: nothing of a frame is looked at.
     fn builtin(&mut self, _which: u32, _args: &[Self::Value]) -> Came<Self::Value> {
         Came::AnotherWay
+    }
+    /// `text`, whose holder is the host's to use, gets longer by what `which` says of these
+    /// arguments ([`layout::BUILTIN_GROWS`]). `false`, with nothing done, where that isn't
+    /// said.
+    fn grows(&mut self, _which: u32, _text: &mut Self::Value, _args: &[Self::Value]) -> bool {
+        false
     }
 }
 
@@ -2037,6 +2048,63 @@ mod glue {
         }
     }
 
+    /// What becomes of the first value, by what `which` and the others say (`Host::grows`).
+    /// These are what [`builtin_c`] is given. It's a function of its own, so that every other
+    /// request keeps the registers that this one would take.
+    ///
+    /// # Safety
+    ///
+    /// As for `builtin`. The first value's holder is this function's.
+    #[inline(never)]
+    unsafe fn grown<H: Host>(
+        ctx: *mut Context,
+        which: u32,
+        tags: u32,
+        (a, b, c): (u64, u64, u64),
+    ) -> Gave {
+        let mut given = [
+            Given::of(tags, a),
+            Given::of(tags >> 8, b),
+            Given::of(tags >> 16, c),
+        ];
+        let n = (tags >> layout::BUILTIN_COUNT) as usize;
+        if n == 0 {
+            return Gave {
+                what: layout::ANOTHER_WAY,
+                word: 0,
+            };
+        }
+        // SAFETY: as in `builtin_c`. The host is told of no frame.
+        let host = unsafe { &mut *((*ctx).host as *mut H) };
+        let came = catch_unwind(AssertUnwindSafe(|| {
+            let first = given.as_mut_ptr().cast::<H::Value>();
+            // SAFETY: what the caller says. They lie side by side, and the first one is apart
+            // from those behind it. None is dropped here: what the first one holds goes to the
+            // body.
+            unsafe {
+                let args = core::slice::from_raw_parts(first.add(1), n.min(given.len()) - 1);
+                host.grows(which, &mut *first, args)
+            }
+        }));
+        match came {
+            Ok(true) => Gave {
+                what: u64::from(given[0].tag),
+                word: given[0].word,
+            },
+            Ok(false) => Gave {
+                what: layout::ANOTHER_WAY,
+                word: 0,
+            },
+            Err(payload) => {
+                store_panic(payload);
+                Gave {
+                    what: layout::RAISED,
+                    word: 0,
+                }
+            }
+        }
+    }
+
     /// A value as a body has it in two registers, laid out as one of the runtime's.
     #[repr(C)]
     struct Given {
@@ -2138,6 +2206,10 @@ mod glue {
             // As in `let_go_c`: no body knows the values of such a host.
             if !value::is_laid_out::<H::Value>() {
                 return Gave { what: layout::ANOTHER_WAY, word: 0 };
+            }
+            if which & layout::BUILTIN_GROWS == layout::BUILTIN_GROWS {
+                // SAFETY: what the caller says. The first value is handed over.
+                return unsafe { grown::<H>(ctx, which, tags, (a, b, c)) };
             }
             let given = [Given::of(tags, a), Given::of(tags >> 8, b), Given::of(tags >> 16, c)];
             let n = (tags >> layout::BUILTIN_COUNT) as usize;

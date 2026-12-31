@@ -239,8 +239,10 @@ fn s_chars(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     )?)))
 }
 fn s_contains(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+    let text = expect_str(a, 0, "contains", s)?.as_bytes();
+    let needle = expect_str(a, 1, "contains", s)?.as_bytes();
     Ok(Value::bool(
-        expect_str(a, 0, "contains", s)?.contains(expect_str(a, 1, "contains", s)?),
+        needle.is_empty() || pieces::first(text, needle).is_some(),
     ))
 }
 fn s_starts_with(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
@@ -256,7 +258,7 @@ fn s_ends_with(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 fn s_replace(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let text = expect_text(a, 0, "replace", s)?;
     let what = expect_str(a, 1, "replace", s)?;
-    let with = expect_str(a, 2, "replace", s)?;
+    let with = expect_text(a, 2, "replace", s)?;
     Ok(match what.is_empty() {
         true => Value::str(text.replace(what, with)),
         false => pieces::replace(text, what, with),

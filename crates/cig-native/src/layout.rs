@@ -170,6 +170,30 @@ pub const FUNCTION_ENTRY: usize = 40;
 /// ([`mod@frames`](crate::frames) says who holds what).
 pub const ARGUMENTS: usize = 4;
 
+/// Where a builtin's walk has its registers that a body has in place
+/// ([`Placed`](crate::Placed)), counted from the first behind all those of the function that
+/// makes the builtin's call. (A `callm` leaves every register of that one as it was, but for
+/// its `R(A)`.) Here is the list that is walked: its items are what they were when the walk
+/// began.
+///
+/// The function has no register here. It's what the call's argument has, or the one whose
+/// `closure` stands in front of the call. Of that the runtime makes a value where it needs one,
+/// from the registers of the function around: those that it captures are as they were there.
+pub const WALK_LIST: u32 = 1;
+
+/// Which item comes next: an int.
+pub const WALK_NEXT: u32 = 2;
+
+/// The item that the function was called for last.
+pub const WALK_ITEM: u32 = 3;
+
+/// The list that is made: what the function gave so far, or the items that stay. The walk
+/// is its one holder.
+pub const WALK_MADE: u32 = 4;
+
+/// The function's own `R(0)`: the item.
+pub const WALK_FIRST: u32 = 5;
+
 /// In the lower half of the word that a body is entered with: its function is
 /// called. No resume index has this bit, and no tag of the fourth argument.
 pub const CALLED: u32 = 1 << 31;
@@ -371,6 +395,11 @@ pub const BUILTIN_TAKES: usize = 3;
 
 /// In `builtin`'s `tags`, from this bit on: how many values there are.
 pub const BUILTIN_COUNT: u32 = 24;
+
+/// In the number of a builtin: both bits say that the first value is a text that gets longer,
+/// and the rest says by what. That one isn't lent. It's handed over with the holder that it
+/// has, and what comes back is what became of it.
+pub const BUILTIN_GROWS: u32 = 0b11 << 30;
 
 /// What `builtin` gives in the place of a tag where there is an error, which the host
 /// keeps. No tag is as large, so one comparison says whether there is a value.

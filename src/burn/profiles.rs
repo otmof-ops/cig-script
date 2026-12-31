@@ -456,11 +456,17 @@ pub(crate) fn same_marks(had: &Function, has: &Function) -> bool {
 
 /// A function is warm in `now` that was not in `was`, or calls machine code from its bytecode
 /// all the time, which it has a place for and no sample: a compiler that knew only `was` left
-/// it out, or could not tell what it does.
+/// it out, or could not tell what it does. Or machine code of one lost, and `was` has no such
+/// mark: the build that is made next has what that one was made without.
 pub(crate) fn has_more(was: &Profile, now: &Profile) -> bool {
     let is_hot = |f: &Function| f.bucket > Bucket::Reached || !f.loops.is_empty();
-    let had = |index: u32| was.functions.iter().any(|f| f.index == index && is_hot(f));
-    { now.functions.iter() }.any(|f| is_hot(f) && !had(f.index))
+    let is_more = |f: &Function| {
+        let had = was.functions.iter().find(|had| had.index == f.index);
+        let was_hot = had.is_some_and(is_hot);
+        let had_lost = had.is_some_and(|had| same_marks(had, f));
+        (is_hot(f) && !was_hot) || (f.marked() && !had_lost)
+    };
+    now.functions.iter().any(is_more)
 }
 
 /// What a run's findings come to, held against the profile it read.
@@ -1742,6 +1748,26 @@ pub(crate) mod tests {
         assert!(has_more(&was, &calling(3)));
         assert!(!has_more(&was, &calling(1)));
         assert!(!has_more(&calling(2), &calling(2)));
+        // Its machine code lost: at a place that is new, or once more. How often doesn't matter.
+        let lost = |lost: u8, closed: &[u32], left: &[(u32, u8)]| {
+            let mut now = was.clone();
+            let f = &mut now.functions[0];
+            (f.lost, f.closed) = (lost, closed.to_vec());
+            let left = left.iter();
+            f.left = left
+                .map(|(pc, count)| Left {
+                    pc: *pc,
+                    count: *count,
+                })
+                .collect();
+            now
+        };
+        let one = lost(0, &[], &[(7, 1)]);
+        assert!(has_more(&was, &one) && !has_more(&one, &one));
+        assert!(!has_more(&one, &lost(0, &[], &[(7, 9)])));
+        assert!(has_more(&one, &lost(0, &[], &[(7, 1), (9, 1)])));
+        assert!(has_more(&was, &lost(1, &[7], &[])));
+        assert!(has_more(&lost(1, &[7], &[]), &lost(2, &[7], &[])));
     }
 
     #[test]

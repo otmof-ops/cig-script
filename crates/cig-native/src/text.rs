@@ -648,6 +648,17 @@ impl Text {
         Ok(unsafe { blank.whole() })
     }
 
+    /// The text of this number by itself. ([`Text::of`] would have to ask what its one part is.)
+    #[inline]
+    pub fn of_int(i: i64) -> Text {
+        let mut blank = Blank::new((width(i), true));
+        let mut rest = blank.rest();
+        rest.int(i);
+        rest.ends_here();
+        // SAFETY: as in [`Text::of`]: a number was all there was to write.
+        unsafe { blank.whole() }
+    }
+
     /// The text of `parts`, one after another: how long it is comes first, and then each is
     /// written once, where it stays. `None` where one of them is, and nothing is made. The
     /// text is known to be one byte a character where each part is.
@@ -693,6 +704,39 @@ impl Text {
         rest.ends_here();
         // SAFETY: as in [`Text::of`]: `between` is a text, too.
         Some(unsafe { blank.whole() })
+    }
+
+    /// This text with `with` in the place of the `len` bytes that begin at each of `places`,
+    /// first to last. How long it gets is known before anything is written, and each byte is
+    /// written once, where it stays. It's known to be one byte a character where both are.
+    ///
+    /// # Panics
+    ///
+    /// Where the places don't lie one behind the other in the text, and where one of them
+    /// begins or ends inside a character.
+    #[inline]
+    pub fn with_instead(this: &Text, places: &[usize], len: usize, with: &Text) -> Text {
+        let many = places.len();
+        let goes = many.saturating_mul(len);
+        assert!(goes <= this.len(), "places that a text doesn't have");
+        let more = many.checked_mul(with.len());
+        let Some(whole) = more.and_then(|more| more.checked_add(this.len() - goes)) else {
+            too_long()
+        };
+        let known = Text::is_one_byte(this) && Text::is_one_byte(with);
+        let mut blank = Blank::new((whole, known));
+        let mut rest = blank.rest();
+        let mut from = 0;
+        for at in places {
+            rest.put(this[from..*at].as_bytes());
+            rest.text(with);
+            from = at + len;
+        }
+        rest.put(this[from..].as_bytes());
+        rest.ends_here();
+        // SAFETY: nothing is left of what there was to write. What was written are texts and
+        // pieces of one that begin and end between its characters.
+        unsafe { blank.whole() }
     }
 
     /// Puts `parts` behind what `this` says, where it lies. Only the one holder of a text can
@@ -1175,6 +1219,8 @@ mod tests {
     fn a_text_of_parts_is_what_they_say_one_after_another() {
         for i in numbers() {
             let one = Text::of([Some(Part::Int(i))].into_iter()).expect("a text");
+            assert_eq!(Text::of_int(i), one);
+            assert!(Text::is_known_one_byte(&Text::of_int(i)));
             assert_eq!(&*one, i.to_string());
             assert_eq!(width(i), i.to_string().len());
             assert!(Text::is_known_one_byte(&one));
