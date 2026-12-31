@@ -53,7 +53,9 @@ impl Options {
                     }
                     ("retry_irreversible", v) => o.retry_irreversible = v.truthy(),
                     ("names", Value::List(l)) => {
-                        o.names = l.borrow().iter().map(|n| n.display()).collect();
+                        let names = l.borrow().iter().map(|n| n.said(span)).collect();
+                        let names: Result<_, Diagnostic> = names;
+                        o.names = names?;
                     }
                     ("names", other) => {
                         return Err(type_error(format!(

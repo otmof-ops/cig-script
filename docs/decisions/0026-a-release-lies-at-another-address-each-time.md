@@ -41,9 +41,11 @@ A start moves 13,151 addresses, which lie in 66 pages that are the process's own
 
 ## What it costs on x86-64 since the table is packed (2026-12-28, otmof-ops/cig-script#388)
 
-The addresses that move stood in a table with 24 bytes for each of the 13,600, 325 KB that every start read in. `build.rs` asks the linker for the packed form (`-z pack-relative-relocs`), a bit for each word of data, which is 4 KB. The C library knows it, and looks at one bit after another, which the processor cannot foresee: 5% more cycles in cig than with the long table. So `cig_entry` (`src/main.rs`), which asks for the data's pages already, goes from one set bit to the next and moves the addresses itself. A start takes 0.96 of the cycles it took and holds 0.3 MB less, and the file is 0.3 MB smaller.
+The addresses that move stood in a table with 24 bytes for each of the 13,600, 325 KB that every start read in. `build.rs` asks the linker for the packed form (`-z pack-relative-relocs`), a bit for each word of data, which is 4 KB. The C library knows it, and looks at one bit after another, which the processor cannot foresee: 5% more cycles in cig than with the long table. So `cig_entry` (`src/begin.rs`), which asks for the data's pages already, goes from one set bit to the next and moves the addresses itself. A start takes 0.96 of the cycles it took and holds 0.3 MB less, and the file is 0.3 MB smaller.
 
 On ARM the long table stays: `cig_entry` is x86-64's, and what the C library's way of reading a packed one costs there was not measured.
+
+**Whoever has cig in it begins so.** A compiled program is a runtime with a script behind it. A release of the compiler takes cig's own release for that. A compiler that was built from its source has `cig-runtime` beside it, cig as cargo links it there, and until 2026-12-31 that one had the long table, 73 page faults more, and 0.6 million cycles more in a `hello` of 8. So the instructions are in the library now, as a macro (`cigscript::begins_at_once!`), and both binaries name them, each with the two flags in its `build.rs`.
 
 ## When to look again
 

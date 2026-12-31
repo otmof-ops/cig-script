@@ -25,6 +25,11 @@ pub static TABLE: &[Builtin] = &[
 ];
 
 fn join(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+    let mut whole = 0;
+    for i in 0..a.len() {
+        whole += expect_str(a, i, "path.join", s)?.len() as u128 + 1;
+    }
+    crate::value::check_room(whole, "path.join", s)?;
     let mut out = PathBuf::new();
     for i in 0..a.len() {
         out.push(expect_str(a, i, "path.join", s)?);
@@ -76,6 +81,7 @@ fn stem(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 fn with_ext(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let p = expect_str(a, 0, "path.with_ext", s)?;
     let e = expect_str(a, 1, "path.with_ext", s)?.trim_start_matches('.');
+    crate::value::check_room(p.len() as u128 + e.len() as u128 + 1, "path.with_ext", s)?;
     Ok(Value::str(Path::new(p).with_extension(e).to_string_lossy()))
 }
 

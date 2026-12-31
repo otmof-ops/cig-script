@@ -35,6 +35,8 @@ mod loops;
 mod methods;
 /// Functions whose tries need no record.
 mod quiet;
+/// Errors where the guess of a body failed.
+mod raised;
 mod uncounted;
 mod walks;
 
@@ -15270,9 +15272,15 @@ fn the_marks_of_a_body_are_kept_only_of_an_entry_built_from_the_kept_profile_as_
     // 64 leaves on a guess at pc 2, and one fewer at pc 1.
     let mut ctx = Context::new(0, 0);
     for n in 0..126 {
-        native.left(&p.functions, (inc, body, 0), (inc, 1 + n % 2), &mut ctx);
+        native.left(
+            &p.functions,
+            (inc, body, 0),
+            (inc, 1 + n % 2),
+            (1, 0),
+            &mut ctx,
+        );
     }
-    native.left(&p.functions, (inc, body, 0), (inc, 2), &mut ctx);
+    native.left(&p.functions, (inc, body, 0), (inc, 2), (1, 0), &mut ctx);
     // The give-up rule closes the body's one resume point.
     let closed = || p.native_marks().iter().any(|m| !m.closed.is_empty());
     for _ in 0..1000 {

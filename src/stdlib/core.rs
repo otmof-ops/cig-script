@@ -43,15 +43,19 @@ fn len(args: &[Value], span: Span) -> Result<Value, Diagnostic> {
 /// `str(v)`: `v` as `exhale` shows it. A string is itself, shared; anything
 /// else is written as a part of a text would be ([`crate::value::shown`]).
 /// No `String` is made and dropped.
-fn to_str(args: &[Value], _: Span) -> Result<Value, Diagnostic> {
-    Ok(match &args[0] {
-        Value::Str(_) => args[0].clone(),
-        other => crate::value::shown(other),
-    })
+fn to_str(args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    match &args[0] {
+        Value::Str(_) => Ok(args[0].clone()),
+        other => crate::value::shown(other).ok_or_else(|| crate::value::too_long(span)),
+    }
 }
 
-fn repr(args: &[Value], _: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::str(args[0].repr()))
+fn repr(args: &[Value], span: Span) -> Result<Value, Diagnostic> {
+    let mut out = String::new();
+    match args[0].write_whole(&mut out) {
+        true => Ok(Value::str(out)),
+        false => Err(crate::value::too_long(span)),
+    }
 }
 
 /// A float becomes an int only when it fits: a silent saturation turned
@@ -203,10 +207,10 @@ fn assert(interp: &mut Interp, args: &[Value], span: Span) -> Result<Value, Diag
     if args[0].truthy() {
         return Ok(Value::Null);
     }
-    let message = args
-        .get(1)
-        .map(|m| m.display())
-        .unwrap_or_else(|| "assertion failed".to_string());
+    let message = match args.get(1) {
+        Some(m) => m.said(span)?,
+        None => "assertion failed".to_string(),
+    };
     interp.cough_payload = None;
     Err(Diagnostic::new(Kind::Cough, message).code("E601").at(span))
 }
@@ -238,9 +242,14 @@ fn stdin(i: &mut Interp, _: &[Value], span: Span) -> Result<Value, Diagnostic> {
         )
         .at(span));
     }
-    super::fs::text_from(std::io::stdin().lock(), left_of_stdin())
+    let left = left_of_stdin();
+    crate::value::check_room(u128::from(left), "stdin", span)?;
+    super::fs::text_from(std::io::stdin().lock(), left)
         .map(Value::Str)
-        .map_err(|e| runtime(format!("stdin: {e}")).at(span))
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::OutOfMemory => crate::value::too_long(span),
+            _ => runtime(format!("stdin: {e}")).at(span),
+        })
 }
 
 /// How many bytes standard input still has, if it's a file. 0 where nobody knows: a pipe, a
