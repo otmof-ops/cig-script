@@ -296,7 +296,7 @@ fn has_body_with(p: &Rc<Program>, rows: &[(u32, u32, usize)]) -> bool {
         func: func as u32,
     };
     let rows: Vec<Placed> = rows.iter().map(row).collect();
-    p.attach_test_body_with_calls(0, &rows);
+    p.attach_test_body_with_calls((0, &[0]), &rows);
     let top = p.funcs.get(0).expect("the top level");
     let place = |rows: &[Placed]| p.calls_in_place(0, rows);
     let native = p.native().expect("native code");
@@ -562,6 +562,244 @@ fn a_row_of_a_builtins_call_is_of_a_function_that_it_may_be_given() {
             .into_iter()
             .filter(|func| has_body_with(&p(), &[(0, 3, *func)]));
         assert_eq!(used.collect::<Vec<_>>(), may_be, "{between:?}");
+    }
+}
+
+/// A function that is handed to a call in place needs no value there, and then rows say which registers
+/// have it, and from where to where: from behind the instruction that puts it there up to the call.
+#[test]
+fn a_register_has_a_function_that_nobody_made_up_to_the_call() {
+    let src = "pull twice(x, f) {\n  snuff f(f(x))\n}\npull work(n) {\n  snuff twice(n, pack(x) => x + 1)\n}\nexhale work(3)\n";
+    let p = script_program(src);
+    assert!(run_script(&mut interp(), &p).is_ok());
+    let (twice, work) = (func_named(&p, "twice"), func_named(&p, "work"));
+    let all = |func: usize, op: Op| -> Vec<DecodedInstr> {
+        let code = &p.funcs.get(func).expect("it ran").code;
+        let its = code.iter().flatten().filter(|d| d.op == op);
+        its.copied().collect()
+    };
+    let (closure, call) = (all(work, Op::CLOSURE)[0], all(work, Op::CALLF)[0]);
+    let adds = p.funcs.get(work).expect("it ran").children[closure.b_u as usize];
+    let calls = all(twice, Op::CALL);
+    let (first, second) = (calls[0], calls[1]);
+    // What puts the function into the register of each call.
+    let puts = |to: &DecodedInstr| {
+        let its = all(twice, Op::MOV).into_iter();
+        let mut its = its.filter(|d| (d.a, d.b_u) == (to.a, 1) && d.pc < to.pc);
+        its.next_back().expect("a `mov` of the function")
+    };
+    let (for_first, for_second) = (puts(&first), puts(&second));
+    let row = |within: u32, at: &DecodedInstr, func: usize| {
+        let (pc, func) = (at.pc, func as u32);
+        Placed { within, pc, func }
+    };
+    let placed = [
+        row(0, &call, twice),
+        row(1, &first, adds),
+        row(1, &second, adds),
+    ];
+    let late = |of: u32, at: &DecodedInstr| row(Placed::LATE | of, at, adds);
+    let with = |late: &[Placed]| p.calls_in_place(work, &[&placed[..], late].concat());
+    let whole = with(&[late(1, &closure), late(2, &for_first), late(3, &for_second)]);
+    let whole = whole.expect("they can be in place");
+    let has = |within: u32, pc: u32| -> Vec<usize> {
+        whole.late(within, pc).map(|it| it.register).collect()
+    };
+    // Where `work` stands at the `closure` nobody has put it there. At the call it's an argument.
+    let (argument, none) = (call.a as usize + 2, Vec::<usize>::new());
+    assert_eq!(has(0, closure.pc), none);
+    assert_eq!(has(0, call.pc), [argument]);
+    // `R(0)` of `twice` is the register behind the one that gets its result.
+    for (puts, to) in [(for_first, first), (for_second, second)] {
+        let register = call.a as usize + 1 + to.a as usize;
+        assert_eq!(has(1, puts.pc), none);
+        for pc in puts.pc + 1..=to.pc {
+            assert_eq!(has(1, pc), [register], "pc {pc}");
+        }
+        assert_eq!(has(1, to.pc + 1), none);
+        assert_eq!(has(2, to.pc), none, "nor does the function that it calls");
+    }
+    // A row is held to the bytecode: no such instruction there, a `closure` of another function, one
+    // behind its call, and a call that there is none of.
+    let another = Placed {
+        func: twice as u32,
+        ..late(1, &closure)
+    };
+    for wrong in [
+        late(1, &call),
+        late(2, &first),
+        another,
+        late(2, &for_second),
+        late(4, &closure),
+    ] {
+        assert!(with(&[wrong]).is_none(), "{wrong:?}");
+    }
+}
+
+/// The rows of a body of function `work` of `p`, which has run, with all of its calls by name in place,
+/// from the outside in, and in there each call of a value: that's of the one function that `work`
+/// makes. And behind them a row for each register that has that function: a call's last argument, or
+/// the one that is called.
+fn handed_to(p: &Program, work: usize) -> (Vec<Placed>, Vec<Placed>) {
+    let proto = |func: usize| p.funcs.get(func).expect("it ran");
+    let its = *proto(work).children.first().expect("it makes one");
+    let (mut calls, mut late): (Vec<Placed>, Vec<Placed>) = (Vec::new(), Vec::new());
+    let mut open = std::collections::VecDeque::from([(0, work)]);
+    while let Some((within, caller)) = open.pop_front() {
+        let code = &proto(caller).code;
+        for d in code.iter().flatten() {
+            let (func, reg) = match d.op {
+                Op::CALLF => (d.c as usize, d.a + d.b_u),
+                Op::CALL => (its, d.a),
+                _ => continue,
+            };
+            let puts = |it: &&DecodedInstr| it.a == reg && matches!(it.op, Op::CLOSURE | Op::MOV);
+            let mut before = code.iter().take(d.pc as usize).flatten().filter(puts);
+            let puts = before.next_back().expect("somebody puts it there");
+            calls.push(placed_at(within, d.pc, func));
+            let call = calls.len() as u32;
+            late.push(placed_at(Placed::LATE | call, puts.pc, its));
+            if func != its {
+                open.push_back((call, func));
+            }
+        }
+    }
+    (calls, late)
+}
+
+fn placed_at(within: u32, pc: u32, func: usize) -> Placed {
+    let func = func as u32;
+    Placed { within, pc, func }
+}
+
+/// A function that is made for a call in place alone isn't made: its register has null, and the tables
+/// say which one it would be ([`Placed::LATE`]). Wherever the body stops in there, the VM makes it for
+/// each register that has it in the bytecode by then: where it's written, where it's handed on, and
+/// where it's called.
+#[test]
+fn a_function_that_nobody_made_is_there_where_the_bytecode_goes_on() {
+    let src = "pull each(xs, f) {\n  for x in xs { f(x) }\n}\npull both(xs, f) {\n  each(xs, f)\n  each(xs, f)\n}\npull text(x) {\n  if x == 3 { cough \"three\" }\n  snuff str(x)\n}\npull work(n) {\n  roll all = []\n  for i in 0..n {\n    roll said = \"\"\n    both([i, 2], pack(x) {\n      said += \"\"\n      said += text(x)\n    })\n    all.push(said)\n    exhale all\n  }\n}\ntry { work(4) } ashtray e { exhale e.message, e.line }\n";
+    let run = |p: &Rc<Program>| {
+        let buf = Buf::default();
+        let mut i = interp();
+        i.out = Box::new(buf.clone());
+        run_script(&mut i, p).expect("runs");
+        (buf.text(), i.steps())
+    };
+    let first = script_program(src);
+    let whole = run(&first);
+    assert!(
+        whole
+            .0
+            .ends_with("[\"0202\", \"1212\", \"2222\"]\nthree 9\n"),
+        "{whole:?}"
+    );
+    let work = func_named(&first, "work");
+    let proto = |func: usize| first.funcs.get(func).expect("it ran");
+    let (calls, late) = handed_to(&first, work);
+    assert_eq!((calls.len(), late.len()), (5, 5));
+    let rows: Vec<Placed> = calls.iter().chain(&late).copied().collect();
+    // Nobody comes in between the `closure` and its call: whoever leaves there goes on at the `closure`.
+    let [made, call] = [&late, &calls].map(|rows| rows.first().expect("there are some").pc);
+    let pcs = proto(work).code.iter().flatten().map(|d| d.pc);
+    let pcs: Vec<u32> = pcs.filter(|pc| !(made + 1..=call).contains(pc)).collect();
+    super::super::stack_starts_here(2 << 20);
+    let (mut placed, mut stopped) = (0, 0);
+    let stops = (0..40).flat_map(|after| {
+        [Turn::One, Turn::Quick].map(|turn| ("stops", turn, false, None, Place::Stops(after)))
+    });
+    for style in PLACED.into_iter().chain(stops) {
+        let p = script_program(src);
+        p.attach_test_body_with_calls((work, &pcs), &rows);
+        let before = native::PLACED.get();
+        assert_eq!(
+            in_style(style, || run(&p)),
+            whole,
+            "{} {:?}",
+            style.0,
+            style.4
+        );
+        let after = native::PLACED.get();
+        // (How many depends on the style: one that has the VM run all it can is in few, and one whose
+        // turns are all recorded in none.)
+        placed += after.0 - before.0;
+        stopped += after.1 - before.1;
+    }
+    assert!(placed > 150 && stopped > 80, "{placed}, {stopped}");
+    // The function shares `said`. With no cell for that either, the cell is made first where a body stops,
+    // and the function over it. (These bodies stop before the function has run: it's machine code that
+    // would find the variable in its register.)
+    let mut code = proto(work).code.iter().flatten();
+    let shared = code.find(|d| d.op == Op::CELLNEW);
+    let shared = shared.expect("`said` has one").pc;
+    let rows: Vec<Placed> = rows
+        .into_iter()
+        .chain([placed_at(Placed::LATE, shared, work)])
+        .collect();
+    let pcs: Vec<u32> = pcs.into_iter().filter(|pc| *pc != shared).collect();
+    for after in 0..6 {
+        let p = script_program(src);
+        p.attach_test_body_with_calls((work, &pcs), &rows);
+        let before = native::PLACED.get().1;
+        let style = ("stops", Turn::One, false, None, Place::Stops(after));
+        assert_eq!(in_style(style, || run(&p)), whole, "{after}");
+        assert!(native::PLACED.get().1 > before + 2, "{after}");
+    }
+}
+
+/// A variable that only functions share which a body has in place lies in its register by itself as
+/// long as the body runs. It's in a cell wherever the bytecode goes on, which makes its functions over
+/// that one, and an older function may still have the one before.
+#[test]
+fn a_variable_that_nobody_shares_has_a_cell_where_the_bytecode_goes_on() {
+    let src = "pull each(xs, f) {\n  for x in xs { f(x) }\n}\npull work(n) {\n  roll all = []\n  roll said = \"\"\n  for i in 0..n {\n    said += \"-\"\n    each([i, 2], pack(x) { said += str(x) })\n    all.push(said)\n  }\n  snuff all\n}\nexhale work(4)\n";
+    let run = |p: &Rc<Program>| {
+        let buf = Buf::default();
+        let mut i = interp();
+        i.out = Box::new(buf.clone());
+        run_script(&mut i, p).expect("runs");
+        buf.text()
+    };
+    let first = script_program(src);
+    let whole = run(&first);
+    assert_eq!(
+        whole,
+        "[\"-02\", \"-02-12\", \"-02-12-22\", \"-02-12-22-32\"]\n"
+    );
+    let (work, each) = (func_named(&first, "work"), func_named(&first, "each"));
+    let code = &first.funcs.get(work).expect("it ran").code;
+    let at = |op: Op| {
+        let mut all = code.iter().flatten().filter(|d| d.op == op);
+        all.next().expect("there is one").pc
+    };
+    let (shared, call) = (at(Op::CELLNEW), at(Op::CALLF));
+    // The body is entered at every instruction but those that it leaves out, runs one, and stops.
+    let left_out = [Op::CELLNEW, Op::CLOSURE, Op::CALLF];
+    let own = code.iter().flatten().filter(|d| !left_out.contains(&d.op));
+    let pcs: Vec<u32> = own.map(|d| d.pc).collect();
+    let row = |within: u32, pc: u32, func: usize| Placed {
+        within,
+        pc,
+        func: func as u32,
+    };
+    let (its, alone) = (row(0, call, each), row(Placed::LATE, shared, work));
+    let p = script_program(src);
+    super::super::stack_starts_here(2 << 20);
+    p.attach_test_body_with_calls((work, &pcs), &[its, alone]);
+    let before = native::ENTERED.get();
+    let one = ("", Turn::One, false, None, Place::Never);
+    assert_eq!(in_style(one, || run(&p)), whole);
+    let entered = native::ENTERED.get() - before;
+    assert!(entered > 4 * 5, "several times in every turn: {entered}");
+    // The row is held to the bytecode: the instruction gives a register a cell, and the function is
+    // the body's own.
+    let placed = |last: Placed| p.calls_in_place(work, &[its, last]);
+    assert_eq!(placed(alone).expect("it is one").alone.len(), 1);
+    for wrong in [
+        row(Placed::LATE, call, work),
+        row(Placed::LATE, shared, each),
+    ] {
+        assert!(placed(wrong).is_none(), "{wrong:?}");
     }
 }
 
