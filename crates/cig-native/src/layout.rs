@@ -279,18 +279,25 @@ pub const FIELD_SHAPE: usize = 4;
 /// map's first is, in bytes: a `u16`.
 pub const FIELD_OFFSET: usize = 2;
 
-/// Where, in that cell, the field's place is: a `u16`. Native code never
-/// reads it; it is here so that the constants name the whole cell.
-pub const FIELD_PLACE: usize = 0;
+/// Where, in the cell of an instruction that writes a field, the shape is
+/// that a map of the cell's had before it got this field: a `u16`. It is zero
+/// where the field isn't the last key of the cell's shape.
+///
+/// A map of that older shape doesn't have the field. It gets it when the value
+/// is put behind its last one, where the cell says, as long as there is room
+/// ([`block::MAP_ROOM`](crate::block::MAP_ROOM)). Then it has one value more
+/// and the cell's shape.
+pub const FIELD_FROM: usize = 0;
 
-/// A field instruction's cell for a map of `shape`: the field at `place`,
-/// its value `offset` bytes from the map's first. The one way a cell is
-/// written, so that it reads as the constants above say.
+/// A field instruction's cell for a map of `shape`: the field's value is
+/// `offset` bytes from the map's first, and `from` is the shape before the map
+/// got the field ([`FIELD_FROM`]). The one way a cell is written, so that it
+/// reads as the constants above say.
 #[inline(always)]
-pub const fn field_cell(shape: u32, offset: u16, place: u16) -> u64 {
+pub const fn field_cell(shape: u32, offset: u16, from: u16) -> u64 {
     (shape as u64) << (8 * FIELD_SHAPE)
         | (offset as u64) << (8 * FIELD_OFFSET)
-        | (place as u64) << (8 * FIELD_PLACE)
+        | (from as u64) << (8 * FIELD_FROM)
 }
 
 /// The size of the helpers' table: 23 function pointers of eight bytes each.
@@ -491,8 +498,8 @@ const _: () = {
     assert!(FUNCTION_SIZE == FUNCTION_ENTRY + 8);
 
     // A field's cell: eight bytes, the shape in the last four.
-    assert!(FIELD_PLACE == 0);
-    assert!(FIELD_OFFSET == FIELD_PLACE + 2);
+    assert!(FIELD_FROM == 0);
+    assert!(FIELD_OFFSET == FIELD_FROM + 2);
     assert!(FIELD_SHAPE == FIELD_OFFSET + 2);
     assert!(field_cell(0x1122_3344, 0x5566, 0x7788) == 0x1122_3344_5566_7788);
 

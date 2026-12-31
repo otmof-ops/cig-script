@@ -304,6 +304,12 @@ impl<N: Width> Row<N> {
     #[cold]
     #[inline(never)]
     fn push_elsewhere(&mut self, value: Value) {
+        self.push_with_more_room(value);
+    }
+
+    /// `value` behind the others, for which there is no room where they lie.
+    #[inline(always)]
+    fn push_with_more_room(&mut self, value: Value) {
         self.reserve(1);
         self.push(value);
     }
@@ -919,6 +925,19 @@ impl Part<AMap> {
         self.beside.own_keys_mut()
     }
 
+    /// `value` behind the others, if there is room for it where they lie. Otherwise it is given
+    /// back.
+    #[inline(always)]
+    pub(crate) fn push_value_in_room(&mut self, value: Value) -> Result<(), Value> {
+        self.row.push_in_room(value)
+    }
+
+    /// `value` behind the others, for which there is no room where they lie.
+    #[inline(always)]
+    pub(crate) fn push_value_with_more_room(&mut self, value: Value) {
+        self.moving(|row| row.push_with_more_room(value));
+    }
+
     /// `value` behind the others.
     #[inline(always)]
     pub(crate) fn push_value(&mut self, value: Value) {
@@ -1027,6 +1046,8 @@ const _: () = {
     assert!(offset_of!(Head<AMap>, part.beside) + 4 == block::SHAPE);
     assert!(offset_of!(Head<AMap>, part.row.items) == block::MAP_ITEMS);
     assert!(offset_of!(Head<AMap>, part.row.len) == block::MAP_LEN);
+    assert!(offset_of!(Head<AMap>, part.row.room) == block::MAP_ROOM);
+    assert!(size_of::<<<AMap as Kind>::Width as Width>::Room>() == 2);
     assert!(size_of::<Head<AMap>>() == block::VALUES);
     assert!(OWN == block::OWN);
 };
@@ -1240,6 +1261,33 @@ impl<K: Kind> From<New<K>> for Held<K> {
     #[inline(always)]
     fn from(new: New<K>) -> Held<K> {
         new.0
+    }
+}
+
+impl Held<AMap> {
+    /// The address of the value under `key`, which is null where there is none. It's for machine
+    /// code, which asks this in the innermost loops ([`cig_native::Helpers::at_key`]): what
+    /// [`Held::borrow`] and [`get`](crate::shape::Entries::get) say, with no reader counted who
+    /// is gone before anybody can meet him.
+    ///
+    /// `None` where somebody changes the map just now. And where `is_a_method` and a method's
+    /// name may be a key of the map: that has to be looked for first.
+    #[inline(always)]
+    pub fn lies_under(&self, key: &str, is_a_method: bool) -> Option<*const Value> {
+        if self.at.busy().get() < 0 {
+            return None;
+        }
+        // SAFETY: nobody changes the map: that was asked. And nobody begins to while this runs,
+        // since it hashes and compares texts and calls nothing of anybody's. What it gives is
+        // an address. Whoever follows it answers for that.
+        let map = unsafe { &*self.at.part() };
+        if is_a_method && map.may_have_a_methods_name() {
+            return None;
+        }
+        Some(
+            map.get_here(key)
+                .map_or(std::ptr::null(), std::ptr::from_ref),
+        )
     }
 }
 

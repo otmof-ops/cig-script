@@ -119,7 +119,9 @@ pub const VERSION: u32 = 4;
 /// an item that the body puts there ([`Helpers::make_room`](crate::Helpers::make_room)). And a body may have the
 /// walk of a list's `map` or `filter` in place, with the function that it calls: a row at a
 /// `callm` says so ([`Placed`], [`layout::WALK_LIST`](crate::layout::WALK_LIST)). A VM without
-/// that refuses the row, and with it the body.
+/// that refuses the row, and with it the body. And the cell of an instruction that writes a
+/// field says which shape a map had before it got it
+/// ([`layout::FIELD_FROM`](crate::layout::FIELD_FROM)), so a body gives a map its field by itself.
 pub const INTERFACE: u32 = 18;
 
 /// A `native` body starts at a file offset that is a multiple of this:

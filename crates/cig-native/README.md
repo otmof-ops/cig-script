@@ -331,7 +331,7 @@ bits are a pc and whose bits 32 and up say what happened.
 | 64 | 4 | `nest`: for a body, the frame's loop nesting, as the last `steps` instruction set it |
 | 68 | 4 | `within`: for a body, the call in place it is in when it asks a helper that ends in `_in`, or returns: the call's place among the body's calls counted from 1, and 0 in the body's own function |
 | 72 | 8 | `ways`: for a body, the address of a table of 1,024 rows (`layout::WAYS`) with what site cells held before they were written over. A row is 16 bytes: the address of the cell it is of (`layout::WAY_SITE`), and what that cell would hold for the shape in it (`layout::WAY_CELL`). `layout::way_at` chooses one for a cell and a shape. Never null in a body. Only the runtime writes the rows, and it may put another table here when a helper runs |
-| 80 | 8 | `functions`: for a body, the address of a row for each function of the program, by its number (`frames::Functions`): where its body is, for a body that calls the function by itself, its typed entry (`layout::FUNCTION_ENTRY`), and where its site cells are (`layout::FUNCTION_SITES`). A site cell is eight bytes, one for each pc of the function's code: what a field instruction at that pc last found in a map that has a shape: the shape in the last four bytes (`layout::FIELD_SHAPE`), how many bytes the field's value lies from the map's first in the two before them (`layout::FIELD_OFFSET`), and in the first two the field's place, which is the runtime's own. Zero until the runtime found one there. The cell of a map's literal has the shape of its maps in the first four. Native code reads the cells; only the runtime writes them |
+| 80 | 8 | `functions`: for a body, the address of a row for each function of the program, by its number (`frames::Functions`): where its body is, for a body that calls the function by itself, its typed entry (`layout::FUNCTION_ENTRY`), and where its site cells are (`layout::FUNCTION_SITES`). A site cell is eight bytes, one for each pc of the function's code: what a field instruction at that pc last found in a map that has a shape: the shape in the last four bytes (`layout::FIELD_SHAPE`), how many bytes the field's value lies from the map's first in the two before them (`layout::FIELD_OFFSET`), and in the first two, where the instruction writes the field and it is the shape's last key, the shape before a map got it (`layout::FIELD_FROM`). Zero until the runtime found one there. The cell of a map's literal has the shape of its maps in the first four. Native code reads the cells; only the runtime writes them |
 | 88 | 8 | `top`: for a body, the record of the innermost call (`Frame`), which is the one the running body is on. A body that calls a function by itself moves it on to the record behind that, and that function's body moves it back when it returns |
 | 96 | 8 | `top_end`: for a body, a call can be made where its record would lie below this address |
 | 104 | 8 | `regs_end`: for a body, where the register stack ends: a call can be made where the function's last register ends here or before |
@@ -445,6 +445,14 @@ cell as it is. If they are the same, the value lies in the block, as far from `b
 as the cell says. If not, the body takes off `ELSEWHERE`, and that bit alone, compares again,
 and goes from the address at `block::MAP_ITEMS`. No map's word is zero, which is what a cell holds before its
 instruction has met a map.
+
+A `setfield` can give a map a field that it hasn't got. The cell says what becomes of a map
+whose word is the shape in its first two bytes (`layout::FIELD_FROM`), and that isn't zero. If
+there is room for one value more (`block::MAP_LEN`, `block::MAP_ROOM`), the body puts it as far
+from the map's first as the cell says, with a holder of its own. Then it writes the length, one
+more than it was, and the cell's shape as the word, with `ELSEWHERE` if that was there. A row of
+the table at `ways` says the same of its cell, for whoever finds it by the older shape. A map
+without room is `quick`'s.
 
 **Three helpers stand in a call in place.** Machine code of a function that
 is where its call was works on the registers the call would have given it, and

@@ -2634,15 +2634,22 @@ fn known_unasked(
     }
     // With no compiler trusted yet, nothing that the hash can say decides whether this one is
     // asked. Each of the two takes ten milliseconds, since the compiler hashes its file for its
-    // answer too, and a run is waiting: so they go side by side. The file is looked at first.
+    // answer too, and a run is waiting: so something goes beside them. That's the question itself
+    // where it can be put ahead, and then the two go one after the other: a run that shares its
+    // processor's core with a third would be the slower for it. Else it's one of the two. The file
+    // is looked at first.
     if trusted.is_none() && nativecache::Mark::of(start).is_ok_and(|now| now == compiler.mark) {
-        let (hashed, asked) = std::thread::scope(|scope| {
-            let hashed = scope.spawn(|| hashed_at(start, script));
-            if let Some(ahead) = ahead {
+        let (hashed, asked) = std::thread::scope(|scope| match ahead {
+            Some(ahead) => {
                 scope.spawn(|| ahead.asks(start));
+                let asked = asked_what_it_is(start, script, true);
+                (Ok(hashed_at(start, script)), asked)
             }
-            let asked = asked_what_it_is(start, script, true);
-            (hashed.join(), asked)
+            None => {
+                let hashed = scope.spawn(|| hashed_at(start, script));
+                let asked = asked_what_it_is(start, script, true);
+                (hashed.join(), asked)
+            }
         });
         let (seen, executable) = match hashed {
             Ok(hashed) => hashed?,
@@ -2720,17 +2727,19 @@ struct Ahead<'a> {
 
 impl<'a> Ahead<'a> {
     /// The question that a compiler of this cig's own release gets about the script. `None` with
-    /// one processor, where it would only stand in the way, and with little memory left.
+    /// little memory left, and with fewer than three processors: one for the run, one for this
+    /// and one for the looks beside it. What is over makes functions, as in [`side_by_side`].
     fn of(
         source: &'a str,
         kept: &cig_native::profile::Profile,
         running: &'a [u32],
     ) -> Option<Ahead<'a>> {
         let room = room();
-        let several = std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
+        let several = std::thread::available_parallelism().is_ok_and(|n| n.get() > 2);
         if !several || room != Room::Many || std::env::var_os(ONE_BY_ONE_ENV).is_some() {
             return None;
         }
+        let threads = side_by_side(!running.is_empty(), room).saturating_sub(1);
         let handed = crate::burn::profiles::handed(kept, &cig_native::profile::NO_MAKER)?;
         Some(Ahead {
             source,
@@ -2739,7 +2748,7 @@ impl<'a> Ahead<'a> {
                 auto: true,
                 running,
                 tries: None,
-                threads: side_by_side(!running.is_empty(), room),
+                threads: threads.max(1),
                 unasked: true,
                 by: None,
             },
@@ -2758,11 +2767,11 @@ impl<'a> Ahead<'a> {
     /// Its answer, where the question would be put with this `profile`, `how` it was.
     fn answer(&self, profile: Option<&[u8]>, how: &How<'_>) -> Option<Said> {
         let own = &self.how;
-        // The answer is the same with any number of threads, but not every compiler takes one.
+        // The answer is the same with any number of threads, but not every compiler is told one.
         let is_this = profile == Some(self.profile.as_slice())
             && (own.auto, own.running, own.tries) == (how.auto, how.running, how.tries)
             && (own.unasked, own.by) == (how.unasked, how.by)
-            && (own.threads > 1) == (how.threads > 1);
+            && (own.threads <= 1 || how.threads > 1);
         self.answer.lock().ok()?.take().filter(|_| is_this)
     }
 }

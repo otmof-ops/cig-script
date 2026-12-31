@@ -1156,9 +1156,9 @@ open. A lowering writes to them.
   (`{x: 1, y: 2}`) or by fields assigned by name one at a time. Maps of
   one shape have the same keys in the same places. A `getfield` or a
   `setfield` keeps, for its pc, the shape of the last map it found its
-  field in, the field's place there and how far its value lies from the
-  map's first; the next map of that shape is read at that place, with no
-  hash and no key compared, by native code as by the VM. A map of
+  field in and how far the value lies from the map's first; the next map
+  of that shape is read at that place, with no hash and no key compared,
+  by native code as by the VM. A map of
   another shape, or of none, is looked up as before, by the key's last
   place and then by the key itself: a map of up to 32 keys keeps its
   entries in one row, which is walked with a compare of each key, and a
@@ -1170,10 +1170,10 @@ open. A lowering writes to them.
   shape the map had and the one the key made of it, so the next map
   the literal makes takes its shapes without asking for them. A
   `setfield` whose key a map has not got adds it at the end, and keeps
-  the shape the map has then. A shape says which one it came of and by
-  which key. So the next map that is the kept one without its last key,
-  as the maps of one constructor are, gets key and shape with no key
-  compared and nobody asked.
+  the shape the map has then and the one it had before. So the next map
+  of that older shape, as the maps of one constructor are, gets key and
+  shape with no key compared and nobody asked, by native code as by the
+  VM.
 
   A key the script writes makes a shape. A key it computes (`m[k] = v`)
   follows the shapes there are and makes none. A map the runtime makes of

@@ -1949,7 +1949,7 @@ const ENTRY: u16 = crate::shape::STEP as u16;
 /// What a site holds that found its field second in a map of `shape`: a
 /// value from the first.
 fn second_field(shape: u32) -> u64 {
-    cig_native::layout::field_cell(shape, ENTRY, 1)
+    cig_native::layout::field_cell(shape, ENTRY, 0)
 }
 
 /// cig-script#243: what `fields` hands native code and what a site knows
@@ -1986,16 +1986,17 @@ fn the_hosts_view_places_every_value_of_a_record() {
         (made, view)
     };
     // What a site keeps of a field at `place` of `map`, read as native
-    // code reads it: the shape's four bytes, and the two of the distance.
+    // code reads it: the shape's four bytes, the two of the distance, and the
+    // two of the shape before that.
     let learned = |map: &crate::shape::Entries, place: usize| -> u64 {
-        use cig_native::layout::{FIELD_OFFSET, FIELD_PLACE, FIELD_SHAPE};
+        use cig_native::layout::{FIELD_FROM, FIELD_OFFSET, FIELD_SHAPE};
         let site = std::cell::Cell::new(0);
-        super::learn(map, &site, place);
+        super::learn(map, &site, place, 0x4321);
         let cell = site.get().to_le_bytes();
         let two = |at: usize| u16::from_le_bytes([cell[at], cell[at + 1]]);
         let shape = u32::from(two(FIELD_SHAPE)) | u32::from(two(FIELD_SHAPE + 2)) << 16;
         assert_eq!(shape, map.shape());
-        assert_eq!(usize::from(two(FIELD_PLACE)), place);
+        assert_eq!(two(FIELD_FROM), 0x4321);
         assert_eq!(super::shaped(map, &site), Some(place));
         u64::from(two(FIELD_OFFSET))
     };
@@ -2188,9 +2189,17 @@ fn a_key_is_added_without_a_look_at_the_keys_that_are_there() {
     assert!(run_script(&mut interp(), &p).is_ok());
     // Three that add, `o.x` read, and `o.x` and `o.y` in the last line.
     assert_eq!(looked() - before, 6, "once at each place");
-    // Two kinds by turns at one place: it knows one of them at a time.
-    let two = "pull tag(o, n) {\n  o.tag = n\n  snuff o\n}\nroll all = []\nfor i in 0..20 {\n  all.push(tag([{a: i}, {b: i, c: i}][i % 2], i))\n}\nexhale all\n";
-    script_agrees_under_bodies(two, 0);
+    // Several kinds by turns at one place. Its cell has what it knows of the last one, and the
+    // table what it knew before.
+    let kinds = ["{a: i}", "{b: i, c: i}", "{}", "{c: i}", "{b: i}"];
+    for many in 2..=kinds.len() {
+        let kinds = kinds[..many].join(", ");
+        let src = format!("pull tag(o, n) {{\n  o.tag = n\n  snuff o\n}}\nroll all = []\nfor i in 0..40 {{\n  all.push(tag([{kinds}][i % {many}], i))\n}}\nexhale all\n");
+        script_agrees_under_bodies(&src, 0);
+        let (p, before) = (script_program(&src), looked());
+        assert!(run_script(&mut interp(), &p).is_ok());
+        assert_eq!(looked() - before, many as u64, "once for each kind");
+    }
 }
 
 #[test]
@@ -2722,9 +2731,15 @@ fn a_record_past_a_row_keeps_its_shape_and_its_sites_learn() {
                 .filter(|d| d.op == op)
                 .map(|d| f.sites[d.pc as usize].get())
                 .collect();
+            // The field is the last one, so who writes it knows what to do with a map that
+            // doesn't have it yet.
+            let from = match op {
+                Op::SETFIELD => crate::shape::before(shape) as u16,
+                _ => 0,
+            };
             let want = match shape {
                 NONE => 0,
-                shape => cig_native::layout::field_cell(shape, ENTRY * last as u16, last as u16),
+                shape => cig_native::layout::field_cell(shape, ENTRY * last as u16, from),
             };
             assert_eq!(learned, vec![want], "{n} fields");
         }

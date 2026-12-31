@@ -95,9 +95,11 @@ pub struct Context {
     /// shape. In a cell, the shape
     /// ([`layout::FIELD_SHAPE`](crate::layout::FIELD_SHAPE)); how far the
     /// field's value lies from the map's first, in bytes
-    /// ([`layout::FIELD_OFFSET`](crate::layout::FIELD_OFFSET)); and the field's
-    /// place, which is the runtime's own. Zero until the runtime has found one
-    /// there. Native code reads the cells; only the runtime writes them.
+    /// ([`layout::FIELD_OFFSET`](crate::layout::FIELD_OFFSET)); and where the
+    /// instruction writes, the shape before a map got the field
+    /// ([`layout::FIELD_FROM`](crate::layout::FIELD_FROM)). Zero until the
+    /// runtime has found one there. Native code reads the cells; only the
+    /// runtime writes them.
     ///
     /// Null for an entry.
     pub functions: *const u64,

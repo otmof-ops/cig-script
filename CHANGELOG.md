@@ -226,6 +226,18 @@ the release does not publish without one (`tests/release_corpus.rs`,
   stays: 0.79 of the cycles for a word with one such character. `text.contains` looks
   the way `find` does and takes 0.46 in a text of 500 characters. `str(n)` from 0 to 255
   gives the thread's own text for that number, in 0.40.
+- **An object from data has room for the key that a script adds** (#388, decision 0031,
+  amended). `person.visits = 0` for each of the people that `json.parse` read moved all of a
+  person's values to a block of their own. Now the shape remembers that, and the objects of
+  the next text have the room from the start. A script that reads 300 people, adds a key to
+  each and writes them takes 0.96 of the cycles. Reading 200,000 objects and adding a key to
+  each takes 67 MB at the peak where it took 89.
+- **A new field goes straight behind the last one** (#388, decision 0032, section 3).
+  Where an instruction writes `o.x`, its cell keeps the shape that a map has with the field
+  and now the one that it had before, too. So a map that lacks the field gets it by one
+  compare. The interpreter takes 0.89 of the cycles for an object of eight fields, and
+  machine code needs no request to the runtime for it. A place that several kinds of objects
+  come to by turns knows them all.
 - **A float becomes a text in half of the time** (#388, decision 0045, amended). `str(x)`,
   `"${x}"` and `exhale x` of a float went through the standard library's formatting. Now they
   take the algorithm that `json.stringify` has used all along. Where the two would write

@@ -3269,41 +3269,25 @@ impl Host for $Host<'_, '_, '_> {
         crate::value::repeated(value, times)
     }
 
+    #[inline(always)]
     fn at_key(how: NativeByKey, map: &Value, key: &Value) -> NativeLies<Value> {
         let (Value::Map(map), Value::Str(key)) = (map, key) else {
             return NativeLies::AnotherWay;
         };
-        let found = {
-            let Ok(map) = map.try_borrow() else {
-                return NativeLies::AnotherWay;
-            };
-            // (Which name it is is asked behind that: it's a table of its own.)
-            if map.may_have_a_methods_name() {
-                let own = how.method().and_then(|name| map.under_a_methods_name(name));
-                if matches!(own, Some(Value::Func(_) | Value::Builtin(_))) {
-                    return NativeLies::AnotherWay;
-                }
-            }
-            let writes = matches!(how, NativeByKey::Inc | NativeByKey::Set) && map.is_table();
-            match writes {
-                true => None,
-                false => map.get(key).map(std::ptr::from_ref),
-            }
-        };
-        if let Some(found) = found {
-            return NativeLies::At(found);
+        // Whoever only reads is answered by the search itself, the last thing that is done here.
+        match how {
+            NativeByKey::Item => match map.lies_under(key, false) {
+                Some(at) if at.is_null() => NativeLies::Nowhere,
+                Some(at) => NativeLies::At(at),
+                None => NativeLies::AnotherWay,
+            },
+            NativeByKey::Has | NativeByKey::Get => match map.lies_under(key, true) {
+                Some(at) if at.is_null() => NativeLies::Nowhere,
+                Some(at) => NativeLies::At(at),
+                None => method_at_key(how, map, key),
+            },
+            NativeByKey::Inc | NativeByKey::Set => made_at_key(how, map, key),
         }
-        let first = match how {
-            NativeByKey::Item | NativeByKey::Has | NativeByKey::Get => return NativeLies::Nowhere,
-            NativeByKey::Inc => Value::Int(0),
-            NativeByKey::Set => Value::Null,
-        };
-        let Some(mut map) = map.plain_mut() else {
-            return NativeLies::AnotherWay;
-        };
-        let at = map.place_or_put(key, first);
-        let made = map.value_at(at).map(std::ptr::from_ref);
-        made.map_or(NativeLies::AnotherWay, NativeLies::At)
     }
 
     fn make_room(list: &Value) -> u64 {
@@ -3353,6 +3337,54 @@ impl Host for $Host<'_, '_, '_> {
 }
 
 body_host_helpers!(BodyHost);
+
+/// [`Host::at_key`] for a method that reads, of a map that may have a function of its own under
+/// the method's name.
+#[inline(never)]
+fn method_at_key(how: NativeByKey, map: &crate::value::Map, key: &Text) -> NativeLies<Value> {
+    match has_its_own(how, map) {
+        Some(false) => match map.lies_under(key, false) {
+            Some(at) if at.is_null() => NativeLies::Nowhere,
+            Some(at) => NativeLies::At(at),
+            None => NativeLies::AnotherWay,
+        },
+        _ => NativeLies::AnotherWay,
+    }
+}
+
+/// [`Host::at_key`] for a write: a key that isn't there is made, and what `how` says is under it.
+#[inline(never)]
+fn made_at_key(how: NativeByKey, map: &crate::value::Map, key: &Text) -> NativeLies<Value> {
+    let is_a_method = matches!(how, NativeByKey::Inc);
+    let found = match map.lies_under(key, is_a_method) {
+        None if is_a_method && has_its_own(how, map) == Some(false) => map.lies_under(key, false),
+        found => found,
+    };
+    match found {
+        None => return NativeLies::AnotherWay,
+        Some(at) if !at.is_null() => return NativeLies::At(at),
+        Some(_) => {}
+    }
+    let Some(mut map) = map.plain_mut() else {
+        return NativeLies::AnotherWay;
+    };
+    let first = if is_a_method {
+        Value::Int(0)
+    } else {
+        Value::Null
+    };
+    let at = map.place_or_put(key, first);
+    let made = map.value_at(at).map(std::ptr::from_ref);
+    made.map_or(NativeLies::AnotherWay, NativeLies::At)
+}
+
+/// Whether the map has a function of its own under the name of the method that `how` is. `None`
+/// where somebody changes it just now.
+fn has_its_own(how: NativeByKey, map: &crate::value::Map) -> Option<bool> {
+    let map = map.try_borrow().ok()?;
+    let own = how.method().and_then(|name| map.under_a_methods_name(name));
+    Some(matches!(own, Some(Value::Func(_) | Value::Builtin(_))))
+}
 
 /// Where what a call is made with lies, among the registers of the function `proto` that
 /// has the call `d`: from the first of these up to the second. Behind the call none of
@@ -11373,24 +11405,23 @@ fn cmp_le(l: &Value, r: &Value) -> Option<bool> {
 fn shaped(map: &Entries, site: &std::cell::Cell<u64>) -> Option<usize> {
     let found = site.get();
     map.has_met_shape((found >> 32) as u32)
-        .then_some(usize::from(found as u16))
+        .then(|| ways::place_in(found))
 }
 
 /// A site found its field at `index` of `map`: kept, when the map has a
-/// shape, for the next map of that shape. The place is what the VM reads
-/// a row by, and the bytes to it from the first value what native code
-/// does.
+/// shape, for the next map of that shape. One that writes the field keeps
+/// for the next map without it, too, what shape that has: `from`, or
+/// [`shape::NONE`] for one that reads.
 #[inline(always)]
-fn learn(map: &Entries, site: &std::cell::Cell<u64>, index: usize) {
+fn learn(map: &Entries, site: &std::cell::Cell<u64>, index: usize, from: u32) {
     // A map with a shape has no more keys than a record, whose last value
     // lies within what the cell holds.
     const { assert!(shape::RECORD * shape::STEP <= 1 << 16) };
-    let Ok(place) = u16::try_from(index) else {
+    let (Ok(offset), Ok(from)) = (u16::try_from(index * shape::STEP), u16::try_from(from)) else {
         return;
     };
     if map.shape() != shape::NONE {
-        let offset = place.wrapping_mul(shape::STEP as u16);
-        site.set(field_cell(map.shape(), offset, place));
+        site.set(field_cell(map.shape(), offset, from));
     }
 }
 
@@ -11413,7 +11444,7 @@ fn field_at(proto: &Proto, at: usize, map: &Entries, name: &str) -> Option<usize
     let site = proto.sites.get(at)?;
     shaped(map, site)
         .or_else(|| proto.ways.place(site, map.shape()))
-        .or_else(|| field_by_name(proto, at, map, name))
+        .or_else(|| field_by_name::<false>(proto, at, map, name))
 }
 
 #[cfg(test)]
@@ -11452,7 +11483,7 @@ fn field_elsewhere<'m>(proto: &Proto, at: usize, map: &'m Entries, name: u32) ->
 /// [`field_elsewhere`] where the site knows nothing of such a map.
 #[inline(never)]
 fn value_by_name<'m>(proto: &Proto, at: usize, map: &'m Entries, name: &Text) -> Option<&'m Value> {
-    map.value_at(field_by_name(proto, at, map, name)?)
+    map.value_at(field_by_name::<false>(proto, at, map, name)?)
 }
 
 /// What became of a field that was written.
@@ -11486,16 +11517,17 @@ fn write_elsewhere(
     if shape != shape::NONE {
         let site = proto.sites.get(at)?;
         let found = site.get();
-        let (to, place) = ((found >> 32) as u32, usize::from(found as u16));
-        // Only the site's own key can be the last one of the shape it keeps, when the
-        // place it keeps is that one's.
-        if map.len() == place && shape::comes_before(shape, to) {
-            map.add_known(name, value.copy(), to);
+        if u32::from(found as u16) == shape {
+            map.goes_on_with(value.copy(), (found >> 32) as u32);
             return Some(Written::AtTheEnd);
         }
         if let Some(place) = proto.ways.place(site, shape) {
             let slot = map.field_mut(place)?;
             return Some(Written::Over(std::mem::replace(slot, value.copy())));
+        }
+        if let Some(to) = proto.ways.becomes(site, shape) {
+            map.goes_on_with(value.copy(), to);
+            return Some(Written::AtTheEnd);
         }
     } else if map.is_unasked() {
         return None;
@@ -11519,24 +11551,31 @@ fn write_by_name(
     value: &Value,
 ) -> Option<Written> {
     debug_assert!(!map.is_unasked());
-    if let Some(place) = field_by_name(proto, at, map, name) {
+    if let Some(place) = field_by_name::<true>(proto, at, map, name) {
         let slot = map.value_at_mut(place)?;
         return Some(Written::Over(std::mem::replace(slot, value.copy())));
     }
+    let from = map.shape();
     map.add_field(name, value.copy());
     if map.shape() != shape::NONE {
         let site = proto.sites.get(at)?;
         proto.ways.keep(site);
-        learn(map, site, map.len() - 1);
+        learn(map, site, map.len() - 1, from);
     }
     Some(Written::AtTheEnd)
 }
 
 /// Where `map` has the field `name`, looked for by the name. From there on the
 /// site at `at` knows the map's shape, and the table what the site knew before
-/// ([`ways`]); of a map with no shape it keeps the place.
+/// ([`ways`]); of a map with no shape it keeps the place. A site that `WRITES` the
+/// field can put it into a map which lacks just that one from then on.
 #[inline(always)]
-fn field_by_name(proto: &Proto, at: usize, map: &Entries, name: &str) -> Option<usize> {
+fn field_by_name<const WRITES: bool>(
+    proto: &Proto,
+    at: usize,
+    map: &Entries,
+    name: &str,
+) -> Option<usize> {
     // One from data gets its shape first, which is the general way's to give.
     if map.is_unasked() {
         return None;
@@ -11547,7 +11586,11 @@ fn field_by_name(proto: &Proto, at: usize, map: &Entries, name: &str) -> Option<
     if map.shape() != shape::NONE {
         let site = proto.sites.get(at)?;
         proto.ways.keep(site);
-        learn(map, site, i);
+        let from = match WRITES && i + 1 == map.len() {
+            true => shape::before(map.shape()),
+            false => shape::NONE,
+        };
+        learn(map, site, i, from);
     }
     Some(i)
 }
