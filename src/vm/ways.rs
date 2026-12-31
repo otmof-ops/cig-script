@@ -18,7 +18,7 @@
 use std::cell::{Cell, OnceCell};
 use std::sync::atomic::AtomicU64;
 
-use cig_native::layout::{way_at, WAYS, WAY_SIZE};
+use cig_native::layout::{way_at, FIELD_OFFSET, WAYS, WAY_SIZE};
 
 use crate::shape;
 
@@ -62,13 +62,24 @@ impl Ways {
         let row = self.row(self.rows.get()?, site, shape)?;
         let cell = row.cell.get();
         let is_it = row.site.get() == of(site) && (cell >> 32) as u32 == shape;
-        (is_it && shape != shape::NONE).then_some(usize::from(cell as u16))
+        (is_it && shape != shape::NONE).then(|| place_in(cell))
     }
 
-    /// Keep what the cell `site` holds, which is about to be written over.
+    /// The shape that a map of `shape` has when it gets the field that the instruction whose
+    /// cell is `site` writes, if that is known from another such map.
+    #[inline]
+    pub(super) fn becomes(&self, site: &Cell<u64>, shape: u32) -> Option<u32> {
+        let row = self.row(self.rows.get()?, site, shape)?;
+        let cell = row.cell.get();
+        let is_it = row.site.get() == of(site) && u32::from(cell as u16) == shape;
+        (is_it && shape != shape::NONE).then_some((cell >> 32) as u32)
+    }
+
+    /// Keep what the cell `site` holds, which is about to be written over: for maps of its
+    /// shape, and for those of the shape that they had before they got the field.
     pub(super) fn keep(&self, site: &Cell<u64>) {
         let cell = site.get();
-        let shape = (cell >> 32) as u32;
+        let (shape, from) = ((cell >> 32) as u32, u32::from(cell as u16));
         if shape == shape::NONE {
             return;
         }
@@ -77,15 +88,23 @@ impl Ways {
             cell: Cell::new(0),
         };
         let rows = (self.rows).get_or_init(|| (0..WAYS).map(|_| empty()).collect());
-        if let Some(row) = self.row(rows, site, shape) {
-            row.site.set(of(site));
-            row.cell.set(cell);
+        for shape in [shape, from] {
+            if let Some(row) = self.row(rows, site, shape).filter(|_| shape != shape::NONE) {
+                row.site.set(of(site));
+                row.cell.set(cell);
+            }
         }
     }
 
     fn row<'r>(&self, rows: &'r [Row], site: &Cell<u64>, shape: u32) -> Option<&'r Row> {
         rows.get(way_at(shape, of(site)) / WAY_SIZE)
     }
+}
+
+/// Which of a map's fields a cell is about, counted from its first.
+#[inline(always)]
+pub(super) fn place_in(cell: u64) -> usize {
+    usize::from((cell >> (8 * FIELD_OFFSET)) as u16) / shape::STEP
 }
 
 /// Which instruction a cell is of: no two cells of a program lie at one address
@@ -99,6 +118,11 @@ mod tests {
     use super::*;
     use cig_native::layout::field_cell;
 
+    /// What a cell holds that found its field at `place` in a map of `shape`.
+    fn at(shape: u32, place: usize) -> u64 {
+        field_cell(shape, (place * shape::STEP) as u16, 0)
+    }
+
     #[test]
     fn a_cell_that_is_written_over_is_found_by_its_shape() {
         let ways = Ways::default();
@@ -111,7 +135,7 @@ mod tests {
         assert!(ways.rows.get().is_none());
         for (i, site) in sites.iter().enumerate() {
             for shape in 1..=4 {
-                site.set(field_cell(shape, 24 * i as u16, i as u16));
+                site.set(at(shape, i));
                 ways.keep(site);
             }
         }
@@ -125,6 +149,35 @@ mod tests {
         }
     }
 
+    /// A place that writes a field knows of each map without it which shape that has afterwards.
+    #[test]
+    fn a_cell_that_is_written_over_is_found_by_the_shape_before_it() {
+        let ways = Ways::default();
+        let (site, other) = (Cell::new(0u64), Cell::new(0u64));
+        assert_eq!(ways.becomes(&site, 7), None);
+        for (from, to, place) in [(7, 20, 1), (8, 21, 2), (9, 22, 0)] {
+            site.set(field_cell(to, (place * shape::STEP) as u16, from as u16));
+            ways.keep(&site);
+        }
+        for (from, to, place) in [(7, 20, 1), (8, 21, 2), (9, 22, 0)] {
+            assert_eq!(ways.becomes(&site, from), Some(to));
+            assert_eq!(ways.place(&site, to), Some(place));
+            // Neither is taken for the other, nor for another place's.
+            assert_eq!(
+                (ways.becomes(&site, to), ways.place(&site, from)),
+                (None, None)
+            );
+            assert_eq!(ways.becomes(&other, from), None);
+        }
+        // One that isn't the last key has no shape before it, and no map has no shape.
+        other.set(at(30, 0));
+        ways.keep(&other);
+        assert_eq!(ways.place(&other, 30), Some(0));
+        for shape in [30, shape::NONE] {
+            assert_eq!(ways.becomes(&other, shape), None);
+        }
+    }
+
     /// Two instructions whose cells lie as far apart as the table is long have
     /// one row for one shape: it is never taken for the other's.
     #[test]
@@ -133,11 +186,11 @@ mod tests {
         let sites: Vec<Cell<u64>> = (0..=WAYS).map(|_| Cell::new(0)).collect();
         let (near, far) = (&sites[0], &sites[WAYS]);
         assert_eq!(way_at(7, of(near)), way_at(7, of(far)), "one row");
-        near.set(field_cell(7, 24, 1));
+        near.set(at(7, 1));
         ways.keep(near);
         assert_eq!(ways.place(near, 7), Some(1));
         assert_eq!(ways.place(far, 7), None);
-        far.set(field_cell(7, 48, 2));
+        far.set(at(7, 2));
         ways.keep(far);
         assert_eq!(ways.place(near, 7), None);
         assert_eq!(ways.place(far, 7), Some(2));
@@ -151,9 +204,9 @@ mod tests {
         let site = Cell::new(0);
         let row = |shape| way_at(shape, of(&site));
         let other = (2..).find(|shape| row(*shape) == row(1)).expect("another");
-        site.set(field_cell(1, 0, 0));
+        site.set(at(1, 0));
         ways.keep(&site);
-        site.set(field_cell(other, 24, 1));
+        site.set(at(other, 1));
         ways.keep(&site);
         assert_eq!(ways.place(&site, 1), None);
         assert_eq!(ways.place(&site, other), Some(1));

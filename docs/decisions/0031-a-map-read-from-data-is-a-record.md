@@ -42,6 +42,20 @@ A map that gets no shape works as all of them did before.
 
 An object is filled in the block that the value points to. It was built on the stack and moved twice before. And as long as it repeats the one before it, no key can be there twice, so none is looked for.
 
+### 5. Room for the keys that a script adds (since 2026-12-31)
+
+`person.visits = 0` for each of the people that were read is what many scripts do. The parser gives an object a block with room for exactly the values it has. So the first new key moved them all to a block of their own, and the map had two to give back.
+
+Now a shape remembers that a map of it had no room for one more key, and which shape that map went on to. When the next text begins, the parser asks the shapes that its objects had (`DataKeys::more`) and follows them, eight keys at the most. The objects of that text have the room from the start. Nobody asks anything as long as no map was full since the last text, and that's one compare a text.
+
+**Who doesn't read pays nothing.** Only a map that has no room says so, on the way on which its values move, and only if somebody listens: that begins with a thread's first text. Then each shape is heard once a text. The first form had the question on the way of every new key, and had every full map tell its shape again. That was right as well, and objects made field by field took up to 1.05 of their cycles for it, in programs that never read a text. None of the tests can see that. The programs of the kit that make one kind of object in a loop did.
+
+**What it holds more:** 16 bytes for each such key in every object of that shape, whether that one gets the key or not. The heap has blocks in steps of 16 bytes up to 128 and of 32 up to 256, so an object of seven keys goes from 160 to 192. A program that reads 200,000 such objects from a file of 13 MB has 60 MB at its peak where nobody adds a key. If a script added one to objects of a text before and doesn't to these, it has 66 MB. Where each of them does get the key, that is less than before: 67 MB and not 89, since no object has a second block.
+
+A text that is read once gains nothing. Its shapes learn from its own maps, and they come too late.
+
+The loop that adds `visits` to 300 people takes 175 instructions less for each. A program that reads them, adds the key and writes them takes 0.96 of the cycles, both builds as they ship.
+
 ## What it gives
 
 Millions of user cycles on one performance core of an Intel Core Ultra 7, the median of nine runs. Both runtimes are built the same way, and the machine code is cig-compile's of the same day. Each loop reads or writes fields of five parsed objects, 60,000 times (the sum over all five: 12,000 times).
