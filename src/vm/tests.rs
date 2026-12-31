@@ -2645,6 +2645,51 @@ fn native_code_has_the_table_from_the_field_on_that_made_it() {
     }
 }
 
+/// A map from data gets its shape from whoever asks for one of its fields first. The bytecode's
+/// fast path leaves that to the general one. Where machine code asks, "somebody else does it"
+/// is an answer that costs: the body leaves, once for each such map, as if a guess had failed,
+/// and after 64 of them its loop is the bytecode's.
+#[test]
+fn native_code_asks_a_map_from_data_for_its_shape_and_goes_on() {
+    use super::native::{Ask, ASK_AT, ASK_IN, QUICK};
+    for (lines, op, gives) in [
+        ("snuff m.x", Op::GETFIELD, "1\n"),
+        ("m.x = 5\n  snuff m.x", Op::SETFIELD, "5\n"),
+        ("m.z = 7\n  snuff m.z", Op::SETFIELD, "7\n"),
+    ] {
+        let src = format!(
+            "pull at(m) {{\n  {lines}\n}}\nexhale at(json.parse(\"{{\\\"y\\\": 0, \\\"x\\\": 1}}\"))\n"
+        );
+        let bare = script_program(&src);
+        assert!(run_script(&mut interp(), &bare).is_ok(), "{lines}");
+        let at = func_named(&bare, "at");
+        let field = (bare.funcs.get(at).expect("it ran").code.iter().flatten())
+            .find(|d| d.op == op)
+            .map(|d| d.pc)
+            .expect("the field's instruction");
+        let p = script_program(&src);
+        p.attach_test_bodies_for_every_pc();
+        super::stack_starts_here(2 << 20);
+        QUICK.with(|c| c.set(None));
+        ASK_AT.with(|c| c.set(Some((field, Ask::Quick, field + 1))));
+        ASK_IN.with(|c| c.set(Some(at)));
+        let mut i = interp();
+        let out = Buf::default();
+        i.out = Box::new(out.clone());
+        let ran = run_script(&mut i, &p);
+        ASK_AT.with(|c| c.set(None));
+        ASK_IN.with(|c| c.set(None));
+        assert!(ran.is_ok(), "{lines}");
+        assert_eq!(out.text(), gives, "{lines}");
+        let answer = QUICK.with(std::cell::Cell::take);
+        assert_eq!(
+            answer,
+            Some(1),
+            "{lines}: it is done where it was asked for"
+        );
+    }
+}
+
 #[test]
 fn a_site_learns_the_place_of_its_field_in_a_shape() {
     use crate::shape::NONE;

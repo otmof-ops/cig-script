@@ -33,6 +33,13 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Machine code stays in a loop over records that were parsed one by one** (#388, decision
+  0031, section 2). A map out of `json.parse` gets its shape when a script first names one of
+  its fields. Where machine code read that field, it left for each such map. After 64 of them
+  the loop went on as bytecode, and from the script's second run on it had no machine code at
+  all. Now the map gets its shape there and then. In a script that goes over 500 parsed lines
+  again and again, the function that does it runs all of its steps in machine code from the
+  second run on, where it ran none. What it printed was right. No release has this.
 - **A loop that catches errors keeps nothing of the calls they came from** (#388, decision
   0029). Where a script called a function that it was handed, or gave one to `map`, and what
   that called raised an error, the function stayed in memory with all that it had captured,
