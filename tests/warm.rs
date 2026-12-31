@@ -288,8 +288,18 @@ impl Place {
         )
     }
 
-    /// The lines of a log in this place.
+    /// The lines of a log in this place. Which file a compiler is told that it was started
+    /// from is left out: it's another each time.
     fn lines(&self, log: &str) -> Vec<String> {
+        let whole = self.whole_lines(log);
+        let named = |line: String| match line.starts_with("--versions --file ") {
+            true => "--versions".to_string(),
+            false => line,
+        };
+        whole.into_iter().map(named).collect()
+    }
+
+    fn whole_lines(&self, log: &str) -> Vec<String> {
         fs::read_to_string(self.at(log))
             .unwrap_or_default()
             .lines()
@@ -3283,6 +3293,29 @@ fn a_compiler_that_takes_threads_is_told_how_many_processors_are_free() {
     place.stand_in(&print(&says), &place.answer(&stopping(LONG)));
     place.run_of("s.cig", LONG_SAYS, &[("CIG_WARM", "wait")]);
     assert_eq!(place.started().iter().filter(with).count(), 0);
+}
+
+#[test]
+fn a_compiler_is_told_which_file_was_started_and_one_that_does_not_take_that_is_asked_without() {
+    let place = Place::new(HOT);
+    place.good_stand_in(&stopping(HOT));
+    place.settle();
+    place.run();
+    let exe = place.own_bin().join("cig-cherry");
+    let mark = cigscript::burn::nativecache::Mark::of(&exe).expect("a file");
+    let told = format!("--versions --file {}", mark.written());
+    assert_eq!(place.whole_lines("started")[0], told);
+    assert_eq!(place.ended(), ["Kept"]);
+    // One from before that refuses the line, and is asked again.
+    let place = Place::new(HOT);
+    let says = format!("[ $# -gt 1 ] && exit 2\n{}", print(&versions(true)));
+    place.stand_in(&says, &place.answer(&stopping(HOT)));
+    place.settle();
+    place.run();
+    let started = place.whole_lines("started");
+    assert!(started[0].starts_with("--versions --file "), "{started:?}");
+    assert_eq!(started[1], "--versions", "{started:?}");
+    assert_eq!(place.ended(), ["Kept"]);
 }
 
 /// Two million calls of a function that does next to nothing.
