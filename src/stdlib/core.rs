@@ -32,7 +32,7 @@ pub static GLOBALS: &[Builtin] = &[
 fn len(args: &[Value], span: Span) -> Result<Value, Diagnostic> {
     Ok(Value::Int(match &args[0] {
         Value::Str(s) => Text::characters(s) as i64,
-        Value::List(l) => l.borrow().len() as i64,
+        Value::List(l) => l.len() as i64,
         Value::Map(m) => m.borrow().len() as i64,
         other => {
             return Err(type_error(format!("len: {} has no length", other.type_name())).at(span))
@@ -174,8 +174,9 @@ fn range(args: &[Value], span: Span) -> Result<Value, Diagnostic> {
             .code("E512")
             .at(span));
     }
-    let number = |n: u64| Value::Int(start.wrapping_add((n as i64).wrapping_mul(step)));
-    Ok(Value::list((0..count).map(number).collect()))
+    let number = |n: usize| start.wrapping_add((n as i64).wrapping_mul(step));
+    let numbers = (0..count as usize).map(number);
+    Ok(Value::List(crate::value::List::of_these(numbers)))
 }
 
 fn keys(args: &[Value], span: Span) -> Result<Value, Diagnostic> {

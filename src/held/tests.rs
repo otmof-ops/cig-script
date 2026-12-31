@@ -12,7 +12,7 @@ use crate::shape::{AMap, DataKeys, Entries, NewEntries, RECORD};
 use crate::syntax::ast::{Block, Pending};
 use crate::syntax::span::Span;
 use crate::test_heap::living;
-use crate::value::{AList, FnCode, Function, List, Map, Text};
+use crate::value::{AList, FnCode, Function, List, Map, Real, Text};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 
@@ -81,13 +81,10 @@ fn a_block_is_a_head_and_its_values() {
     // A part is another name for the end of a head, as long as that.
     let made = New::<AList>::with_room(3);
     assert_eq!(std::mem::size_of_val(&*made), size_of::<PartHead<AList>>());
-    assert_eq!(
-        std::mem::size_of_val(&made.row),
-        size_of::<RowHead<usize>>()
-    );
+    assert_eq!(std::mem::size_of_val(&made.row), size_of::<OfAList>());
     let map = NewEntries::with_room(3);
     assert_eq!(std::mem::size_of_val(&*map), size_of::<PartHead<AMap>>());
-    assert_eq!(std::mem::size_of_val(&map.row), size_of::<RowHead<u32>>());
+    assert_eq!(std::mem::size_of_val(&map.row), size_of::<OfAMap>());
     // What is asked for and goes in lies in it, and no more than that.
     for (room, own) in [
         (0, false),
@@ -117,12 +114,20 @@ fn native_code_finds_a_list_and_a_map_by_their_words() {
         let more = made.clone();
         let at = List::address(&made);
         assert_eq!(word(at, block::COUNT), 2);
-        assert_eq!((word(at, block::BUSY), block::STATE - block::BUSY), (0, 4));
+        // (`busy` and who captured it are zero, and so is a list's state but for its own room.)
+        assert_eq!(
+            word(at, block::BUSY),
+            (own as u64) << 48 << block::OWN_SHIFT
+        );
         let reading = more.borrow();
         assert_ne!(word(at, block::BUSY), 0);
         assert_eq!(word(at, block::LIST_ITEMS), reading.as_ptr() as u64);
         assert_eq!(word(at, block::LIST_LEN), 3);
-        assert_eq!(word(at, block::LIST_ROOM), reading.capacity() as u64);
+        // How much room there is lies in the upper half of the last word, and in front of it how
+        // many whole numbers, floats and bools there are: none.
+        assert_eq!(word(at, block::LIST_INTS), 0);
+        let room = (reading.capacity() as u64) << 32;
+        assert_eq!((block::LIST_ROOM, word(at, 40)), (44, room));
         if own == 4 {
             assert_eq!(word(at, block::LIST_ITEMS), (at + block::VALUES) as u64);
         }
@@ -130,7 +135,7 @@ fn native_code_finds_a_list_and_a_map_by_their_words() {
         let changing = more.borrow_mut();
         assert_ne!(word(at, block::BUSY), 0);
         drop(changing);
-        assert_eq!(word(at, block::BUSY), 0);
+        assert_eq!(word(at, block::BUSY) as u32, 0);
     }
     let mut made = Entries::with_capacity(2);
     made.add_field("x", Value::Int(7));
@@ -408,16 +413,48 @@ fn holders_that_functions_have_are_counted_beside_the_others() {
     goes(three);
 }
 
+/// Whoever keeps a block's memory when its last holder has gone finds in it how large it is.
+#[test]
+fn a_block_whose_values_are_gone_still_says_how_much_room_it_has() {
+    fn holds<K: Kind>(own: usize, new: New<K>) {
+        let at = ManuallyDrop::new(new).0.at;
+        // SAFETY: this was the one holder, and it isn't used again. So what is in the block is
+        // dropped once, here, and the block is given back once.
+        unsafe {
+            at.part().drop_in_place();
+            assert_eq!((*at.part()).row.head.own(), own);
+            dealloc(at.0.as_ptr().cast(), layout::<K>(own));
+        }
+        drops::one_less();
+    }
+    let (word, ours) = text("ours");
+    let before = living();
+    for own in [0, 1, 2, OWN] {
+        holds(own, list(own, &[word.clone(), Value::Int(1)]));
+        let mut map = New::<AMap>::with_room(own);
+        map.push_value(word.clone());
+        holds(own, map);
+    }
+    assert_eq!((Text::count(&ours), living()), (2, before));
+}
+
 /// Nobody gives a block a state yet. One that has one is read like any other. Whoever
 /// wants to change it comes to the door, by each of the ways there are, and the VM's
 /// loops leave it alone.
 #[test]
 fn a_block_with_a_state_is_changed_by_no_way_but_the_door() {
     use cig_native::block::{LENDS, WALKED};
+    // How much room the block has is said there at all times, so that stays as it is.
+    fn state_of(one: &List) -> &Cell<u16> {
+        // SAFETY: nobody has the list to change it as long as one of these is there.
+        unsafe { one.at.state() }
+    }
     let mut one = List::from(list(1, &[Value::Int(1)]));
-    for state in [WALKED, LENDS] {
+    let room = state_of(&one).get();
+    assert_eq!(room, 1 << block::OWN_SHIFT);
+    for state in [WALKED, LENDS].map(|bit| room | bit) {
         // Whoever sets one is a reader too.
-        one.at.state().set(state);
+        state_of(&one).set(state);
         one.at.busy().set(1);
         assert_eq!(shown(&one.borrow()), ["1"]);
         assert!(one.plain_mut().is_none());
@@ -430,13 +467,13 @@ fn a_block_with_a_state_is_changed_by_no_way_but_the_door() {
             let said = catch_unwind(AssertUnwindSafe(|| way(&mut one))).expect_err("the door");
             let said = said.downcast::<String>().expect("words");
             assert!(said.contains("has the state"), "{said}");
-            assert_eq!((one.at.busy().get(), one.at.state().get()), (1, state));
+            assert_eq!((one.at.busy().get(), state_of(&one).get()), (1, state));
         }
         // Somebody else who reads it is the error it always was.
         let reading = one.borrow();
         assert!(one.try_borrow_mut().is_err());
         drop(reading);
-        one.at.state().set(0);
+        state_of(&one).set(room);
         assert!(one.try_borrow_mut().is_err() && List::get_mut(&mut one).is_none());
         one.at.busy().set(0);
         one.borrow_mut().push(Value::Int(2));
@@ -799,7 +836,10 @@ fn a_queue_goes_as_a_vector_does_through_any_history() {
     for history in 0..histories {
         let many = [0, 3, OWN - 1, OWN, OWN + 1, 60, 200][history % 7];
         let many = if cfg!(miri) { many.min(40) } else { many };
-        let held = List::from(list(many % 5, &[]));
+        let own = many % 5;
+        let held = List::from(list(own, &[]));
+        // Who captured it is said right beside what the row says of itself.
+        let captured = (history % 2 == 0).then(|| List::captured(&held));
         let mut model: Vec<Value> = Vec::new();
         for n in 0..many {
             let value = if n % 3 == 0 {
@@ -898,10 +938,19 @@ fn a_queue_goes_as_a_vector_does_through_any_history() {
             }
             assert_eq!(row.len(), model.len());
             assert!(row.capacity() >= row.len() && (row.gone() == 0 || row.capacity() > 0));
+            // How much room the block has stays as it was. Beside it the state says whether a
+            // place in front is free, and nothing else. No list has anything but values.
+            let is_gone = if row.gone() > 0 { block::GONE } else { 0 };
+            let state = (own as u16) << block::OWN_SHIFT | is_gone;
+            assert_eq!(row.row().state_and_flat(), (state, [0; 3]));
             drop(row);
             if step % 7 == 0 || step + 1 == steps {
                 assert_eq!(shown(&held.borrow()), shown(&model), "{history} {step}");
             }
+        }
+        if let Some(captured) = captured {
+            assert_eq!((held.at.count().get(), held.at.functions()), (1, 1));
+            List::captured_once_less(&captured);
         }
         drop((held, model));
         assert_eq!(
@@ -918,6 +967,322 @@ fn a_queue_goes_as_a_vector_does_through_any_history() {
             "{on} times further on, {again} again in front, {made} made, {back} back, {whole} whole"
         );
     }
+}
+
+/// What the items of a list are, whichever way they lie, and that the list says of itself what is
+/// so (7): one length at most, and the memory for as many as it says.
+fn seen(list: &List) -> Vec<String> {
+    let before = list.at.busy().get();
+    let all = shown(&list.items());
+    assert_eq!(list.at.busy().get(), before, "nobody reads it any more");
+    // SAFETY: nobody has it to change it while this is read.
+    let row = unsafe { &(*list.at.part()).row };
+    let (state, [ints, floats, bools]) = (row.kind(), row.head.flat);
+    let of_a_kind = [block::INTS, block::FLOATS, block::BOOLS].map(|kind| kind == state);
+    let lengths = [ints, floats, bools].map(|n| n as usize);
+    for (is_of_it, n) in of_a_kind.into_iter().zip(lengths) {
+        assert!(n == 0 || is_of_it && n == all.len() && n <= row.capacity());
+    }
+    assert_eq!(before == block::FLAT, state != 0, "{before:#x} {state:#x}");
+    assert!(state == 0 || row.head.many() == 0);
+    let a_value_has = [2, 2, 16].into_iter().zip(of_a_kind);
+    for (many, _) in a_value_has.filter(|(_, is_of_it)| *is_of_it) {
+        assert_eq!(
+            (row.gone() + row.capacity()) % many,
+            0,
+            "as much as some values take"
+        );
+    }
+    assert_eq!(list.len(), all.len());
+    all
+}
+
+/// A list whose items lie as such is a vector of values as well, whatever is done to it and
+/// whenever one of another kind comes.
+#[test]
+fn a_list_of_numbers_goes_as_a_vector_does_through_any_history() {
+    let mut rolls = Rolls(0x5851_f42d_4c95_7f2d);
+    let (histories, steps) = if cfg!(miri) { (12, 70) } else { (900, 300) };
+    let (word, ours) = text("ours");
+    let (before, taken) = (alive(), living());
+    // How often a list began as one of numbers, became one of values with items in it, was a
+    // queue, and grew.
+    let (mut flat, mut plain, mut on, mut grown) = (0, 0, 0, 0);
+    for history in 0..histories {
+        let of = |rolls: &mut Rolls, kind: usize| match kind {
+            0 => Value::Int(rolls.0 as i64),
+            1 => Value::Float(Real::new(f64::from_bits(rolls.0))),
+            2 => Value::bool(rolls.0 & 64 != 0),
+            3 => word.clone(),
+            _ => Value::Null,
+        };
+        let own = [0, 0, 1, 2, 5, OWN][rolls.below(6)];
+        let mut held = List::from(list(own, &[]));
+        let mut model: Vec<Value> = Vec::new();
+        // Most of what comes is of one kind. In a third of them nothing else ever does.
+        let mut kind = history % 3;
+        let others = [0, 2, 9][history / 3 % 3];
+        for _ in 0..steps {
+            rolls.below(2);
+            let len = model.len();
+            let was_flat = held.at.busy().get() == block::FLAT;
+            let value = match rolls.below(100) {
+                n if n < others => of(&mut rolls, n % 5),
+                _ => of(&mut rolls, kind),
+            };
+            let at = rolls.below(len + 1);
+            match rolls.below(40) {
+                0..=15 => {
+                    let room = held.at.state_room();
+                    assert!(held.push_item(value.clone()).is_ok());
+                    model.push(value);
+                    grown += usize::from(was_flat && held.at.state_room() > room);
+                    flat += usize::from(len == 0 && held.at.busy().get() == block::FLAT);
+                }
+                16..=18 => {
+                    let popped = held.pop_item().expect("nobody has it open");
+                    assert_eq!(popped.map(|v| v.repr()), model.pop().map(|v| v.repr()));
+                }
+                19..=24 if at < len => {
+                    if !held.put_item(at, &value) {
+                        held.borrow_mut()[at] = value.clone();
+                    }
+                    model[at] = value;
+                }
+                25..=29 => {
+                    let at = [0, 0, at][rolls.below(3)];
+                    if at < len {
+                        let gone = held.at.state_gone();
+                        let out = held.remove_item(at);
+                        let out = out.unwrap_or_else(|| held.borrow_mut().remove(at));
+                        assert_eq!(out.repr(), model.remove(at).repr());
+                        on += usize::from(was_flat && held.at.state_gone() > gone);
+                    }
+                }
+                30 => {
+                    // Whoever hasn't been taught to look gets a list of values.
+                    assert_eq!(shown(&held.borrow()), shown(&model));
+                    assert!(held.at.busy().get() == 0);
+                    plain += usize::from(was_flat && len > 0);
+                }
+                31 => {
+                    // As it was made, with the items that it has.
+                    held = List::made(list(rolls.below(OWN + 1), &model));
+                }
+                32 => {
+                    let ints: Vec<i64> = (0..rolls.below(90)).map(|n| n as i64 - 4).collect();
+                    held = List::of_these(ints.iter().copied());
+                    model = ints.into_iter().map(Value::Int).collect();
+                }
+                33 => {
+                    let bits: Vec<u8> =
+                        (0..rolls.below(90)).map(|n| u8::from(n % 3 == 0)).collect();
+                    held = List::of_these(bits.iter().copied());
+                    model = bits.into_iter().map(|is| Value::bool(is != 0)).collect();
+                }
+                34 => {
+                    // Somebody reads it, and somebody else can as well. Nobody can change it.
+                    let (look, more) = (held.look(), held.look());
+                    assert_eq!(shown(&look.to_vec()), shown(&more.to_vec()));
+                    assert!(held.try_borrow_mut().is_err());
+                    assert!(held.pop_item().is_err() && held.push_item(Value::Null).is_err());
+                    assert!(!held.put_item(0, &value) && held.remove_item(0).is_none());
+                }
+                35 => {
+                    held.borrow_mut().clear();
+                    model.clear();
+                    kind = rolls.below(4);
+                }
+                36 => {
+                    let Some(items) = List::get_mut(&mut held) else {
+                        unreachable!("there is one holder");
+                    };
+                    items.row_mut().extend([value.clone(), value.clone()]);
+                    model.extend([value.clone(), value]);
+                }
+                37 => {
+                    // More often than not near one of its ends.
+                    let at = [0, len, at][rolls.below(3)];
+                    if !held.insert_item(at, &value) {
+                        held.borrow_mut().insert(at, value.clone());
+                    }
+                    model.insert(at, value);
+                }
+                38 => {
+                    let turned = held.changed(|n| n.reverse(), |x| x.reverse(), |is| is.reverse());
+                    assert_eq!(turned.is_some(), was_flat);
+                    if let Some(turned) = turned {
+                        held = turned;
+                        model.reverse();
+                    }
+                }
+                _ => {
+                    let said = held.item(at).map(|v| v.repr());
+                    assert_eq!(said, model.get(at).map(Value::repr));
+                }
+            }
+            if cfg!(miri) || rolls.below(4) == 0 {
+                assert_eq!(seen(&held), shown(&model), "{history}");
+            }
+        }
+        assert_eq!(seen(&held), shown(&model), "{history}");
+        drop((held, model));
+        assert_eq!(
+            (Text::count(&ours), alive()),
+            (2, before),
+            "all of it is gone"
+        );
+        assert_eq!(living(), taken, "and all the memory it had");
+    }
+    let least = if cfg!(miri) { 1 } else { 500 };
+    let all = [flat, plain, on, grown];
+    assert!(
+        all.iter().all(|n| *n >= least),
+        "{all:?}: flat, plain, further on, grown"
+    );
+}
+
+/// A list of few numbers becomes one of values where it lies: 0 to 9 items of each kind, in a
+/// block of its own and elsewhere, and with places free in front.
+#[test]
+fn a_few_numbers_become_values_where_they_lie() {
+    let of = |kind: usize, n: usize| match kind {
+        0 => Value::Int(n as i64 * 0x0102_0304_0506_0708 - 3),
+        1 => Value::Float(Real::new(n as f64 * 1.25 - 1.0)),
+        _ => Value::bool(n % 3 != 1),
+    };
+    for (kind, in_the_block) in [0, 1, 2].into_iter().flat_map(|k| [(k, true), (k, false)]) {
+        for (many, gone) in (0..=9).flat_map(|n| [(n, 0), (n, 1), (n, 2), (n, 3)]) {
+            let all: Vec<Value> = (0..many + gone).map(|n| of(kind, n)).collect();
+            let held = match in_the_block {
+                true => List::made(list(all.len(), &all)),
+                false => {
+                    let held = List::from(list(0, &[]));
+                    for value in &all {
+                        assert!(held.push_item(value.clone()).is_ok());
+                    }
+                    held
+                }
+            };
+            for value in &all[..gone] {
+                assert_eq!(held.remove_item(0).map(|v| v.repr()), Some(value.repr()));
+            }
+            assert_eq!(seen(&held), shown(&all[gone..]));
+            let (taken, memory) = (living(), held.at.whole_in_values());
+            let is_empty = many + gone == 0;
+            assert_eq!(held.at.busy().get() == block::FLAT, !is_empty);
+            assert_eq!(
+                shown(&held.borrow()),
+                shown(&all[gone..]),
+                "{kind} {many} {gone}"
+            );
+            assert_eq!(seen(&held), shown(&all[gone..]));
+            if many <= memory {
+                assert_eq!((living(), held.at.whole_in_values()), (taken, memory));
+            }
+            held.borrow_mut().push(Value::Null);
+            assert_eq!(held.len(), many + 1);
+        }
+    }
+}
+
+/// A list chooses how its items lie when it gets its first memory. One whose memory is for values
+/// keeps them, also when it has run empty. One of numbers gives way to what can't lie there, and
+/// what is made of either goes by its items.
+#[test]
+fn a_list_chooses_when_it_gets_its_first_memory() {
+    let of = |items: &[Value]| {
+        let held = List::from(list(0, &[]));
+        for item in items {
+            assert!(held.push_item(item.clone()).is_ok());
+        }
+        held
+    };
+    let text = Value::str("text");
+    let ints = [3, 1, 2].map(Value::Int);
+    // Of values, and empty: ints lie in it as values.
+    let values = of(std::slice::from_ref(&text));
+    assert!(values.pop_item().is_ok_and(|item| item.is_some()));
+    for n in &ints {
+        assert!(values.push_item(n.clone()).is_ok());
+    }
+    let numbers = of(&ints);
+    assert_eq!(
+        (values.is_of_numbers(), numbers.is_of_numbers()),
+        (false, true)
+    );
+    assert_eq!((seen(&values), values.len()), (seen(&numbers), 3));
+    // A part of it and what it's joined to are new lists of nothing but ints.
+    assert!(values.part(0..3).is_of_numbers() && values.joined(&values).is_of_numbers());
+    // Of numbers, and empty: another kind of number has it made for that, and a text for values.
+    while numbers.pop_item().is_ok_and(|item| item.is_some()) {}
+    assert!(numbers.is_of_numbers() && numbers.is_empty());
+    assert!(numbers.push_item(Value::float(0.5)).is_ok());
+    assert!(numbers.is_of_numbers() && seen(&numbers) == ["0.5"]);
+    assert!(numbers.pop_item().is_ok() && numbers.push_item(text.clone()).is_ok());
+    assert!(!numbers.is_of_numbers() && seen(&numbers) == ["\"text\""]);
+    // A literal that is put together in parts has room from the start, and its first item says it.
+    for (first, is_of_numbers) in [(&ints[0], true), (&text, false)] {
+        let parts = List::from(list(3, &[]));
+        assert!(parts.append_item(first.clone()).is_ok());
+        assert_eq!(parts.is_of_numbers(), is_of_numbers);
+    }
+}
+
+/// What machine code asks for: room for one more of the kind that a list has, an item that is lent,
+/// a list for a kind, and that a list which it has filled be what any other maker would have made.
+#[test]
+fn machine_code_gets_room_items_and_lists_of_a_kind() {
+    let (word, ours) = text("ours");
+    let kinds: [(u16, [Value; 2]); 4] = [
+        (block::INTS, [Value::Int(-7), Value::Int(1 << 40)]),
+        (
+            block::FLOATS,
+            [Value::Float(Real::new(-0.0)), Value::Float(Real::new(2.5))],
+        ),
+        (block::BOOLS, [Value::bool(true), Value::bool(false)]),
+        (0, [word.clone(), Value::Null]),
+    ];
+    for (kind, items) in kinds {
+        let held = List::empty_of(kind, 3);
+        assert_eq!((held.len(), held.is_of_numbers()), (0, kind != 0));
+        assert!(held.room() >= 3);
+        for n in 0..100 {
+            if held.len() == held.room() {
+                let was = seen(&held);
+                let at = held.makes_room();
+                assert!(
+                    held.room() > held.len() && seen(&held) == was,
+                    "and it kept its kind"
+                );
+                // SAFETY: nobody changes the list while its numbers are read.
+                assert_eq!(at, unsafe { &(*held.at.part()).row }.items_lie_at());
+            }
+            assert!(held.push_item(items[n % 2].clone()).is_ok());
+            assert_eq!(held.is_of_numbers(), kind != 0);
+        }
+        // An item is lent: no holder more is counted.
+        let holders = Text::count(&ours);
+        for (n, item) in items.iter().enumerate() {
+            let lent = held.lends_item(98 + n).expect("it's there");
+            assert_eq!(lent, cig_native::value::taken_apart(item));
+        }
+        assert_eq!((held.lends_item(100), Text::count(&ours)), (None, holders));
+        // A list of values that are all of one kind settles, once, and for its one holder.
+        let plain = List::from(list(2, &items));
+        let other = plain.clone();
+        plain.settles();
+        assert!(!plain.is_of_numbers(), "somebody else has it");
+        drop(other);
+        plain.settles();
+        plain.settles();
+        assert_eq!(plain.is_of_numbers(), kind != 0);
+        assert_eq!(seen(&plain), shown(&items));
+    }
+    let mixed = List::from(list(2, &[Value::Int(1), Value::Float(Real::new(1.0))]));
+    mixed.settles();
+    assert!(!mixed.is_of_numbers());
+    assert_eq!(Text::count(&ours), 2);
 }
 
 /// Taking the first item out of a long list moves nothing, and a queue moves each item twice

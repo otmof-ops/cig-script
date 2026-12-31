@@ -178,7 +178,7 @@ impl Writer<'_> {
 
     fn list(&mut self, list: &List) -> Result<(), Diagnostic> {
         self.goes_into(List::address(list), list.is_open())?;
-        let list = list.borrow();
+        let list = list.items();
         let items: &[Value] = &list;
         self.out.push(b'[');
         if self.pretty {
@@ -339,7 +339,7 @@ impl Writer<'_> {
             let deep = self.deep;
             match &of {
                 Of::List(list) => {
-                    let items = list.borrow();
+                    let items = list.items();
                     while let Some(v) = items.get(at) {
                         self.part(&mut any);
                         at += 1;

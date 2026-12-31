@@ -14,7 +14,7 @@ We found it as we found the others of its kind: by asking of each thing that a s
 ## The decision
 
 1. **The list begins one further on.** The address of the first item goes on by one, the length and the room go down by one, and nothing is moved. An item in the front half is taken out the same way, behind the few in front of it.
-2. **How many places are free in front is said in the word at 40 of the list's block** ([0036](0036-a-list-and-a-map-are-one-block.md)). Its lowest byte says how many values the block has room for, at most 32, and the rest of it was empty. Whoever reads a list, writes to it or pushes goes by the address, the length and the room, machine code too. So nobody else has to know, and the interface stays as it is.
+2. **How many places are free in front is said in the last of them,** in the word right in front of the first item, and a bit in the list's state says that there are any ([0036](0036-a-list-and-a-map-are-one-block.md)). Whoever reads a list, writes to it or pushes goes by the address, the length and the room, machine code too. So nobody else has to know. (Until 2026-12-31 it was in the upper bytes of the word at 40, which lists need for something else now.)
 3. **Whoever wants the memory whole gets it from where it begins.** That's a list that grows, one whose memory is handed on, and one that goes. Two functions in `held.rs` know the way back, and nobody else asks.
 4. **A full list goes back to where its memory begins if at least half as many places are free there as it has items,** and takes a larger place otherwise. So a queue moves no more than two items for each that is taken out, however long it is, and its memory stays near what it holds.
 5. **`insert(0, x)` is the same thing the other way round.** It uses a place that is free in front. Where there is none, the list goes to the middle of its memory, which has room for at least half as many items more. So a list that's used at both ends finds free places at both.
@@ -40,7 +40,7 @@ Taking an item out in the middle still moves up to half of the others. A list is
 
 ## What was considered
 
-- **The number of free places in the first of them,** and a bit in the head that says there is one. It would work, but a value's place would hold something that is no value, and whoever frees a list would ask one thing more. The word at 40 had seven bytes to spare.
+- **The number of free places in one of them,** and a bit in the head that says there is one. A value's place holds something that is no value then, and whoever frees a list asks one thing more. So at first the number went into the word at 40, which had seven bytes to spare. Since 2026-12-31 lists need that word, and it's done this way: what is asked more is a bit in a word that is read anyway.
 - **A ring,** where the list's end goes on at the beginning of its memory. Nothing would ever be moved. But then an item isn't at the first one's address and so many places on, and everybody who reads a list would pay for that, machine code in each loop.
 - **All the free places in front when somebody puts something there.** It was built that way first. A list with room for exactly half as many items more went to and fro: `insert(0, x)`, two `remove(0)` and a `push`, over and over, moved all of it twice for each four calls. No test had seen it. It was found by reading, and now a test runs every order of two calls that put one in and two that take one out, over seven sizes of memory.
 
@@ -54,4 +54,4 @@ Taking an item out in the middle still moves up to half of the others. A list is
 
 ## What would undo it
 
-Somebody who has to find a list's memory by its items alone. There's no way to it but the word at 40.
+Somebody who has to find a list's memory by its items alone. There's no way to it but the bit in its state and the word in front of the first item.

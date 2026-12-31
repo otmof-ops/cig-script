@@ -118,15 +118,15 @@ fn action_arg(a: &[Value], i: usize, name: &str, s: Span) -> Result<Action, Diag
             ("boxed", v) => act.boxed = v.truthy(),
             ("network", Value::Str(n)) if n.as_ref() == "none" => act.network = Some(Network::None),
             ("network", Value::List(hosts)) => {
-                let hs: Vec<String> = hosts.borrow().iter().map(Value::display).collect();
+                let hs: Vec<String> = hosts.items().iter().map(Value::display).collect();
                 act.network = Some(Network::Hosts(hs));
             }
             ("args", Value::List(items)) => {
-                act.argv = Some(items.borrow().iter().map(Value::display).collect());
+                act.argv = Some(items.items().iter().map(Value::display).collect());
             }
             ("agent", Value::Str(n)) => act.agent = Some(n.to_string()),
             ("roots", Value::List(items)) => {
-                for r in items.borrow().iter() {
+                for r in items.items().iter() {
                     let p = std::path::PathBuf::from(r.display());
                     let abs = if p.is_absolute() {
                         p
@@ -204,8 +204,8 @@ fn opts_arg(a: &[Value], i: usize, name: &str, s: Span) -> Result<Opts, Diagnost
                 };
                 for (n, ver) in tm.borrow().iter() {
                     let (version, build) = match ver {
-                        Value::List(l) if l.borrow().len() == 2 => {
-                            let l = l.borrow();
+                        Value::List(l) if l.len() == 2 => {
+                            let l = l.items();
                             (l[0].display(), l[1].display())
                         }
                         other => (other.display(), String::new()),

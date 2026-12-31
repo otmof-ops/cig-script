@@ -20,6 +20,16 @@
 //! with `mprotect`: no page is ever both writable and executable. Only
 //! the code is mapped; the tables and the footer are read as data.
 //!
+//! **A program's code comes a piece at a time**, on Linux. A large
+//! program has megabytes of it, and a run enters a few functions. So
+//! [`Mapped::room_for`] sets aside the addresses for all of it, with nothing
+//! behind them: they can be neither read nor run. [`Mapped::arm_in_pieces`] is
+//! told who can say of a piece that it's right. And [`Code::brings`] fetches a
+//! body: it reads the pieces the body lies in, has them checked, maps them
+//! from the file, read and execute, and compares the mapping with the bytes
+//! that were checked. Until then the body can't be entered. So every byte that
+//! is mapped was checked first, as where all are mapped at once.
+//!
 //! **Code that lies in no file of its own.** A program's code is mapped
 //! from the file the program runs. Code kept anywhere else (an entry of
 //! the tin's native cache, a file that can be written after it was
@@ -37,6 +47,7 @@
 use crate::format::{Arch, Tables, MAX_ARGS};
 use crate::frames::{self, Frame};
 use crate::{layout, value, Context};
+use core::cell::Cell;
 
 // ----- the convention ---------------------------------------------------
 
@@ -520,6 +531,11 @@ pub struct Helpers {
     /// runs. How much room it gets is the runtime's to say. A list that grows by an item at a
     /// time isn't moved for each.
     ///
+    /// **A list keeps its kind.** The room is for an item as those are that it has: a value, a
+    /// whole number, a float or a bool that lies as such ([`mod@block`](crate::block)). So a body
+    /// asks this for a list with one item at least, and puts one of the same kind there. The
+    /// first item of a list, and one of another kind, go by way of [`Helpers::push`].
+    ///
     /// This one asks nothing of the frame either, and runs none of a script's code. A panic in
     /// it ends the process, since what it gives is an address that the body writes to.
     pub make_room: native!(fn(ctx: *mut Context, list: u64) -> u64),
@@ -542,6 +558,36 @@ pub struct Helpers {
     /// panic in it ends the process, since what it gives is an address that the body reads and
     /// writes.
     pub new_function: native!(fn(ctx: *mut Context, which: u32, n: u32, at: u64) -> u64),
+    /// Offset 208. `item_of(ctx, list, index)`: the item of the list whose block is at `list` at the
+    /// place `index`, however its items lie: its tag, and its word. An index below zero counts from
+    /// the end, as a script's does. [`layout::NO_ITEM`] in the tag's place where there is no such
+    /// item.
+    ///
+    /// **The value is lent.** No holder is counted for it: it's the list's for as long as nobody
+    /// changes that.
+    ///
+    /// The list stays as it is, whatever kind it has. This one asks nothing of the frame either,
+    /// lets go of nothing and runs none of a script's code.
+    pub item_of: native!(fn(ctx: *mut Context, list: u64, index: i64) -> Gave),
+    /// Offset 216. `new_flat(ctx, kind, room)`: a new list as [`Helpers::new_list`] makes one, whose
+    /// memory is for `room` items of a kind that lies as such: [`block::INTS`](crate::block::INTS),
+    /// [`block::FLOATS`](crate::block::FLOATS) or [`block::BOOLS`](crate::block::BOOLS). All of its
+    /// lengths are zero. The body writes the items from the first on and then the length of their
+    /// kind, before anything else of the runtime is asked.
+    ///
+    /// Any other `kind` gives a list of values. A panic in it ends the process, as in `new_list`.
+    pub new_flat: native!(fn(ctx: *mut Context, kind: u32, room: u32) -> u64),
+    /// Offset 224. `settles(ctx, list)`: the list whose block is at `list` has its items as such
+    /// from here on, if they lie in it as values and are all whole numbers, all floats or all bools.
+    /// Any other stays as it is. It's for a list that the body made and has filled, whose items it
+    /// didn't know when it was compiled: then the rule for how a list is made is the same as
+    /// anywhere else.
+    ///
+    /// The body is its one holder, and nobody else has seen it. What the body knew of where its
+    /// items lie, and of how many there are, isn't so any more.
+    ///
+    /// This one asks nothing of the frame either, and runs none of a script's code.
+    pub settles: native!(fn(ctx: *mut Context, list: u64)),
 }
 
 /// What [`Helpers::look`] found, as it answers.
@@ -602,6 +648,9 @@ const _: () = {
     assert!(core::mem::offset_of!(Helpers, at_key) == layout::HELPERS_AT_KEY);
     assert!(core::mem::offset_of!(Helpers, make_room) == layout::HELPERS_MAKE_ROOM);
     assert!(core::mem::offset_of!(Helpers, new_function) == layout::HELPERS_NEW_FUNCTION);
+    assert!(core::mem::offset_of!(Helpers, item_of) == layout::HELPERS_ITEM_OF);
+    assert!(core::mem::offset_of!(Helpers, new_flat) == layout::HELPERS_NEW_FLAT);
+    assert!(core::mem::offset_of!(Helpers, settles) == layout::HELPERS_SETTLES);
 
     // Every helper by name, with no `..`, as the context's fields are.
     const _: fn(&Helpers) = |it| {
@@ -632,6 +681,9 @@ const _: () = {
             at_key: _,
             make_room: _,
             new_function: _,
+            item_of: _,
+            new_flat: _,
+            settles: _,
         } = it;
     };
 };
@@ -913,11 +965,24 @@ pub trait Host {
     fn at_key(_how: ByKey, _map: &Self::Value, _key: &Self::Value) -> Lies<Self::Value> {
         Lies::AnotherWay
     }
-    /// The list `list` has room for one item more: the address where its items lie
+    /// The list `list` has room for one item more of its own kind: the address where its items lie
     /// ([`Helpers::make_room`]).
     fn make_room(_list: &Self::Value) -> u64 {
         none_to_give("room in a list")
     }
+    /// The tag and the word of the item of `list` at the place `index`, which stays the list's
+    /// ([`Helpers::item_of`]). `None` where there is no such item.
+    fn item_of(_list: &Self::Value, _index: i64) -> Option<(u8, u64)> {
+        None
+    }
+    /// The address of a new list's block whose memory is for `room` items of this kind
+    /// ([`Helpers::new_flat`]).
+    fn new_flat(_kind: u16, room: u32) -> u64 {
+        Self::new_list(room)
+    }
+    /// `list`, which nobody else holds, has its items as such if it can
+    /// ([`Helpers::settles`]).
+    fn settles(_list: &Self::Value) {}
     /// A new value of the program's function `which` over what the body `laid` down for it
     /// ([`Helpers::new_function`]). The host stands where it stood: nothing of a frame is looked at.
     fn new_function(
@@ -1042,6 +1107,22 @@ impl Mapped {
     /// them.
     pub fn map(file: &std::fs::File, offset: u64, len: usize) -> Result<Mapped, MapError> {
         sys::Inner::map(file, offset, len).map(|inner| Mapped { inner })
+    }
+
+    /// The addresses for the `len` bytes of code that lie in `file` from `offset`
+    /// on, and nothing behind them: none can be read, written or run. What lies there
+    /// comes a piece at a time ([`Mapped::arm_in_pieces`], [`Code::brings`]).
+    ///
+    /// The offset, the length and the file are looked at as [`Mapped::map`] does.
+    /// [`MapError::Unsupported`] on a target that maps no file's code.
+    pub fn room_for(
+        file: std::fs::File,
+        offset: u64,
+        len: usize,
+    ) -> Result<(Mapped, InFile), MapError> {
+        let (inner, page) = sys::Inner::room_for(&file, offset, len)?;
+        let lies = InFile { file, offset, page };
+        Ok((Mapped { inner }, lies))
     }
 
     /// Map `bytes`, code that lies in no file of its own (an entry of
@@ -1178,11 +1259,67 @@ impl Mapped {
         }
         // SAFETY: the caller vouched that the file does not change under
         // the mapping, which is what reading it needs.
-        if !unsafe { self.inner.holds(code) } {
+        if !unsafe { self.inner.holds(0, code) } {
             return Err(MapError::Mismatch(
                 "the mapping does not hold the code that was read",
             ));
         }
+        // Windows is told where the frames of the code are once the code
+        // is known to be the code that was checked.
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        self.inner.tell()?;
+        self.armed(tables, None)
+    }
+
+    /// Make the code callable whose addresses [`Mapped::room_for`] set aside, a piece
+    /// at a time: `lies` is what it gave beside them. A piece is `piece` bytes long, a
+    /// power of two, or what is left at the end. `is_right` is asked with whole pieces,
+    /// one or several that lie side by side: how far the first lies from the code's
+    /// first byte, and their bytes.
+    ///
+    /// Nothing is read here. No body can be entered before [`Code::brings`] has
+    /// brought it, and no entry before [`Code::brings_the_entries`]. The tables are
+    /// looked at as [`Mapped::arm`] does.
+    ///
+    /// # Safety
+    ///
+    /// The caller vouches for what [`Mapped::arm`] asks: that the file does not change
+    /// for as long as the [`Code`] is there, and that the bytes of which `is_right` says
+    /// yes are the code generator's, with `tables` the tables of the same section.
+    pub unsafe fn arm_in_pieces(
+        self,
+        lies: InFile,
+        tables: &Tables,
+        piece: usize,
+        is_right: IsRight,
+    ) -> Result<Code, MapError> {
+        if Arch::host() != Some(tables.arch) {
+            return Err(MapError::Mismatch("the code is for another machine"));
+        }
+        if tables.code_len as usize != self.inner.len() {
+            return Err(MapError::Mismatch("the mapping is not as long as the code"));
+        }
+        if !piece.is_power_of_two() {
+            return Err(MapError::Mismatch("a piece of the code has an odd length"));
+        }
+        // As long as a body has none, its code isn't there.
+        if tables.bodies.iter().any(|b| b.resumes.is_empty()) {
+            return Err(MapError::Mismatch("a body has no place to enter it"));
+        }
+        // What is mapped is mapped by the page.
+        let unit = piece.max(lies.page);
+        let units = self.inner.len().div_ceil(unit);
+        let late = Late {
+            lies,
+            unit,
+            there: (0..units).map(|_| Cell::new(false)).collect(),
+            is_right,
+        };
+        self.armed(tables, Some(late))
+    }
+
+    /// The code with its entries and its bodies, each held to where the code is.
+    fn armed(self, tables: &Tables, late: Option<Late>) -> Result<Code, MapError> {
         let align = tables.arch.code_align();
         let mut entries = Vec::with_capacity(tables.entries.len());
         for e in &tables.entries {
@@ -1215,21 +1352,45 @@ impl Mapped {
                     "a body is not on an instruction boundary",
                 ));
             }
+            let resumes = u32::try_from(b.resumes.len()).unwrap_or(u32::MAX);
             bodies.push(ArmedBody {
                 offset: b.offset,
-                resumes: u32::try_from(b.resumes.len()).unwrap_or(u32::MAX),
+                resumes: Cell::new(if late.is_some() { 0 } else { resumes }),
+                all: resumes,
             });
         }
-        // Windows is told where the frames of the code are once the code
-        // is known to be the code that was checked.
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        self.inner.tell()?;
+        let entries_are_there = Cell::new(late.is_none());
         Ok(Code {
             inner: self.inner,
             entries,
             bodies,
+            entries_are_there,
+            late,
         })
     }
+}
+
+/// Where code lies that comes a piece at a time ([`Mapped::room_for`]).
+pub struct InFile {
+    file: std::fs::File,
+    /// Where its first byte is in the file.
+    offset: u64,
+    /// How long a page of this system is.
+    page: usize,
+}
+
+/// Who says of whole pieces of the code whether they are right
+/// ([`Mapped::arm_in_pieces`]).
+pub type IsRight = Box<dyn Fn(usize, &[u8]) -> bool>;
+
+/// The pieces of a code that comes one at a time, and which of them are there.
+struct Late {
+    lies: InFile,
+    /// How much is brought at once: a piece, or a page where that is longer.
+    unit: usize,
+    /// For each such stretch, whether it's mapped.
+    there: Box<[Cell<bool>]>,
+    is_right: IsRight,
 }
 
 /// A call of the system's that was refused, with the system's error:
@@ -1415,6 +1576,9 @@ macro_rules! helpers_of {
             at_key: glue::at_key_c::<$host>,
             make_room: glue::make_room_c::<$host>,
             new_function: glue::new_function_c::<$host>,
+            item_of: glue::item_of_c::<$host>,
+            new_flat: glue::new_flat_c::<$host>,
+            settles: glue::settles_c::<$host>,
         }
     };
 }
@@ -1435,10 +1599,21 @@ struct Armed {
 
 /// What `enter` needs of a body: where its code starts and how many
 /// resume points it has.
-#[derive(Clone, Copy)]
 struct ArmedBody {
     offset: u32,
-    resumes: u32,
+    /// None as long as its code isn't there ([`Code::brings`]): then it can't be
+    /// entered at any.
+    resumes: Cell<u32>,
+    /// What its tables say.
+    all: u32,
+}
+
+impl ArmedBody {
+    /// Its code is there.
+    #[inline(always)]
+    fn is_there(&self) -> bool {
+        self.resumes.get() == self.all
+    }
 }
 
 /// A section's code, callable: a mapping its caller vouched for
@@ -1447,6 +1622,10 @@ pub struct Code {
     inner: sys::Inner,
     entries: Vec<Armed>,
     bodies: Vec<ArmedBody>,
+    /// The entries' code is there ([`Code::brings_the_entries`]).
+    entries_are_there: Cell<bool>,
+    /// What comes a piece at a time. `None` where all of the code is there.
+    late: Option<Late>,
 }
 
 impl Code {
@@ -1465,21 +1644,102 @@ impl Code {
         self.bodies.len()
     }
 
+    /// Have body `body`'s code here: done already, but where the code comes a piece at a
+    /// time ([`Mapped::arm_in_pieces`]). There the pieces it lies in are read, checked and
+    /// mapped, those that aren't yet. What a body needs of the code reaches to where the
+    /// next one begins.
+    ///
+    /// On an error the body can't be entered, and nothing is mapped that wasn't checked.
+    /// Another body that was brought before stays.
+    pub fn brings(&self, body: usize) -> Result<(), MapError> {
+        let Some(b) = self.bodies.get(body) else {
+            return Err(MapError::Mismatch("there is no such body"));
+        };
+        if !b.is_there() {
+            let behind = self.bodies.iter().map(|other| other.offset);
+            let next = behind.filter(|at| *at > b.offset).min();
+            self.brings_from(b.offset as usize, next)?;
+            b.resumes.set(b.all);
+        }
+        Ok(())
+    }
+
+    /// The same for the entries, which lie in front of all bodies and call one another.
+    pub fn brings_the_entries(&self) -> Result<(), MapError> {
+        if !self.entries_are_there.get() {
+            self.brings_from(0, self.bodies.iter().map(|b| b.offset).min())?;
+            self.entries_are_there.set(true);
+        }
+        Ok(())
+    }
+
+    /// The pieces from the one that has the byte `from` up to the one before `to`, or to the
+    /// last one there is.
+    fn brings_from(&self, from: usize, to: Option<u32>) -> Result<(), MapError> {
+        let Some(late) = &self.late else {
+            return Ok(());
+        };
+        let len = self.inner.len();
+        let to = to.map_or(len, |to| to as usize).min(len);
+        let mut units = from / late.unit..to.div_ceil(late.unit);
+        let is_there = |unit: usize| late.there.get(unit).is_none_or(Cell::get);
+        // Those that lie side by side and are missing, all at once.
+        while let Some(first) = units.find(|unit| !is_there(*unit)) {
+            let more = units.clone().take_while(|unit| !is_there(*unit)).count();
+            let last = first + more;
+            let (at, end) = (first * late.unit, ((last + 1) * late.unit).min(len));
+            self.brings_these(late, at, end - at)?;
+            late.there
+                .iter()
+                .take(last + 1)
+                .skip(first)
+                .for_each(|there| there.set(true));
+        }
+        Ok(())
+    }
+
+    /// `len` bytes from the byte `at` on, whole pieces: read, checked, mapped, and the
+    /// mapping compared with what was checked.
+    fn brings_these(&self, late: &Late, at: usize, len: usize) -> Result<(), MapError> {
+        let InFile { file, offset, .. } = &late.lies;
+        let bytes = sys::read_at(file, *offset + at as u64, len).map_err(MapError::Refused)?;
+        if !(late.is_right)(at, &bytes) {
+            return Err(MapError::Mismatch(
+                "a piece of the code is not as it was made",
+            ));
+        }
+        self.inner.maps(file, *offset + at as u64, at, len)?;
+        // SAFETY: these bytes were mapped just now, and whoever armed the code vouched that
+        // the file does not change under the mapping.
+        if !unsafe { self.inner.holds(at, &bytes) } {
+            self.inner.takes_back(at, len);
+            return Err(MapError::Mismatch(
+                "the mapping does not hold the code that was read",
+            ));
+        }
+        Ok(())
+    }
+
     /// Where body `body`'s first instruction is: what a machine says of it to
     /// machine code that may enter it by itself
     /// ([`Callee::code`](crate::frames::Callee::code)). The address holds for as
-    /// long as this does.
+    /// long as this does. `None` for a body whose code isn't there
+    /// ([`Code::brings`]).
     pub fn address(&self, body: usize) -> Option<*const u8> {
-        let b = self.bodies.get(body)?;
+        let b = self.bodies.get(body).filter(|b| b.is_there())?;
         Some(self.inner.address(b.offset))
     }
 
     /// Where typed entry `entry`'s first instruction is: what a machine says of
     /// it to machine code that may call it by itself
     /// ([`Functions::open_entry`](crate::frames::Functions::open_entry)). The
-    /// address holds for as long as this does.
+    /// address holds for as long as this does. `None` as long as the entries' code isn't
+    /// there ([`Code::brings_the_entries`]).
     pub fn entry_address(&self, entry: usize) -> Option<*const u8> {
         let e = self.entries.get(entry)?;
+        if !self.entries_are_there.get() {
+            return None;
+        }
         Some(self.inner.address(e.offset))
     }
 
@@ -1493,7 +1753,7 @@ impl Code {
     /// [`MAX_FRAME`](crate::MAX_FRAME) bytes a call.
     pub fn call(&self, entry: usize, ctx: &mut Context, args: &[u64]) -> Option<(u32, u64)> {
         let e = *self.entries.get(entry)?;
-        if args.len() != usize::from(e.args) {
+        if args.len() != usize::from(e.args) || !self.entries_are_there.get() {
             return None;
         }
         // SAFETY: `e.offset` is an entry of the tables this mapping was
@@ -1523,7 +1783,8 @@ impl Code {
         host: &mut H,
     ) -> Option<Stop> {
         let b = self.bodies.get(body)?;
-        if at >= b.resumes {
+        // One that isn't there has none.
+        if at >= b.resumes.get() {
             return None;
         }
         // SAFETY: `b.offset` is a body of the tables this mapping was
@@ -1554,7 +1815,7 @@ impl Code {
         ctx: &mut Context,
         host: &mut H,
     ) -> Option<u64> {
-        let b = self.bodies.get(body)?;
+        let b = self.bodies.get(body).filter(|b| b.is_there())?;
         if !value::is_laid_out::<H::Value>() {
             return None;
         }
@@ -1604,7 +1865,7 @@ impl Code {
         host: &mut H,
     ) -> Option<u64> {
         let can_be = value::is_laid_out::<H::Value>() && !ctx.top.is_null();
-        let Some(b) = self.bodies.get(body).filter(|_| can_be) else {
+        let Some(b) = self.bodies.get(body).filter(|b| can_be && b.is_there()) else {
             return Some(layout::REFUSED);
         };
         // SAFETY: `b.offset` is a body of the tables this mapping was armed
@@ -1834,7 +2095,7 @@ mod glue {
 
     use super::{ByKey, Came, Compare, Gave, Host, Item, LaidDown, Lies, Stop};
     use crate::frames::HERE;
-    use crate::{layout, value, Context};
+    use crate::{block, layout, value, Context};
     use core::mem::{align_of, size_of};
     use std::any::Any;
     use std::cell::{Cell, RefCell};
@@ -2308,6 +2569,59 @@ mod glue {
     }
 
     native! {
+        /// The glue for `Host::item_of`.
+        pub(super) unsafe fn item_of_c<H: Host>(_ctx: *mut Context, list: u64, index: i64) -> Gave {
+            let mut gave = Gave {
+                what: layout::NO_ITEM,
+                word: 0,
+            };
+            // As in `let_go_c`: no body knows the values of such a host.
+            if !value::is_laid_out::<H::Value>() {
+                return gave;
+            }
+            let list = Given::of(u32::from(value::LIST), list);
+            by_itself(|| {
+                // SAFETY: as in `compares_c`: a list that somebody holds for as long as this
+                // runs. The host is lent it, and it is not dropped here.
+                let list = unsafe { &*core::ptr::from_ref(&list).cast::<H::Value>() };
+                if let Some((tag, word)) = H::item_of(list, index) {
+                    gave = Gave {
+                        what: u64::from(tag),
+                        word,
+                    };
+                }
+            });
+            gave
+        }
+    }
+
+    native! {
+        /// The glue for `Host::new_flat`.
+        pub(super) unsafe fn new_flat_c<H: Host>(
+            _ctx: *mut Context,
+            kind: u32,
+            room: u32,
+        ) -> u64 {
+            an_address(|| H::new_flat(kind as u16 & block::KIND_BITS, room))
+        }
+    }
+
+    native! {
+        /// The glue for `Host::settles`.
+        pub(super) unsafe fn settles_c<H: Host>(_ctx: *mut Context, list: u64) {
+            // As in `let_go_c`: no body knows the values of such a host.
+            if !value::is_laid_out::<H::Value>() {
+                return;
+            }
+            let list = Given::of(u32::from(value::LIST), list);
+            by_itself(|| {
+                // SAFETY: as in `make_room_c`.
+                H::settles(unsafe { &*core::ptr::from_ref(&list).cast::<H::Value>() });
+            });
+        }
+    }
+
+    native! {
         /// The glue for `Host::new_function`.
         pub(super) unsafe fn new_function_c<H: Host>(
             ctx: *mut Context,
@@ -2457,6 +2771,46 @@ mod glue {
     }
 }
 
+/// What a system's part has that maps no file's code: [`Mapped::room_for`] is refused, and
+/// nothing else of this is ever asked.
+#[cfg(not(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+)))]
+macro_rules! maps_no_file {
+    () => {
+        pub(super) fn read_at(
+            _file: &std::fs::File,
+            _at: u64,
+            _len: usize,
+        ) -> std::io::Result<Vec<u8>> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+
+        impl Inner {
+            pub(super) fn room_for(
+                _file: &std::fs::File,
+                _offset: u64,
+                _len: usize,
+            ) -> Result<(Inner, usize), MapError> {
+                Err(MapError::Unsupported)
+            }
+
+            pub(super) fn maps(
+                &self,
+                _file: &std::fs::File,
+                _offset: u64,
+                _at: usize,
+                _len: usize,
+            ) -> Result<(), MapError> {
+                Err(MapError::Unsupported)
+            }
+
+            pub(super) fn takes_back(&self, _at: usize, _len: usize) {}
+        }
+    };
+}
+
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -2558,35 +2912,53 @@ mod sys {
         len: usize,
     }
 
+    /// `len` bytes of `file` from `at` on.
+    pub(super) fn read_at(file: &std::fs::File, at: u64, len: usize) -> std::io::Result<Vec<u8>> {
+        let mut bytes = vec![0; len];
+        std::os::unix::fs::FileExt::read_exact_at(file, &mut bytes, at)?;
+        Ok(bytes)
+    }
+
+    /// Whether `len` bytes from `offset` on lie inside of `file` and can be mapped: where
+    /// they start, and how long a page is.
+    fn lies_in(
+        file: &std::fs::File,
+        offset: u64,
+        len: usize,
+    ) -> Result<(libc::off_t, u64), MapError> {
+        if len == 0 {
+            return Err(MapError::Empty);
+        }
+        // SAFETY: `sysconf` only reads a constant of the system.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        // A system that does not say is taken at the smallest page
+        // there is: `mmap` itself refuses an offset its real page
+        // size does not divide.
+        let page = u64::try_from(page).ok().filter(|p| *p > 0).unwrap_or(4096);
+        if offset % page != 0 {
+            return Err(MapError::NotPageAligned { offset, page });
+        }
+        let file_len = file.metadata().map_err(MapError::Refused)?.len();
+        let past = || MapError::PastEnd {
+            offset,
+            len: len as u64,
+            file_len,
+        };
+        match offset.checked_add(len as u64) {
+            Some(end) if end <= file_len => {}
+            _ => return Err(past()),
+        }
+        let start = libc::off_t::try_from(offset).map_err(|_| past())?;
+        Ok((start, page))
+    }
+
     impl Inner {
         pub(super) fn map(
             file: &std::fs::File,
             offset: u64,
             len: usize,
         ) -> Result<Inner, MapError> {
-            if len == 0 {
-                return Err(MapError::Empty);
-            }
-            // SAFETY: `sysconf` only reads a constant of the system.
-            let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-            // A system that does not say is taken at the smallest page
-            // there is: `mmap` itself refuses an offset its real page
-            // size does not divide.
-            let page = u64::try_from(page).ok().filter(|p| *p > 0).unwrap_or(4096);
-            if offset % page != 0 {
-                return Err(MapError::NotPageAligned { offset, page });
-            }
-            let file_len = file.metadata().map_err(MapError::Refused)?.len();
-            let past = || MapError::PastEnd {
-                offset,
-                len: len as u64,
-                file_len,
-            };
-            match offset.checked_add(len as u64) {
-                Some(end) if end <= file_len => {}
-                _ => return Err(past()),
-            }
-            let start = libc::off_t::try_from(offset).map_err(|_| past())?;
+            let (start, _) = lies_in(file, offset, len)?;
             // SAFETY: a new mapping at an address the system picks
             // (`addr` null), of `len` (not zero) bytes of an open file
             // from an offset inside it; read and execute, never
@@ -2614,17 +2986,112 @@ mod sys {
             self.len
         }
 
-        /// The mapping holds exactly `bytes`.
+        /// Addresses for `len` bytes with nothing behind them, for code that lies in
+        /// `file` from `offset` on; and how long a page is.
+        pub(super) fn room_for(
+            file: &std::fs::File,
+            offset: u64,
+            len: usize,
+        ) -> Result<(Inner, usize), MapError> {
+            let (_, page) = lies_in(file, offset, len)?;
+            // SAFETY: a new mapping at an address the system picks (`addr` null), of
+            // `len` (not zero) bytes of no file, which nobody can read, write or run.
+            // Failure is `MAP_FAILED`, tested before the pointer is used.
+            let ptr = unsafe {
+                libc::mmap(
+                    core::ptr::null_mut(),
+                    len,
+                    libc::PROT_NONE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                    -1,
+                    0,
+                )
+            };
+            if ptr == libc::MAP_FAILED {
+                return Err(MapError::Refused(std::io::Error::last_os_error()));
+            }
+            Ok((Inner { ptr, len }, page as usize))
+        }
+
+        /// Map `len` bytes of `file` from `offset` on, read and execute, over the addresses
+        /// from `at` on that [`Inner::room_for`] set aside.
+        pub(super) fn maps(
+            &self,
+            file: &std::fs::File,
+            offset: u64,
+            at: usize,
+            len: usize,
+        ) -> Result<(), MapError> {
+            let (start, page) = lies_in(file, offset, len)?;
+            self.has(at, len, page)?;
+            // SAFETY: `at..at + len` are addresses of `self` (tested above), whole pages up
+            // to its end, so what is replaced is this mapping's own. Nothing refers to
+            // what was there: a body can't be entered and an address isn't given out
+            // before its pieces are here. The new pages are a view of an open file from an
+            // offset inside of it, read and execute, never writable, private.
+            let ptr = unsafe {
+                libc::mmap(
+                    self.ptr.cast::<u8>().add(at).cast(),
+                    len,
+                    libc::PROT_READ | libc::PROT_EXEC,
+                    libc::MAP_PRIVATE | libc::MAP_FIXED,
+                    file.as_raw_fd(),
+                    start,
+                )
+            };
+            match ptr == libc::MAP_FAILED {
+                true => Err(MapError::Refused(std::io::Error::last_os_error())),
+                false => Ok(()),
+            }
+        }
+
+        /// What [`Inner::maps`] put there goes again: the addresses stay, with nothing
+        /// behind them.
+        pub(super) fn takes_back(&self, at: usize, len: usize) {
+            if self.has(at, len, 1).is_err() {
+                return;
+            }
+            // SAFETY: as in `maps`, and nobody was told of what is there. A failure leaves
+            // it mapped, with nobody told.
+            unsafe {
+                libc::mmap(
+                    self.ptr.cast::<u8>().add(at).cast(),
+                    len,
+                    libc::PROT_NONE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED,
+                    -1,
+                    0,
+                );
+            }
+        }
+
+        /// `at` begins a page, and the `len` bytes from there on lie in the mapping: whole
+        /// pages, or up to its end.
+        fn has(&self, at: usize, len: usize, page: u64) -> Result<(), MapError> {
+            let page = page as usize;
+            let to = at.checked_add(len).filter(|to| *to <= self.len);
+            match to.is_some_and(|to| to % page == 0 || to == self.len) && at % page == 0 {
+                true => Ok(()),
+                false => Err(MapError::Mismatch("a piece of the code is no whole page")),
+            }
+        }
+
+        /// The mapping holds exactly `bytes` from the byte `at` on, up to its end or for as
+        /// many as they are.
         ///
         /// # Safety
         ///
-        /// The file is not written or shortened under the mapping while
-        /// this runs.
-        pub(super) unsafe fn holds(&self, bytes: &[u8]) -> bool {
-            // SAFETY: `ptr` is the start of `len` mapped, readable
-            // bytes, alive as long as `self`; the caller vouched that
-            // they do not change while they are read.
-            let mapped = unsafe { core::slice::from_raw_parts(self.ptr.cast::<u8>(), self.len) };
+        /// Those pages can be read, and the file is not written or shortened under the
+        /// mapping while this runs.
+        pub(super) unsafe fn holds(&self, at: usize, bytes: &[u8]) -> bool {
+            if at.checked_add(bytes.len()).is_none_or(|to| to > self.len) {
+                return false;
+            }
+            // SAFETY: `ptr` is the start of `len` mapped bytes, alive as long as `self`,
+            // and these lie among them; the caller vouched that they can be read and do
+            // not change while they are read.
+            let mapped =
+                unsafe { core::slice::from_raw_parts(self.ptr.cast::<u8>().add(at), bytes.len()) };
             super::same(mapped, bytes)
         }
 
@@ -2722,6 +3189,8 @@ mod sys {
     use core::cell::Cell;
     use core::ffi::c_void;
     use core::ptr::null;
+
+    maps_no_file!();
 
     type Handle = *mut c_void;
 
@@ -3035,17 +3504,21 @@ mod sys {
             Ok(())
         }
 
-        /// The mapping holds exactly `bytes`.
+        /// The mapping holds exactly `bytes` from the byte `from` on, up to its end or for
+        /// as many as they are.
         ///
         /// # Safety
         ///
         /// Nothing: the view cannot change. It is `unsafe` as the other
         /// systems' is, whose file can.
-        pub(super) unsafe fn holds(&self, bytes: &[u8]) -> bool {
+        pub(super) unsafe fn holds(&self, from: usize, bytes: &[u8]) -> bool {
             // SAFETY: `at` is the start of at least `len` mapped,
             // readable bytes, alive as long as `self`.
             let mapped = unsafe { core::slice::from_raw_parts(self.at.cast::<u8>(), self.len) };
-            super::same(mapped, bytes)
+            let these = from
+                .checked_add(bytes.len())
+                .and_then(|to| mapped.get(from..to));
+            these.is_some_and(|these| super::same(these, bytes))
         }
 
         /// Call the function at `offset`.
@@ -3153,6 +3626,8 @@ mod sys {
     use super::{refused_at, resumed, BodyFn, MapError};
     use crate::Context;
     use core::ffi::c_void;
+
+    maps_no_file!();
 
     // The C library's and the kernel's own, as their headers have them
     // for a 64-bit process.
@@ -3342,17 +3817,21 @@ mod sys {
             self.len
         }
 
-        /// The mapping holds exactly `bytes`.
+        /// The mapping holds exactly `bytes` from the byte `from` on, up to its end or for
+        /// as many as they are.
         ///
         /// # Safety
         ///
         /// Nothing: the memory cannot change. It is `unsafe` as Linux's
         /// is, whose file can.
-        pub(super) unsafe fn holds(&self, bytes: &[u8]) -> bool {
+        pub(super) unsafe fn holds(&self, from: usize, bytes: &[u8]) -> bool {
             // SAFETY: `at` is the start of at least `len` mapped,
             // readable bytes, alive as long as `self`.
             let mapped = unsafe { core::slice::from_raw_parts(self.at.cast::<u8>(), self.len) };
-            super::same(mapped, bytes)
+            let these = from
+                .checked_add(bytes.len())
+                .and_then(|to| mapped.get(from..to));
+            these.is_some_and(|these| super::same(these, bytes))
         }
 
         /// Call the function at `offset`.
@@ -3455,7 +3934,10 @@ mod sys {
     //! compare or call.
 
     use super::MapError;
+
     use crate::Context;
+
+    maps_no_file!();
 
     /// There is no memory file to seal where nothing could map it.
     pub(super) fn sealed(_bytes: &[u8]) -> Result<std::fs::File, MapError> {
@@ -3482,7 +3964,7 @@ mod sys {
             match *self {}
         }
 
-        pub(super) unsafe fn holds(&self, _bytes: &[u8]) -> bool {
+        pub(super) unsafe fn holds(&self, _from: usize, _bytes: &[u8]) -> bool {
             match *self {}
         }
 

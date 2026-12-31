@@ -3,10 +3,11 @@
 
 //! Methods on strings, lists and maps. Argument 0 is always the receiver.
 
-use super::order::compare;
+use super::order::{compare, floats};
 use super::pieces;
 use super::{alone, b};
 use crate::diagnostics::{runtime, type_error, Diagnostic};
+use crate::held::Look;
 use crate::interp::Interp;
 use crate::shape::Entries;
 use crate::syntax::span::Span;
@@ -14,7 +15,7 @@ use crate::value::{
     expect_func, expect_int, expect_key, expect_list, expect_map, expect_str, expect_text, Builtin,
     Effect, List, Text, Value,
 };
-use crate::vm::{Items, Makes, Walk};
+use crate::vm::{Items, Made, Makes, Walk};
 
 pub static STR: &[Builtin] = &[
     alone("string.len", 1, Some(1), s_len),
@@ -394,33 +395,32 @@ fn slice_bounds(
 // ----- lists -------------------------------------------------------------------
 
 fn l_len(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::Int(
-        expect_list(a, 0, "len", s)?.borrow().len() as i64
-    ))
+    Ok(Value::Int(expect_list(a, 0, "len", s)?.len() as i64))
 }
 fn l_is_empty(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::bool(
-        expect_list(a, 0, "is_empty", s)?.borrow().is_empty(),
-    ))
+    Ok(Value::bool(expect_list(a, 0, "is_empty", s)?.is_empty()))
 }
 fn l_push(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "push", s)?;
-    let mut items = list.borrow_mut();
     for item in &a[1..] {
-        items.push(item.copy());
+        if let Err(item) = list.push_item(item.copy()) {
+            list.borrow_mut().push(item);
+        }
     }
-    drop(items);
     Ok(a[0].clone())
 }
 fn l_pop(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "pop", s)?;
-    let v = list.borrow_mut().pop();
+    let v = match list.pop_item() {
+        Ok(v) => v,
+        Err(_) => list.borrow_mut().pop(),
+    };
     Ok(v.unwrap_or(Value::Null))
 }
 fn l_insert(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "insert", s)?;
     let i = expect_int(a, 1, "insert", s)?;
-    let len = list.borrow().len();
+    let len = list.len();
     let pos = if i == len as i64 {
         len
     } else {
@@ -431,73 +431,100 @@ fn l_insert(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
             .at(s)
         })?
     };
-    list.borrow_mut().insert(pos, a[2].clone());
+    if !list.insert_item(pos, &a[2]) {
+        list.borrow_mut().insert(pos, a[2].clone());
+    }
     Ok(a[0].clone())
 }
 fn l_remove(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "remove", s)?;
     let i = expect_int(a, 1, "remove", s)?;
-    let len = list.borrow().len();
+    let len = list.len();
     let pos = crate::interp::normalize_index(i, len).ok_or_else(|| {
         runtime(format!(
             "remove: index {i} is out of range for a list of {len}"
         ))
         .at(s)
     })?;
-    let v = list.borrow_mut().remove(pos);
-    Ok(v)
+    Ok(match list.remove_item(pos) {
+        Some(v) => v,
+        None => list.borrow_mut().remove(pos),
+    })
 }
 fn l_first(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(expect_list(a, 0, "first", s)?
-        .borrow()
-        .first()
-        .cloned()
-        .unwrap_or(Value::Null))
+    let list = expect_list(a, 0, "first", s)?;
+    Ok(list.item(0).unwrap_or(Value::Null))
 }
 fn l_last(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(expect_list(a, 0, "last", s)?
-        .borrow()
-        .last()
-        .cloned()
-        .unwrap_or(Value::Null))
+    let list = expect_list(a, 0, "last", s)?;
+    let at = list.len().checked_sub(1);
+    Ok(at.and_then(|at| list.item(at)).unwrap_or(Value::Null))
 }
 fn l_get(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "get", s)?;
     let i = expect_int(a, 1, "get", s)?;
-    let list = list.borrow();
     Ok(crate::interp::normalize_index(i, list.len())
-        .map(|p| list[p].clone())
+        .and_then(|p| list.item(p))
         .unwrap_or_else(|| a.get(2).cloned().unwrap_or(Value::Null)))
 }
 fn l_slice(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "slice", s)?;
-    let list = list.borrow();
     let (start, end) = slice_bounds(a, list.len(), "slice", s)?;
-    Ok(Value::list_of(list[start..end].iter().map(|v| v.copy())))
+    Ok(Value::List(list.part(start..end)))
 }
-fn l_contains(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let wanted = &a[1];
-    Ok(Value::bool(
-        expect_list(a, 0, "contains", s)?
-            .borrow()
-            .iter()
-            .any(|v| match (v, wanted) {
+/// The places at which `list` has an item that equals `wanted`, by cig's own equality (ints and
+/// floats compare numerically).
+fn places_of(list: &List, wanted: &Value, each: &mut dyn FnMut(usize) -> bool) {
+    fn go<T: Copy>(all: &[T], is: impl Fn(T) -> bool, each: &mut dyn FnMut(usize) -> bool) {
+        let mut from = 0;
+        while let Some(n) = all[from..].iter().position(|item| is(*item)) {
+            if !each(from + n) {
+                return;
+            }
+            from += n + 1;
+        }
+    }
+    match (list.look(), wanted) {
+        (Look::Ints(all), Value::Int(n)) => go(&all, |item| item == *n, each),
+        (Look::Ints(all), Value::Float(x)) => go(&all, |item| item as f64 == x.get(), each),
+        (Look::Floats(all), Value::Float(x)) => go(&all, |item| item == x.get(), each),
+        (Look::Floats(all), Value::Int(n)) => go(&all, |item| item == *n as f64, each),
+        (Look::Bools(all), Value::Bool(is)) => go(&all, |item| (item != 0) == is.get(), each),
+        (Look::Values(all), _) => {
+            let is = |v: &Value| match (v, wanted) {
                 // Two ints where they are matched: a list of numbers is
                 // searched with no call an item.
                 (Value::Int(x), Value::Int(y)) => x == y,
                 _ => v.equals(wanted),
-            }),
-    ))
+            };
+            let mut from = 0;
+            while let Some(n) = all[from..].iter().position(is) {
+                if !each(from + n) {
+                    return;
+                }
+                from += n + 1;
+            }
+        }
+        // A number equals no bool, no text and no list.
+        _ => {}
+    }
+}
+fn first_place_of(list: &List, wanted: &Value) -> Option<usize> {
+    let mut first = None;
+    places_of(list, wanted, &mut |at| {
+        first = Some(at);
+        false
+    });
+    first
+}
+fn l_contains(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+    let list = expect_list(a, 0, "contains", s)?;
+    Ok(Value::bool(first_place_of(list, &a[1]).is_some()))
 }
 fn l_index_of(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::Int(
-        expect_list(a, 0, "index_of", s)?
-            .borrow()
-            .iter()
-            .position(|v| v.equals(&a[1]))
-            .map(|p| p as i64)
-            .unwrap_or(-1),
-    ))
+    let list = expect_list(a, 0, "index_of", s)?;
+    let at = first_place_of(list, &a[1]);
+    Ok(Value::Int(at.map_or(-1, |at| at as i64)))
 }
 /// `f` called for one item of the list after another, and `makes` what becomes of it.
 ///
@@ -510,16 +537,15 @@ fn walk(
     s: Span,
     makes: impl FnOnce(usize) -> Makes,
 ) -> Result<Makes, Diagnostic> {
-    let items = expect_list(a, 0, name, s)?.borrow().to_vec();
+    let list = expect_list(a, 0, name, s)?;
     let f = expect_func(a, 1, name, s)?;
-    let makes = makes(items.len());
-    i.walk(&f, Walk::new(Items::Copied(items.into_iter()), makes), s)
+    let makes = makes(list.len());
+    i.walk(&f, Walk::new(Items::of(list), makes), s)
 }
 /// The list that `makes` has put together.
 fn list_of(makes: Makes) -> Value {
     match makes {
-        Makes::All(list) => Value::List(list.into()),
-        Makes::Those(items) => Value::list(items),
+        Makes::All(list) | Makes::Those(list) => Value::List(list.into()),
         _ => Value::Null,
     }
 }
@@ -534,7 +560,7 @@ fn l_map(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     walk(i, a, "map", s, Makes::all).map(list_of)
 }
 fn l_filter(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    walk(i, a, "filter", s, |_| Makes::Those(Vec::new())).map(list_of)
+    walk(i, a, "filter", s, |_| Makes::Those(Made::Empty(0))).map(list_of)
 }
 fn l_reduce(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     match walk(i, a, "reduce", s, |_| Makes::One(a[2].clone()))? {
@@ -559,11 +585,19 @@ fn l_find(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 }
 
 fn l_sort(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let items = expect_list(a, 0, "sort", s)?.borrow();
-    Ok(Value::list(super::sorting::sorted(&items)))
+    let list = expect_list(a, 0, "sort", s)?;
+    let numbers = list.changed(
+        <[i64]>::sort_unstable,
+        super::sorting::sorts_floats,
+        <[u8]>::sort_unstable,
+    );
+    Ok(match numbers {
+        Some(sorted) => Value::List(sorted),
+        None => Value::list(super::sorting::sorted(&list.items())),
+    })
 }
 fn l_sort_by(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let items = expect_list(a, 0, "sort_by", s)?.borrow().to_vec();
+    let items = expect_list(a, 0, "sort_by", s)?.copied();
     let f = expect_func(a, 1, "sort_by", s)?;
     let keys = Makes::Keys(Vec::with_capacity(items.len()));
     match i.walk(&f, Walk::new(Items::Kept(items.iter()), keys), s)? {
@@ -572,9 +606,16 @@ fn l_sort_by(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> 
     }
 }
 fn l_reverse(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let mut items = expect_list(a, 0, "reverse", s)?.borrow().to_vec();
-    items.reverse();
-    Ok(Value::list(items))
+    let list = expect_list(a, 0, "reverse", s)?;
+    let numbers = list.changed(<[i64]>::reverse, <[f64]>::reverse, <[u8]>::reverse);
+    Ok(match numbers {
+        Some(reversed) => Value::List(reversed),
+        None => {
+            let mut items = list.copied();
+            items.reverse();
+            Value::list(items)
+        }
+    })
 }
 fn l_join(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "join", s)?;
@@ -586,19 +627,18 @@ fn l_join(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
             &nothing
         }
     };
-    let items = list.borrow();
-    Ok(pieces::joined(&items, sep))
+    Ok(pieces::joined(&list.items(), sep))
 }
 fn l_unique(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let items = expect_list(a, 0, "unique", s)?.borrow().to_vec();
+    let items = expect_list(a, 0, "unique", s)?.copied();
     Ok(Value::list(super::unique::unique(items)))
 }
 fn l_flatten(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    let items = expect_list(a, 0, "flatten", s)?.borrow().to_vec();
+    let items = expect_list(a, 0, "flatten", s)?.copied();
     let mut out = Vec::new();
     for item in items {
         match item {
-            Value::List(inner) => out.extend(inner.borrow().iter().cloned()),
+            Value::List(inner) => out.extend(inner.items().iter().cloned()),
             other => out.push(other),
         }
     }
@@ -606,16 +646,24 @@ fn l_flatten(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 }
 fn l_sum(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "sum", s)?;
+    let too_large = || runtime("sum: integer overflow").at(s);
+    match items.look() {
+        // (Nothing at all is the whole number 0.)
+        Look::Floats(all) if !all.is_empty() => {
+            return Ok(Value::float(all.iter().fold(0.0, |sum, x| sum + x)));
+        }
+        Look::Ints(all) => {
+            let sum = all.iter().try_fold(0i64, |sum, n| sum.checked_add(*n));
+            return sum.map(Value::Int).ok_or_else(too_large);
+        }
+        _ => {}
+    }
     let mut int_sum: i64 = 0;
     let mut float_sum = 0.0;
     let mut any_float = false;
-    for v in items.borrow().iter() {
+    for v in items.items().iter() {
         match v {
-            Value::Int(i) => {
-                int_sum = int_sum
-                    .checked_add(*i)
-                    .ok_or_else(|| runtime("sum: integer overflow").at(s))?
-            }
+            Value::Int(i) => int_sum = int_sum.checked_add(*i).ok_or_else(too_large)?,
             Value::Float(f) => {
                 any_float = true;
                 float_sum += f.get();
@@ -631,7 +679,17 @@ fn l_sum(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 }
 fn l_min(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "min", s)?;
-    let items = items.borrow();
+    match items.look() {
+        Look::Ints(all) if !all.is_empty() => {
+            return Ok(all.iter().min().map_or(Value::Null, |n| Value::Int(*n)));
+        }
+        Look::Floats(all) if !all.is_empty() => {
+            let least = all.iter().min_by(|x, y| floats(**x, **y));
+            return Ok(least.map_or(Value::Null, |x| Value::float(*x)));
+        }
+        _ => {}
+    }
+    let items = items.items();
     Ok(items
         .iter()
         .min_by(|x, y| compare(x, y))
@@ -640,7 +698,17 @@ fn l_min(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 }
 fn l_max(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let items = expect_list(a, 0, "max", s)?;
-    let items = items.borrow();
+    match items.look() {
+        Look::Ints(all) if !all.is_empty() => {
+            return Ok(all.iter().max().map_or(Value::Null, |n| Value::Int(*n)));
+        }
+        Look::Floats(all) if !all.is_empty() => {
+            let most = all.iter().max_by(|x, y| floats(**x, **y));
+            return Ok(most.map_or(Value::Null, |x| Value::float(*x)));
+        }
+        _ => {}
+    }
+    let items = items.items();
     Ok(items
         .iter()
         .max_by(|x, y| compare(x, y))
@@ -651,9 +719,9 @@ fn l_zip(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let x = expect_list(a, 0, "zip", s)?;
     let y = expect_list(a, 1, "zip", s)?;
     let out = x
-        .borrow()
+        .items()
         .iter()
-        .zip(y.borrow().iter())
+        .zip(y.items().iter())
         .map(|(p, q)| Value::list_of([p, q].into_iter().map(|v| v.copy())))
         .collect();
     Ok(Value::list(out))
@@ -661,7 +729,7 @@ fn l_zip(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 fn l_enumerate(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let x = expect_list(a, 0, "enumerate", s)?;
     let out = x
-        .borrow()
+        .items()
         .iter()
         .enumerate()
         .map(|(i, v)| Value::list_of([Value::Int(i as i64), v.copy()].into_iter()))
@@ -675,7 +743,7 @@ fn l_chunks(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         return Err(runtime("chunks: size must be positive").at(s));
     }
     let out = x
-        .borrow()
+        .items()
         .chunks(n as usize)
         .map(|c| Value::list_of(c.iter().map(|v| v.copy())))
         .collect();
@@ -683,8 +751,7 @@ fn l_chunks(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 }
 fn l_copy(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "copy", s)?;
-    let items = list.borrow();
-    Ok(Value::list_of(items.iter().map(|v| v.copy())))
+    Ok(Value::List(list.part(0..list.len())))
 }
 /// A new list of `n` copies of the receiver end to end, as the string's
 /// `repeat` does to its characters. A negative `n` is the error a
@@ -696,22 +763,31 @@ fn l_repeat(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         return Err(runtime("repeat: count cannot be negative").at(s));
     }
     let list = expect_list(a, 0, "repeat", s)?;
-    let items = list.borrow();
     // Nothing to copy, or no copies asked for: an empty list at once,
     // however large the count (a loop of `n` turns over no elements
     // would otherwise run outside the step budget).
-    if n == 0 || items.is_empty() {
+    if n == 0 || list.is_empty() {
         return Ok(Value::list(Vec::new()));
     }
     let n = n as u128;
-    let len = items.len() as u128;
+    let len = list.len() as u128;
     crate::value::check_values(len.saturating_mul(n), "repeat", s)?;
     // `.saturating_mul` might have clamped: the ceiling check already
     // refused anything that big, but a pedantic cast here keeps the
     // allocation itself from overflowing `usize` on a 32-bit build.
     let total = (len * n) as usize;
-    Ok(Value::list_with(total, |to| {
-        crate::value::rounds(&items, total, to);
+    if list.begins_with_a_number() {
+        // (A list of values may have nothing but numbers in it: a copy has those as such.)
+        let as_such = match list.plain() {
+            Some(_) => list.part(0..list.len()).rounds(total),
+            None => list.rounds(total),
+        };
+        if let Some(numbers) = as_such {
+            return Ok(Value::List(numbers));
+        }
+    }
+    Ok(Value::list_of_values_with(total, |to| {
+        crate::value::rounds(&list.items(), total, to);
     }))
 }
 /// A map from each value in the receiver to how many times it appears,
@@ -720,7 +796,7 @@ fn l_repeat(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 /// give elsewhere (`map keys must be strings, got X`).
 fn l_counts(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let list = expect_list(a, 0, "counts", s)?;
-    let items = list.borrow();
+    let items = list.items();
     // A map made of data: it has no shape, and a key that is a string
     // of the list is that string, shared.
     let mut out = Entries::unshaped(0);
@@ -743,13 +819,12 @@ fn l_counts(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 /// How many elements equal `x`, by cig's own equality (ints and floats
 /// compare numerically, as `list.contains` does).
 fn l_count(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
-    Ok(Value::Int(
-        expect_list(a, 0, "count", s)?
-            .borrow()
-            .iter()
-            .filter(|v| v.equals(&a[1]))
-            .count() as i64,
-    ))
+    let mut many = 0;
+    places_of(expect_list(a, 0, "count", s)?, &a[1], &mut |_| {
+        many += 1;
+        true
+    });
+    Ok(Value::Int(many))
 }
 /// Append every element of `ys` to the receiver in place, sized once.
 /// `xs.extend(xs)` works: the elements to append are snapshotted first,
@@ -762,16 +837,12 @@ fn l_extend(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     // `xs.extend(xs)`: a `borrow_mut` on `xs` below would refuse the
     // second borrow, and a `borrow()` on `ys` after it would refuse the
     // other way round.
-    let mut appended: Vec<Value> = if List::ptr_eq(xs, ys) {
-        xs.borrow().to_vec()
-    } else {
-        ys.borrow().iter().cloned().collect()
-    };
-    let have = xs.borrow().len() as u128;
-    crate::value::check_values(have + appended.len() as u128, "extend", s)?;
-    let mut inner = xs.borrow_mut();
-    inner.take_from(&mut appended, 0);
-    drop(inner);
+    let more = xs.len() as u128 + ys.len() as u128;
+    crate::value::check_values(more, "extend", s)?;
+    if !xs.takes(ys) {
+        let mut appended = ys.copied();
+        xs.borrow_mut().take_from(&mut appended, 0);
+    }
     Ok(a[0].clone())
 }
 

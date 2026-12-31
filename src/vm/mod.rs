@@ -78,7 +78,7 @@
 )]
 
 use crate::diagnostics::{internal, usage, Diagnostic};
-use crate::held::Row;
+use crate::held::{is_a_number, Flat, Look, Row};
 use crate::interp::ops::{binary, fast_binary, negate, range_fits};
 use crate::interp::{
     arity_mismatch, burn_label, chain_step, char_at, error_value, exhale_part, make_chain, map_key,
@@ -110,7 +110,7 @@ pub(crate) mod trying;
 mod walks;
 mod ways;
 
-pub(crate) use again::{walk, Items, Makes, Walk, Windows};
+pub(crate) use again::{walk, Items, Made, Makes, Walk, Windows};
 pub(crate) use native::SLICE;
 use native::{has_body_room, BodyEntry, Has};
 pub use native::{stack_starts_here, Native, Unit, Worked};
@@ -467,7 +467,8 @@ impl Proto {
     /// The bytecode makes the call at `pc`, of a function that has machine code: some 850
     /// instructions for a body and 220 for a typed entry, where machine code makes the same
     /// call in thirty. The profile keeps how often ([`feedback::into_code`]), so that the
-    /// caller is machine code in the next build.
+    /// caller is machine code in the next build. A run without samples keeps no profile, and
+    /// doesn't come here: a compiled program's.
     fn goes_into_code(&self, pc: u32) {
         let made = || self.code.iter().map(|_| std::cell::Cell::new(0));
         let all = self.into_code.get_or_init(|| made().collect());
@@ -503,33 +504,43 @@ impl Proto {
     /// Every way to one says the same in what the lowering writes. A module written by hand may
     /// have two that `differ` at an instruction, and that has what one of them says.
     fn count_loops_or(&self, mut differ: impl FnMut(usize)) -> Box<[u32]> {
-        let mut all: Vec<Option<u32>> = vec![None; self.code.len()];
+        const UNSEEN: u32 = u32::MAX;
+        let mut all = vec![UNSEEN; self.code.len()];
         let mut open = vec![(0, 0)];
-        while let Some((pc, nest)) = open.pop() {
-            let (Some(Some(d)), Some(seen)) = (self.code.get(pc), all.get_mut(pc)) else {
-                continue;
-            };
-            if let Some(was) = *seen {
-                if was != nest {
-                    differ(pc);
+        while let Some((mut pc, mut nest)) = open.pop() {
+            // Straight on, to where that ends or somebody has been.
+            while let (Some(Some(d)), Some(seen)) = (self.code.get(pc), all.get_mut(pc)) {
+                if *seen != UNSEEN {
+                    if *seen != nest {
+                        differ(pc);
+                    }
+                    break;
                 }
-                continue;
-            }
-            *seen = Some(nest);
-            let nest = if d.op == Op::STEPS { d.a } else { nest };
-            open.extend(jump_target(d).map(|to| (to, nest)));
-            let ends = [Op::JMP, Op::LOOP, Op::RET, Op::THROW, Op::TAILCALL];
-            if !ends.contains(&d.op) {
-                open.push((pc + d.width as usize, nest));
-            }
-            if d.op == Op::TRY_ENTER {
-                let handler = self.handlers.get(d.b_u as usize);
-                let its = handler.map(|h| [h.handler_pc, h.finally_pc]);
-                let its = its.into_iter().flatten().filter(|pc| *pc != RESERVED_U32);
-                open.extend(its.map(|pc| (pc as usize, nest)));
+                *seen = nest;
+                if d.op == Op::STEPS {
+                    // No loop nests as deep as the number that stands for none.
+                    nest = d.a.min(UNSEEN - 1);
+                }
+                open.extend(jump_target(d).map(|to| (to, nest)));
+                if d.op == Op::TRY_ENTER {
+                    let handler = self.handlers.get(d.b_u as usize);
+                    let its = handler.map(|h| [h.handler_pc, h.finally_pc]);
+                    let its = its.into_iter().flatten().filter(|pc| *pc != RESERVED_U32);
+                    open.extend(its.map(|pc| (pc as usize, nest)));
+                }
+                if matches!(
+                    d.op,
+                    Op::JMP | Op::LOOP | Op::RET | Op::THROW | Op::TAILCALL
+                ) {
+                    break;
+                }
+                pc += d.width as usize;
             }
         }
-        all.into_iter().map(|nest| nest.unwrap_or(0)).collect()
+        for nest in all.iter_mut().filter(|nest| **nest == UNSEEN) {
+            *nest = 0;
+        }
+        all.into_boxed_slice()
     }
 
     /// A frame of it holds its registers and nothing beside them: no cell, no
@@ -2716,7 +2727,7 @@ impl<'p> $Host<'_, '_, 'p> {
             return self.quick_letter(ctx, at, w, i);
         };
         let at = usize::try_from(i).ok()?;
-        copy_into(slot, list.try_borrow().ok()?.get(at)?);
+        overwrite(slot, list.item(at)?);
         Some(())
     }
 
@@ -3155,13 +3166,7 @@ impl Host for $Host<'_, '_, '_> {
         // What the list's own `push` does with one value. A list
         // something is walking is the interpreter's to answer for.
         let list_of = |held: Option<&Value>, v: Value| match held {
-            Some(Value::List(items)) => match items.try_borrow_mut() {
-                Ok(mut elements) => {
-                    elements.push(v);
-                    Ok(())
-                }
-                Err(_) => Err(v),
-            },
+            Some(Value::List(items)) => items.push_item(v),
             _ => Err(v),
         };
         if let Err(v) = list_of(regs.get(list), v) {
@@ -3405,9 +3410,24 @@ impl Host for $Host<'_, '_, '_> {
             panic!("machine code asked for room in what is no list");
         };
         // Nobody has a list open while a body runs (the machine's own rule, interface 13).
-        let mut list = list.borrow_mut();
-        list.reserve(1);
-        list.items_lie_at()
+        list.makes_room()
+    }
+
+    fn item_of(list: &Value, index: i64) -> Option<(u8, u64)> {
+        let Value::List(list) = list else {
+            return None;
+        };
+        list.lends_item(normalize_index(index, list.len())?)
+    }
+
+    fn new_flat(kind: u16, room: u32) -> u64 {
+        crate::value::List::given_up(crate::value::List::empty_of(kind, room as usize))
+    }
+
+    fn settles(list: &Value) {
+        if let Value::List(list) = list {
+            list.settles();
+        }
     }
 
     fn compares(how: NativeCompare, x: &Value, y: &Value) -> Option<bool> {
@@ -5088,7 +5108,9 @@ impl Machine<'_, $Tier> {
         let Some(pair) = body.pair(0) else {
             return Ok(Called::Not);
         };
-        proto.goes_into_code(d.pc);
+        if self.interp.takes_samples() {
+            proto.goes_into_code(d.pc);
+        }
         if !proto.plain {
             // The result goes to a register, and to no cell one carries.
             if self.cells.get(reg).is_some_and(Option::is_some) {
@@ -5604,13 +5626,7 @@ impl<T: Tier> Machine<'_, T> {
             }
             (Value::List(list), More::One(Value::List(more))) => {
                 let is_there = matches!(place, Value::List(is) if List::ptr_eq(is, list));
-                match (list.try_borrow_mut(), more.try_borrow()) {
-                    (Ok(mut items), Ok(more)) if is_there => {
-                        items.extend(more.iter().map(Value::copy));
-                        true
-                    }
-                    _ => false,
-                }
+                is_there && list.takes(more)
             }
             _ => false,
         });
@@ -5674,7 +5690,8 @@ impl<T: Tier> Machine<'_, T> {
             }
             Op::SETINDEX => match (at(next.a)?, at(next.b_u)?) {
                 (Value::List(list), Value::Int(i)) => {
-                    let mut list = list.try_borrow_mut().ok()?;
+                    // (Where numbers lie as such there is no value, and no text or list to add to.)
+                    let mut list = list.plain_mut()?;
                     let i = normalize_index(i, list.len())?;
                     list.get_mut(i).map(f)
                 }
@@ -6978,9 +6995,7 @@ impl<T: Tier> Machine<'_, T> {
                         misuse(d.op, "found no `iterprep` state in its window", span).into(),
                     );
                 };
-                let item = usize::try_from(at)
-                    .ok()
-                    .and_then(|i| items.borrow().get(i).cloned());
+                let item = usize::try_from(at).ok().and_then(|i| items.item(i));
                 match item {
                     Some(item) => {
                         self.put(base, d.a + 3, item, span)?;
@@ -7038,8 +7053,7 @@ impl<T: Tier> Machine<'_, T> {
         let next = d.pc as usize + d.width as usize;
         match d.op {
             Op::NEWLIST => {
-                let made = Value::list_with(d.b_u as usize, |_| {});
-                self.set(base, d.a, made, span)?;
+                self.set(base, d.a, Value::empty_list(d.b_u as usize), span)?;
             }
             Op::NEWMAP => {
                 let m = Entries::of_literal(d.b_u as usize);
@@ -7050,7 +7064,9 @@ impl<T: Tier> Machine<'_, T> {
                     return Err(misuse(d.op, "names a register that holds no list", span).into());
                 };
                 let v = self.get(base, d.b_u, span)?;
-                list.borrow_mut().push(v);
+                if let Err(v) = list.append_item(v) {
+                    list.borrow_mut().push(v);
+                }
             }
             Op::INSERTMAP => {
                 let Value::Map(map) = self.get(base, d.a, span)? else {
@@ -7665,7 +7681,9 @@ impl<T: Tier> Machine<'_, T> {
             true => native.late_unit()?,
         };
         native.opens_entry(coded, &program.functions, func, entry);
-        proto.goes_into_code(d.pc);
+        if self.interp.takes_samples() {
+            proto.goes_into_code(d.pc);
+        }
         if let Err(e) = self.interp.enter_call(Span::default()) {
             return Some(Err(e.at(span_at(proto, d.pc)).into()));
         }
@@ -10064,7 +10082,7 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
             let v = match (obj, idx) {
                 (Value::List(list), Value::Int(i)) => {
                     let at = usize::try_from(*i).ok()?;
-                    list.try_borrow().ok()?.get(at)?.copy()
+                    list.item(at)?
                 }
                 (Value::Map(map), Value::Str(key)) => map.try_borrow().ok()?.get(key)?.copy(),
                 _ => return None,
@@ -10109,7 +10127,13 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
             };
             let at = usize::try_from(*i).ok()?;
             let v = regs.reg(d.c())?;
-            let mut list = list.plain_mut()?;
+            let Some(mut list) = list.plain_mut() else {
+                // Numbers that lie as such, or somebody has it open.
+                if !list.put_item(at, v) {
+                    return None;
+                }
+                return Some(First::Next(past_nops(proto, pc + d.width(), 2)));
+            };
             let slot = list.get_mut(at)?;
             let old = std::mem::replace(slot, v.copy());
             drop(list);
@@ -10125,12 +10149,22 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
             let (Value::List(list), Value::Int(at)) = (&*list, at) else {
                 return None;
             };
-            let items = list.try_borrow().ok()?;
             // An index below zero has no item, as on the general path.
-            let Some(item) = usize::try_from(*at).ok().and_then(|i| items.get(i)) else {
-                return jump(d.sbx());
-            };
-            copy_into(slot, item);
+            let i = usize::try_from(*at).unwrap_or(usize::MAX);
+            if let Some(items) = list.plain() {
+                let Some(item) = items.get(i) else {
+                    return jump(d.sbx());
+                };
+                copy_into(slot, item);
+            } else {
+                // Numbers that lie as such. No more of them is the end, unless somebody changes the
+                // list just now.
+                let Some(item) = list.item(i) else {
+                    list.can_be_read().then_some(())?;
+                    return jump(d.sbx());
+                };
+                overwrite(slot, item);
+            }
             // The index is below the list's length: one more is no overflow.
             *at = at.wrapping_add(1);
             #[cfg(test)]
@@ -10271,7 +10305,7 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
             // in a loop do. Its result is the list, and that lies in `R(A)`.
             if slot == crate::stdlib::LIST_PUSH {
                 if let [Value::List(list), item] = argv {
-                    list.plain_mut()?.push(item.copy());
+                    list.push_item(item.copy()).ok()?;
                     #[cfg(test)]
                     PUSHES.with(|n| n.set(n.get() + 1));
                     return Some(Ok(next));
@@ -10338,10 +10372,7 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
                 return None;
             };
             let made = match regs.reg(d.b_u)? {
-                Value::List(list) => {
-                    let list = list.try_borrow().ok()?;
-                    list.get(normalize_index(*i, list.len())?)?.copy()
-                }
+                Value::List(list) => list.item(normalize_index(*i, list.len())?)?,
                 Value::Str(s) if !reads_to_store(proto, next) => char_at(s, *i)?,
                 _ => return None,
             };
@@ -10349,8 +10380,7 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
             Some(Ok(past_nops(proto, next, 1)))
         }
         Op::NEWLIST => {
-            let made = Value::list_with(d.b_u as usize, |_| {});
-            put_result(regs, d.a, made);
+            put_result(regs, d.a, Value::empty_list(d.b_u as usize));
             Some(Ok(next))
         }
         Op::NEWMAP => {
@@ -10363,7 +10393,7 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
             let Value::List(list) = regs.reg(d.a)? else {
                 return None;
             };
-            list.plain_mut()?.push(v.copy());
+            list.append_item(v.copy()).ok()?;
             Some(Ok(next))
         }
         Op::INSERTMAP => {
@@ -10413,9 +10443,12 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
                 }
                 // From the end of a list: the first tier has the rest.
                 (Value::List(list), Value::Int(i)) => {
-                    let mut list = list.plain_mut()?;
                     let at = normalize_index(*i, list.len())?;
-                    Some(std::mem::replace(list.get_mut(at)?, v.copy()))
+                    if list.put_item(at, v) {
+                        None
+                    } else {
+                        Some(std::mem::replace(list.plain_mut()?.get_mut(at)?, v.copy()))
+                    }
                 }
                 _ => return None,
             };
@@ -10635,11 +10668,8 @@ fn fast_join<R: FrameRegs + ?Sized>(
             if takes_items(list, more) {
                 return Some(Ok(next));
             }
-            let is_long = || {
-                list.try_borrow()
-                    .is_ok_and(|items| items.len() >= LONG_LIST)
-            };
-            if List::strong_count(list) == 2 && is_long() && goes_back(proto, next, d.a) {
+            let is_long = list.len() >= LONG_LIST;
+            if List::strong_count(list) == 2 && is_long && goes_back(proto, next, d.a) {
                 return None;
             }
         }
@@ -10651,14 +10681,10 @@ fn fast_join<R: FrameRegs + ?Sized>(
     let (Value::List(l), Value::List(r)) = (regs.reg(d.b_u)?, right) else {
         return None;
     };
-    let made = {
-        let (l, r) = (l.try_borrow().ok()?, r.try_borrow().ok()?);
-        let room = l.len().checked_add(r.len())?;
-        Value::list_with(room, |items| {
-            items.extend(l.iter().map(|v| v.copy()));
-            items.extend(r.iter().map(|v| v.copy()));
-        })
-    };
+    if !l.can_be_read() || !r.can_be_read() {
+        return None;
+    }
+    let made = Value::List(l.joined(r));
     put_result(regs, d.a, made);
     Some(Ok(next))
 }
@@ -10968,12 +10994,44 @@ fn interpolate_list<R: FrameRegs + ?Sized>(
 /// `listof`'s list: each operand copied into the list it makes.
 #[inline(always)]
 fn list_of<R: FrameRegs + ?Sized>(regs: &R, consts: &[Value], list: &[Operand]) -> Option<Value> {
+    let first = list.first().and_then(|first| operand(regs, consts, *first));
+    if first.is_some_and(is_a_number) {
+        if let Some(numbers) = list_of_numbers(regs, consts, list) {
+            return Some(numbers);
+        }
+    }
     let mut filled = None;
-    let made = Value::list_with(list.len(), |items| {
+    let made = Value::list_of_values_with(list.len(), |items| {
         let part = |at: usize| Some(operand(regs, consts, *list.get(at)?)?.copy());
         filled = items.fill(list.len(), part);
     });
     filled.map(|()| made)
+}
+
+/// [`list_of`] where the first item is a number or a bool: the list, if all others are of its kind.
+/// The last one is asked before a block is made, since most literals that begin with a number and
+/// go on with something else end with that. (By itself, so that all other literals are made as if
+/// there were none of these.)
+#[inline(never)]
+fn list_of_numbers<R: FrameRegs + ?Sized>(
+    regs: &R,
+    consts: &[Value],
+    list: &[Operand],
+) -> Option<Value> {
+    fn of_all<T: Flat, R: FrameRegs + ?Sized>(
+        regs: &R,
+        consts: &[Value],
+        list: &[Operand],
+    ) -> Option<Value> {
+        let item = |of: &Operand| operand(regs, consts, *of).and_then(T::of);
+        list.last().and_then(item)?;
+        List::of_so_many(list.len(), |at| list.get(at).and_then(item)).map(Value::List)
+    }
+    match operand(regs, consts, *list.first()?)? {
+        Value::Int(_) => of_all::<i64, R>(regs, consts, list),
+        Value::Float(_) => of_all::<f64, R>(regs, consts, list),
+        _ => of_all::<u8, R>(regs, consts, list),
+    }
 }
 
 /// `mapof`'s map: a key and a value in turn from `list`, every key a
@@ -11145,7 +11203,8 @@ fn fast_iterprep<R: FrameRegs + ?Sized>(
     // Whether the source can be read now, before anything is written.
     match source {
         Value::List(_) if known == walks::UNASKED => return None,
-        Value::List(list) => drop(list.try_borrow().ok()?),
+        // (Whoever has it open just now has it to change it, or reads it.)
+        Value::List(list) => list.can_be_read().then_some(())?,
         Value::Map(map) => drop(map.try_borrow().ok()?),
         Value::Str(_) => {}
         _ => return None,
@@ -11170,13 +11229,13 @@ fn fast_iterprep<R: FrameRegs + ?Sized>(
         }
         None => {
             let room = match source {
-                Value::List(list) => list.try_borrow().map_or(0, |list| list.len()),
+                Value::List(list) => list.len(),
                 Value::Map(map) => map.try_borrow().map_or(0, |map| map.len()),
                 _ => 0,
             };
             overwrite(
                 state,
-                Value::list_with(room, |items| snapshot_into(items, source)),
+                Value::list_of_values_with(room, |items| snapshot_into(items, source)),
             );
         }
     }
@@ -11205,11 +11264,13 @@ fn give_room_back(items: &mut Row<usize>) {
 #[inline(always)]
 fn snapshot_into(items: &mut Row<usize>, source: &Value) {
     match source {
-        Value::List(list) => {
-            if let Ok(list) = list.try_borrow() {
-                copy_items(items, &list);
+        Value::List(list) => match list.look() {
+            Look::Values(list) => copy_items(items, &list),
+            numbers => {
+                items.clear();
+                numbers.put_behind(items);
             }
-        }
+        },
         Value::Map(map) => {
             if let Ok(map) = map.try_borrow() {
                 items.clear();

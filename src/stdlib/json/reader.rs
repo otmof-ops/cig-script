@@ -518,7 +518,7 @@ impl Reader {
                     Some(b']') => {
                         *at += 1;
                         self.ways.fit_list(&mut items, place);
-                        return Ok(Some(Value::List(items.into())));
+                        return Ok(Some(Value::List(List::made(items))));
                     }
                     _ => {
                         // (Whoever asks what is around the place finds the list.)
@@ -595,7 +595,7 @@ impl Reader {
     #[inline(never)]
     fn like_first(&self, open: &Open) -> (Option<Map>, Option<List>) {
         let like = self.like::<List>(open);
-        let like = like.as_ref().map(|list| list.borrow());
+        let like = like.as_ref().and_then(|list| list.plain());
         match like.as_ref().and_then(|list| list.first()) {
             Some(first) => (Map::of(first), List::of(first)),
             None => (None, None),
@@ -720,7 +720,7 @@ impl Reader {
         open.like = None;
         open.like_list = None;
         self.ways.fit_list(&mut items, open.place);
-        Some(Value::List(items.into()))
+        Some(Value::List(List::made(items)))
     }
 
     /// The map that ends here.

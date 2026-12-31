@@ -45,6 +45,7 @@
 //! the runtime half is not covered. Programs are unsigned until
 //! cig-compile#40.
 
+use crate::pieces::Pieces;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Seek, SeekFrom};
@@ -654,6 +655,10 @@ fn place(
 /// (`source` first, then `b.sections`), the table and the trailer appended.
 /// The same inputs give the same bytes. `Err` names what a reader would
 /// refuse: a name, id, order or size outside the format's rules.
+///
+/// Section `pieces` ([`crate::pieces`]) is made here, of the section `native` there is. One
+/// among `b.sections` is passed over: whoever puts a program together again from its parts has
+/// the same bytes, or finds out that it had another.
 pub fn append2(runtime: &[u8], b: &Build) -> Result<Vec<u8>, String> {
     let record = Record {
         format: FORMAT2,
@@ -683,7 +688,8 @@ pub fn append2(runtime: &[u8], b: &Build) -> Result<Vec<u8>, String> {
         true,
         b.source.as_bytes(),
     )?];
-    for s in &b.sections {
+    let given = b.sections.iter().filter(|s| s.id != crate::pieces::SECTION);
+    for s in given {
         if s.id == NATIVE_SECTION && s.encoding != Encoding::Stored {
             return Err(
                 "section `native` is stored as it is: a program maps it from its file".to_string(),
@@ -695,7 +701,17 @@ pub fn append2(runtime: &[u8], b: &Build) -> Result<Vec<u8>, String> {
         }
         bodies.push(place(&s.id, s.version, s.encoding, s.required, &s.bytes)?);
     }
-    let native = b.sections.iter().any(|s| s.id == NATIVE_SECTION);
+    // What a start checks the machine code by, a piece at a time.
+    let native = b.sections.iter().find(|s| s.id == NATIVE_SECTION);
+    if let Some(pieces) = native.and_then(|native| Pieces::of(&native.bytes)) {
+        let (id, version) = (crate::pieces::SECTION, crate::pieces::VERSION);
+        let one = place(id, version, Encoding::Stored, false, &pieces.to_bytes())?;
+        let own = order_key(&one.entry.raw_id);
+        let behind = |b: &Placed| order_key(&b.entry.raw_id) >= own;
+        let at = bodies.iter().position(behind).unwrap_or(bodies.len());
+        bodies.insert(at, one);
+    }
+    let native = native.is_some();
     if native != (b.stage == Stage::C) {
         return Err(format!(
             "a stage `{}` program has {} section `native`",
@@ -1288,6 +1304,13 @@ impl Loaded {
             if e.id() == NATIVE_SECTION {
                 cig_native::Tables::parse(&body)
                     .map_err(|e| format!("section `native` does not read: {e}"))?;
+            }
+            if e.id() == crate::pieces::SECTION && e.version == crate::pieces::VERSION {
+                let native = self.body(f, NATIVE_SECTION)?;
+                let said = Pieces::parse(&body, native.len() as u64)?;
+                if Pieces::of(&native).as_ref() != Some(&said) {
+                    return Err("section `pieces` is of another section `native`".to_string());
+                }
             }
         }
         if let Some(written) = self.written(f) {
@@ -3183,6 +3206,46 @@ mod tests {
     }
 
     #[test]
+    fn a_programs_machine_code_has_a_hash_for_each_piece_and_validating_holds_them_to_it() {
+        let good = make2(&build_c());
+        let l = read2(&good).unwrap();
+        let e = l.entry(crate::pieces::SECTION).unwrap().clone();
+        assert!(!e.required());
+        let body = l.body(&mut Cursor::new(&good), crate::pieces::SECTION);
+        let of = Pieces::of(&native_body()).expect("it has code").to_bytes();
+        assert_eq!(body, Ok(of));
+        // Another hash, with every sum made anew over it.
+        let mut b = good.clone();
+        let at = (l.start + e.offset) as usize;
+        b[at + 41] ^= 1;
+        let sum = Sha256::digest(&b[at..at + e.length as usize]);
+        let table = entry_byte(&good, 3, 32);
+        b[table..table + 32].copy_from_slice(&sum);
+        reseal(&mut b);
+        let l = read2(&b).unwrap();
+        assert_eq!(
+            l.validate(&mut Cursor::new(&b)),
+            Err("section `pieces` is of another section `native`".to_string())
+        );
+        // Whatever is given for one, it's made of the code; and a program without machine code
+        // has none.
+        let mut given = build_c();
+        given.sections.push(Section {
+            id: crate::pieces::SECTION.to_string(),
+            version: crate::pieces::VERSION,
+            encoding: Encoding::Stored,
+            required: false,
+            bytes: vec![0; 72],
+        });
+        assert_eq!(make2(&given), good);
+        let plain = make2(&build2());
+        assert!(read2(&plain)
+            .unwrap()
+            .entry(crate::pieces::SECTION)
+            .is_none());
+    }
+
+    #[test]
     fn rule_native_code_lies_where_it_can_be_mapped() {
         let good = make2(&build_c());
         let l = read2(&good).unwrap();
@@ -3190,9 +3253,10 @@ mod tests {
         assert_eq!(l.record().unwrap().stage.as_str(), "c");
         assert!(l.stage().on_the_vm() && Stage::B.on_the_vm() && !Stage::A.on_the_vm());
         l.validate(&mut Cursor::new(&good)).unwrap();
-        // The table lists it last, after the sections this cig knows.
+        // The table lists it after the sections this cig knows, and last what its code is
+        // checked by, which nobody gave.
         let ids: Vec<&str> = l.table().iter().map(Entry::id).collect();
-        assert_eq!(ids, ["source", "bytecode", NATIVE_SECTION]);
+        assert_eq!(ids, ["source", "bytecode", NATIVE_SECTION, "pieces"]);
         let (bc, n) = (
             l.entry("bytecode").unwrap().clone(),
             l.entry(NATIVE_SECTION).unwrap().clone(),
@@ -3704,7 +3768,7 @@ mod tests {
         let prefix = PAYLOAD_START.len() as u64;
 
         // Format 2 with its trailer at the file's end: the trailer,
-        // the record, the table, then the three paddings `check` holds
+        // the record, the table, then the four paddings `check` holds
         // to zero (`zero_gap`'s own reads, in the same words).
         let two = make2(&build_c());
         let x = parts(&two);
@@ -3714,7 +3778,7 @@ mod tests {
             got[..3],
             [(t2, early()), (record, early()), (table, early())]
         );
-        assert_eq!(got.len(), 6, "{got:?}");
+        assert_eq!(got.len(), 7, "{got:?}");
         assert!(got[3..].iter().all(|(_, r)| *r == early()), "{got:?}");
 
         // Format 1: the last 56 bytes, which hold its trailer as they
@@ -3752,7 +3816,7 @@ mod tests {
                 (table, early()),
             ]
         );
-        assert_eq!(got.len(), 9, "{got:?}");
+        assert_eq!(got.len(), 10, "{got:?}");
         assert!(got[6..].iter().all(|(_, r)| *r == early()), "{got:?}");
 
         // Signed after it was built: the PE's head, its COFF header,
@@ -3860,10 +3924,11 @@ mod tests {
         let l = read2(&whole).unwrap();
         let len = |id: &str| l.entry(id).unwrap().length;
         let (source, bytecode, native) = (len("source"), len("bytecode"), len(NATIVE_SECTION));
+        let pieces = len(crate::pieces::SECTION);
 
         // Each reader of a section, one read a body.
         let cut = |run: &dyn Fn(&mut Watched) -> Result<(), String>| cut_at_each_read(&whole, run);
-        for id in ["source", "bytecode", NATIVE_SECTION] {
+        for id in ["source", "bytecode", NATIVE_SECTION, crate::pieces::SECTION] {
             assert_eq!(
                 cut(&|f| l.stored(f, id).map(|_| ())),
                 [(len(id), ends_early())],
@@ -3880,12 +3945,15 @@ mod tests {
             [(bytecode, ends_early())]
         );
         assert_eq!(cut(&|f| l.source(f).map(|_| ())), [(source, ends_early())]);
-        // `validate`: every body in the table's order, then the script.
+        // `validate`: every body in the table's order, the machine code beside what it's checked
+        // by, then the script.
         assert_eq!(
             cut(&|f| l.validate(f)),
             [
                 (source, ends_early()),
                 (bytecode, ends_early()),
+                (native, ends_early()),
+                (pieces, ends_early()),
                 (native, ends_early()),
                 (source, ends_early())
             ]
@@ -3926,7 +3994,7 @@ mod tests {
 
         // The file ends one byte before the section does, each section
         // in turn from the last.
-        for id in [NATIVE_SECTION, "bytecode", "source"] {
+        for id in [crate::pieces::SECTION, NATIVE_SECTION, "bytecode", "source"] {
             let o = opened();
             let place = o.place(id).unwrap();
             assert_eq!(

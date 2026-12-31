@@ -301,7 +301,7 @@ pub const fn field_cell(shape: u32, offset: u16, from: u16) -> u64 {
 }
 
 /// The size of the helpers' table: 26 function pointers of eight bytes each.
-pub const HELPERS_SIZE: usize = 208;
+pub const HELPERS_SIZE: usize = 232;
 
 /// Where [`Helpers::run`](crate::Helpers::run) is.
 pub const HELPERS_RUN: usize = 0;
@@ -380,6 +380,18 @@ pub const HELPERS_MAKE_ROOM: usize = 192;
 
 /// Where [`Helpers::new_function`](crate::Helpers::new_function) is.
 pub const HELPERS_NEW_FUNCTION: usize = 200;
+
+/// Where [`Helpers::item_of`](crate::Helpers::item_of) is.
+pub const HELPERS_ITEM_OF: usize = 208;
+
+/// Where [`Helpers::new_flat`](crate::Helpers::new_flat) is.
+pub const HELPERS_NEW_FLAT: usize = 216;
+
+/// Where [`Helpers::settles`](crate::Helpers::settles) is.
+pub const HELPERS_SETTLES: usize = 224;
+
+/// What `item_of` gives in the place of a tag where the list has no such item. No tag is as large.
+pub const NO_ITEM: u64 = 0x100;
 
 /// What `at_key` is asked for: `m[k]`, to read it.
 pub const BY_KEY: u32 = 0;
@@ -532,7 +544,10 @@ const _: () = {
     assert!(HELPERS_AT_KEY == HELPERS_BUILTIN + 8);
     assert!(HELPERS_MAKE_ROOM == HELPERS_AT_KEY + 8);
     assert!(HELPERS_NEW_FUNCTION == HELPERS_MAKE_ROOM + 8);
-    assert!(HELPERS_SIZE == HELPERS_NEW_FUNCTION + 8);
+    assert!(HELPERS_ITEM_OF == HELPERS_NEW_FUNCTION + 8);
+    assert!(HELPERS_NEW_FLAT == HELPERS_ITEM_OF + 8);
+    assert!(HELPERS_SETTLES == HELPERS_NEW_FLAT + 8);
+    assert!(HELPERS_SIZE == HELPERS_SETTLES + 8);
     // A byte for each value's tag, and one for how many there are.
     assert!(BUILTIN_COUNT as usize == 8 * BUILTIN_TAKES);
 };

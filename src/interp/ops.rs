@@ -36,11 +36,7 @@ pub fn binary(op: BinOp, l: Value, r: Value, span: Span) -> Eval {
                 .ok_or_else(|| runtime("integer overflow in `+`").code("E503").at(span)),
             // One block: both texts copied once into the new string.
             (Str(a), Str(b)) => Ok(Str(Text::joined(a, b))),
-            (List(a), List(b)) => {
-                let mut v = a.borrow().to_vec();
-                v.extend(b.borrow().iter().cloned());
-                Ok(Value::list(v))
-            }
+            (List(a), List(b)) => Ok(List(a.joined(b))),
             (Str(_), other) | (other, Str(_)) if !matches!(other, Str(_)) => Err(type_err("add")
                 .with_hint(
                     "build strings with interpolation: \"total: ${n}\", or convert with str(n)",

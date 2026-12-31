@@ -15,13 +15,16 @@
 //!      0     8  count  how many values hold the block             every kind
 //!
 //!      8     4  busy   zero while nobody reads or changes it      lists, maps
-//!     12     4  state  zero in a plain block
+//!     12     2         the runtime's own
+//!     14     2  state  bits: see below
 //!     48    16  each   the items, as long as the block has room for them
 //!
 //!     16     8  items  the address of the first item              lists
 //!     24     8  len    how many items there are
-//!     32     8  room   how many items the memory at `items` takes
-//!     40     8         the runtime's own
+//!     32     4  ints   zero, and so are the next two: see below
+//!     36     4  floats
+//!     40     4  bools
+//!     44     4  room   how many items the memory at `items` takes
 //!
 //!     16     4         the runtime's own                          maps
 //!     20     4  shape  the map's shape, and two bits: see below
@@ -86,16 +89,36 @@
 //!   [`VALUES`], where it was asked for with room for no more than [`OWN`].
 //! - It writes nothing else of the block.
 //!
-//! **A block's state** says what has to be done before it is changed (since
+//! **A block's state** is bits. Two say what has to be done before it is changed (since
 //! interface 16): [`WALKED`], [`LENDS`]. Whoever sets one counts as a reader in `busy`
 //! too, for as long as it is set. So the four bytes at [`BUSY`] say it all: they are
-//! zero, and the block may be changed, or the change is the runtime's. Nobody sets a
-//! state yet, and until somebody does a body needn't ask. A state that matters to who
-//! only reads as well (values that lie otherwise) would need a question of its own at
-//! every read. There is none of that kind yet.
+//! zero, and the block may be changed, or the change is the runtime's. Nobody sets
+//! one of these yet, and until somebody does a body needn't ask.
+//!
+//! The others are the runtime's, and a list has some of them at all times ([`OWN_BITS`]). So no
+//! body takes the state for zero, and none writes it.
+//!
+//! **A list whose items are all whole numbers, all floats or all bools has them as such** (since
+//! interface 21): eight bytes for each of the first two, one for a bool, which is 0 or 1. There is
+//! a length for each kind beside the one for values ([`LIST_INTS`], [`LIST_FLOATS`],
+//! [`LIST_BOOLS`]), and at most one of the four isn't zero. So a body that has a list of floats
+//! before it compares an index with the length for floats, and that asks two things at once:
+//! whether the list is one of floats, and whether it's that long.
+//!
+//! - **Zero in one length doesn't say that the list is empty.** [`BUSY`] tells the two apart: it's
+//!   [`FLAT`] in a list whose memory is for one of the three kinds, also while there is nothing in
+//!   it, and zero in one of values.
+//! - A body may write an item of the list's kind over another. It may put one behind the last where
+//!   there is room, which [`LIST_ROOM`] counts in items of that kind, if there is one already. The
+//!   first item of an empty list is the runtime's to put: it chooses by it how the items lie.
+//! - Whatever else changes such a list may make it one of values, where it lies or elsewhere. Then
+//!   nothing is where a body last saw it. A helper may do that which looks for its values and says
+//!   where they are. No builtin does that says it changes nothing, no comparison, and nothing that
+//!   makes a text or a new list out of it.
+//! - No list of values becomes one of these but an empty one, by its first item.
 //!
 //! **Nobody has a list or a map open while native code runs** (since
-//! interface 13): `busy` is zero in every one that a body can reach, when it
+//! interface 13): `busy` is zero in every one that a body can reach, or [`FLAT`], when it
 //! is entered and when whatever it called has returned. So a body need not
 //! ask. The runtime keeps to it by the way it is built. What runs a script's
 //! function takes the interpreter to itself, and a function that has a list
@@ -128,14 +151,13 @@ pub const COUNT: usize = 0;
 /// for a build that looks after itself to see that this is so.
 pub const BUSY: usize = 8;
 
-/// Where it has its state, two bytes behind that: zero in a plain block. Who set
-/// one is among those that [`BUSY`] counts, so that is what is asked for.
-pub const STATE: usize = 12;
+/// Where it has two bytes that say how many functions hold it that captured it. They aren't in
+/// [`COUNT`]. A body has no use for this: it hands the last of the others to the runtime, which
+/// asks for them.
+pub const FUNCTIONS: usize = 12;
 
-/// And in the two bytes behind those how many functions hold it that captured it. They
-/// aren't in [`COUNT`]. A body has no use for this: it hands the last of the others to the
-/// runtime, which asks for them.
-pub const FUNCTIONS: usize = 14;
+/// Where it has its state: two bytes, right in front of a list's address.
+pub const STATE: usize = 14;
 
 /// The bit of a list's state that says that a loop walks this list itself, and not a
 /// copy: before the list is changed, the loop gets a copy of the items.
@@ -145,16 +167,68 @@ pub const WALKED: u16 = 1;
 /// is walked: this is the head by which the loop finds them.
 pub const LENDS: u16 = 1 << 1;
 
+/// The bits of the state that say that something has to be done before a change. Who set one is
+/// among those that [`BUSY`] counts, so that is what is asked for.
+pub const BEFORE_A_CHANGE: u16 = WALKED | LENDS;
+
+/// The bit that says that nothing lies in it but null, bools, numbers and texts, so that nothing
+/// in it leads to a list or a map. (A chain can: its steps are functions.) Where it's zero, nobody
+/// has said so: whoever makes a block needn't know. Nobody sets it yet.
+pub const LEAF: u16 = 1 << 2;
+
+/// The bit that says that the block stands on the runtime's list of those that may be held by
+/// nobody but themselves. Nobody sets it yet.
+pub const WRITTEN: u16 = 1 << 3;
+
+/// The bit of a list's state that says that places in front of its first item are free. The word
+/// right in front of that says how many.
+pub const GONE: u16 = 1 << 4;
+
+/// The two bits of a list's state that say what the memory at [`LIST_ITEMS`] is for, also while
+/// there is nothing in it: values, which is none of them, or one of the next three.
+pub const KIND_BITS: u16 = 0b11 << 6;
+
+/// Whole numbers, eight bytes each.
+pub const INTS: u16 = 1 << 6;
+
+/// Floats, eight bytes each.
+pub const FLOATS: u16 = 2 << 6;
+
+/// Bools, a byte each, which is 0 or 1.
+pub const BOOLS: u16 = 3 << 6;
+
+/// What a list has at [`BUSY`] whose memory isn't for values, while nobody has it open. How many
+/// read it is counted up from there. So whoever asks whether a list may be read as one of values,
+/// or changed as one, finds that it may not.
+pub const FLAT: i32 = i32::MIN;
+
+/// The bits of a list's state that say how many items the block itself has room for.
+pub const OWN_BITS: u16 = 0b11_1111 << OWN_SHIFT;
+
+/// How far up in the state those bits are.
+pub const OWN_SHIFT: u32 = 8;
+
 /// Where a list's block has the address of its first item. It is an address
 /// even where there is no item, and never zero.
 pub const LIST_ITEMS: usize = 16;
 
-/// Where a list's block says how many items there are: a word.
+/// Where a list's block says how many items there are, if they are values: a word.
 pub const LIST_LEN: usize = 24;
 
+/// Where a list's block says how many whole numbers there are, if the items lie as such, eight bytes
+/// each, and not as values: four bytes. It's zero in every other list.
+pub const LIST_INTS: usize = 32;
+
+/// Where it says how many floats there are, if the items lie as such, eight bytes each.
+pub const LIST_FLOATS: usize = 36;
+
+/// Where it says how many bools there are, if the items lie as such, a byte each.
+pub const LIST_BOOLS: usize = 40;
+
 /// Where a list's block says how many items the memory at [`LIST_ITEMS`] has
-/// room for: a word.
-pub const LIST_ROOM: usize = 32;
+/// room for, of the kind that it is for: four bytes. So the word at [`LIST_LEN`], which is never
+/// more, has nothing in its upper half.
+pub const LIST_ROOM: usize = 44;
 
 /// Where a map's block has the word that says its shape: four bytes. The lower ones of
 /// their bits are the shape ([`SHAPE_BITS`]), and the two above are [`ELSEWHERE`] and

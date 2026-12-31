@@ -187,8 +187,19 @@ pub fn item(r0: *const u8, reg: usize, n: usize) -> Option<Handed> {
     // SAFETY: the register holds the list, which lies as `mod@block` says one does. Item `n`
     // is one of its own, and what that says is a block is one with a count.
     unsafe {
-        let len = block.byte_add(block::LIST_LEN).cast::<usize>().read();
         let items = block.byte_add(block::LIST_ITEMS).cast::<*const u8>().read();
+        // Numbers and bools that lie as such: at most one of the lengths isn't zero.
+        let many = |at: usize| block.byte_add(at).cast::<u32>().read() as usize;
+        if n < many(block::LIST_INTS) {
+            return Some((value::INT, items.cast::<u64>().add(n).read()));
+        }
+        if n < many(block::LIST_FLOATS) {
+            return Some((value::FLOAT, items.cast::<u64>().add(n).read()));
+        }
+        if n < many(block::LIST_BOOLS) {
+            return Some((value::BOOL, items.add(n).read().into()));
+        }
+        let len = block.byte_add(block::LIST_LEN).cast::<usize>().read();
         let (tag, word) = (n < len).then(|| holds(items, n))?;
         if tag >= value::OWNS {
             let count = word as usize as *mut u8;
@@ -341,7 +352,8 @@ pub fn fills(block: u64, items: &[(u8, u64)], shape: Option<u32>) {
 /// One item more at the end of the list whose block is at `list`, as a body puts it there. Where
 /// there is no room for it, `room` makes some and gives the address where the items lie from then
 /// on ([`Helpers::make_room`](crate::Helpers::make_room)). Whether it was asked. The caller has
-/// counted a holder for the list and for the item, and nobody has the list open.
+/// counted a holder for the list and for the item, and nobody has the list open. It's one of
+/// values, with one at least.
 pub fn pushes(list: u64, (tag, word): (u8, u64), room: impl FnOnce() -> u64) -> bool {
     let list = list as usize as *mut u8;
     // SAFETY: the block lies as `mod@block` says a list's does. There is room for an item
@@ -349,7 +361,7 @@ pub fn pushes(list: u64, (tag, word): (u8, u64), room: impl FnOnce() -> u64) -> 
     unsafe {
         let len = list.byte_add(block::LIST_LEN).cast::<usize>();
         let n = len.read();
-        let is_full = n >= list.byte_add(block::LIST_ROOM).cast::<usize>().read();
+        let is_full = n >= list.byte_add(block::LIST_ROOM).cast::<u32>().read() as usize;
         let first = match is_full {
             true => room() as usize as *mut u8,
             false => list.byte_add(block::LIST_ITEMS).cast::<*mut u8>().read(),

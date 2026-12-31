@@ -53,7 +53,7 @@ impl Options {
                     }
                     ("retry_irreversible", v) => o.retry_irreversible = v.truthy(),
                     ("names", Value::List(l)) => {
-                        o.names = l.borrow().iter().map(|n| n.display()).collect();
+                        o.names = l.items().iter().map(|n| n.display()).collect();
                     }
                     ("names", other) => {
                         return Err(type_error(format!(
@@ -91,7 +91,7 @@ pub fn light(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> 
         Value::Chain(c) => c.clone(),
         Value::List(items) => {
             let steps = items
-                .borrow()
+                .items()
                 .iter()
                 .enumerate()
                 .map(|(n, v)| ChainStep {

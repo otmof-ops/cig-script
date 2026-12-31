@@ -153,12 +153,12 @@ pub(crate) fn rows_to_text(
         ))
         .at(s));
     };
-    let list = list.borrow();
+    let list = list.items();
     let mut out = String::new();
     let mut columns: Option<Vec<Key>> = None;
     for (n, row) in list.iter().enumerate() {
         let fields: Vec<String> = match row {
-            Value::List(r) => r.borrow().iter().map(|v| v.display()).collect(),
+            Value::List(r) => r.items().iter().map(|v| v.display()).collect(),
             Value::Map(m) => {
                 let m = m.borrow();
                 let cols = columns.get_or_insert_with(|| m.keys().cloned().collect());

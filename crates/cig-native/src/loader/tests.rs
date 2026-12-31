@@ -1596,6 +1596,7 @@ mod in_no_file {
 ))]
 pub(crate) mod on_linux {
     use super::*;
+    use crate::block;
     use crate::fixture::{counting_section, entry_section, leaving_section, stopping_section};
     use crate::format::{op, Body, Entry, Exit, Rule, Section, Site, Ty};
     use crate::frames::{HERE, NEW};
@@ -2524,6 +2525,18 @@ pub(crate) mod on_linux {
             asked_for("room", list.word << 8 | u64::from(list.tag));
             0x6000 + list.word
         }
+        fn item_of(list: &Held, index: i64) -> Option<(u8, u64)> {
+            asked_for("item", list.word << 8 | u64::from(list.tag));
+            assert_ne!(index, 13, "an item blew up");
+            (index.unsigned_abs() < 3).then_some((3, index as u64))
+        }
+        fn new_flat(kind: u16, room: u32) -> u64 {
+            asked_for("flat", u64::from(kind) << 32 | u64::from(room));
+            0x8000 + u64::from(room)
+        }
+        fn settles(list: &Held) {
+            asked_for("settles", list.word << 8 | u64::from(list.tag));
+        }
         fn new_function(&mut self, which: u32, laid: LaidDown<'_, Held>) -> Option<Held> {
             asked_for("function", u64::from(which) << 8 | laid.count() as u64);
             for it in laid.each() {
@@ -2877,6 +2890,50 @@ pub(crate) mod on_linux {
         assert_eq!(ask(&mut Making, 9, &row[..1]).0, 0);
         let (made, asked) = ask(&mut Recording::unscripted(), 4, &row[..2]);
         assert_eq!((made, asked), (0, vec![]));
+    }
+
+    /// What a body asks about a list whose items may lie as such: the host is lent the list, and
+    /// nothing is dropped. What an item is comes back in two words.
+    #[test]
+    fn a_list_is_asked_for_an_item_and_made_of_a_kind_with_nothing_dropped() {
+        fn said<T>(ask: impl FnOnce(*mut Context) -> T) -> (T, Vec<(&'static str, u64)>) {
+            ASKED.with(|all| all.borrow_mut().clear());
+            let gave = ask(&mut Context::new(100, 10));
+            (gave, ASKED.with(|all| all.borrow_mut().drain(..).collect()))
+        }
+        let list = 0x77 << 8 | u64::from(value::LIST);
+        let item = |index: i64| {
+            // SAFETY: the host of this glue looks at no address that it's lent.
+            let (gave, asked) =
+                said(|ctx| unsafe { (glue::item_of_c::<Making>)(ctx, 0x77, index) });
+            assert_eq!(asked, [("item", list)]);
+            (gave.what, gave.word)
+        };
+        assert_eq!((item(2), item(-1)), ((3, 2), (3, u64::MAX)));
+        assert_eq!(item(3), (layout::NO_ITEM, 0));
+        // A panic is no item, and waits for the body to return.
+        assert_eq!(item(13), (layout::NO_ITEM, 0));
+        assert!(glue::take_panic().is_some());
+        for kind in [block::INTS, block::FLOATS, block::BOOLS, 0] {
+            // Whatever else is in that word is no kind.
+            let word = u32::from(kind) | 0xF_0001;
+            // SAFETY: as above.
+            let (made, asked) = said(|ctx| unsafe { (glue::new_flat_c::<Making>)(ctx, word, 9) });
+            assert_eq!(
+                (made, asked),
+                (0x8009, vec![("flat", u64::from(kind) << 32 | 9)])
+            );
+        }
+        // SAFETY: as above.
+        let ((), asked) = said(|ctx| unsafe { (glue::settles_c::<Making>)(ctx, 0x77) });
+        assert_eq!(asked, [("settles", list)]);
+        // A host whose values lie otherwise is asked nothing about them.
+        // SAFETY: as above.
+        let (gave, asked) = said(|ctx| unsafe {
+            (glue::settles_c::<Recording>)(ctx, 0x77);
+            (glue::item_of_c::<Recording>)(ctx, 0x77, 0)
+        });
+        assert_eq!((gave.what, asked), (layout::NO_ITEM, vec![]));
     }
 
     #[test]
@@ -3424,5 +3481,255 @@ pub(crate) mod on_linux {
             }
             other => panic!("{:?}", other.map(|m| m.len())),
         }
+    }
+}
+
+/// Code that comes a piece at a time ([`Mapped::arm_in_pieces`]).
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod in_pieces {
+    use super::on_linux::{fixture, Recording};
+    use super::*;
+    use crate::{Body, Section};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// Where in the file the code begins.
+    const AT: usize = 65_536;
+
+    /// How much comes at once here: a page.
+    fn unit() -> usize {
+        // SAFETY: `sysconf` only reads a constant of the system.
+        usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).expect("a page")
+    }
+
+    /// A section with a body that stops at once at each of `offsets`, and whatever is no code
+    /// between them.
+    fn section(offsets: &[usize], len: usize) -> (Vec<u8>, Tables) {
+        let (one, tables) = fixture(&[0, 1]);
+        let stops = &one[..tables.bodies[1].offset as usize];
+        let mut code = vec![0; len];
+        let mut bodies = Vec::new();
+        for (func, at) in (0..).zip(offsets) {
+            code[*at..*at + stops.len()].copy_from_slice(stops);
+            bodies.push(Body {
+                func,
+                offset: *at as u32,
+                ..tables.bodies[0].clone()
+            });
+        }
+        let section = Section {
+            arch: tables.arch,
+            module: tables.module,
+            code,
+            entries: Vec::new(),
+            sites: Vec::new(),
+            bodies,
+            rule: tables.rule,
+        };
+        let body = section.to_bytes().expect("a section");
+        let tables = Tables::parse(&body).expect("its tables");
+        (body, tables)
+    }
+
+    /// The code of a file, a piece at a time, and what was asked of whoever checks it.
+    struct Coming {
+        keep: tempfile::NamedTempFile,
+        code: Code,
+        asked: Rc<RefCell<Vec<(usize, usize)>>>,
+    }
+
+    impl Coming {
+        /// `also` is asked beside whether the bytes are those of `body`.
+        fn of(
+            (body, tables): &(Vec<u8>, Tables),
+            also: impl Fn(&std::path::Path, usize) -> bool + 'static,
+        ) -> Coming {
+            let (keep, file) = file_with(AT, body);
+            let len = tables.code_len as usize;
+            let (mapped, lies) = Mapped::room_for(file, AT as u64, len).expect("room");
+            let asked = Rc::new(RefCell::new(Vec::new()));
+            let (says, is, path) = (Rc::clone(&asked), body.clone(), keep.path().to_owned());
+            let is_right = move |at: usize, bytes: &[u8]| {
+                says.borrow_mut().push((at, bytes.len()));
+                bytes == &is[at..at + bytes.len()] && also(&path, at)
+            };
+            // SAFETY: the file is this test's own, and what is written to it after `file_with`
+            // is seen before it's run, which the test is about. The code is the fixture's: a
+            // function of the body signature at each body's offset, that reads nothing and
+            // returns a stop's bits.
+            // Its pieces are shorter than a page, so a page of them comes at once.
+            let code = unsafe { mapped.arm_in_pieces(lies, tables, 1024, Box::new(is_right)) };
+            let code = code.expect("armed");
+            Coming { keep, code, asked }
+        }
+
+        /// What was asked since the last time.
+        fn asked(&self) -> Vec<(usize, usize)> {
+            std::mem::take(&mut self.asked.borrow_mut())
+        }
+
+        /// The body can be entered, and does what it does; or it can't, in any way there is.
+        fn runs(&self, body: usize) -> bool {
+            let mut ctx = Context::new(100, 10);
+            let stop = self
+                .code
+                .enter(body, 0, &mut ctx, &mut Recording::unscripted());
+            assert_eq!(stop.is_some(), self.code.address(body).is_some());
+            assert!(stop.is_none_or(|stop| stop == Stop::At(0)), "{stop:?}");
+            stop.is_some()
+        }
+
+        /// How many bytes of the file are mapped, all of them to be read and run and none to
+        /// be written.
+        fn mapped(&self) -> usize {
+            let maps = std::fs::read_to_string("/proc/self/maps").expect("the mappings");
+            let name = self.keep.path().to_str().expect("a name");
+            let these = maps.lines().filter(|line| line.ends_with(name));
+            let long = |line: &str| {
+                assert!(line.contains(" r-xp "), "{line}");
+                let (from, to) = line.split_once(' ')?.0.split_once('-')?;
+                let number = |hex| usize::from_str_radix(hex, 16).ok();
+                Some(number(to)? - number(from)?)
+            };
+            these.map(|line| long(line).expect(line)).sum()
+        }
+    }
+
+    #[test]
+    fn a_piece_comes_when_the_first_body_in_it_is_wanted_and_once() {
+        let unit = unit();
+        // Two in the first piece, one that reaches over the next three, two in the last,
+        // which is shorter.
+        let offsets = [0, unit / 2, unit + 64, 4 * unit + 8, 4 * unit + 64];
+        let coming = Coming::of(&section(&offsets, 4 * unit + 128), |_, _| true);
+        assert!((0..5).all(|body| !coming.runs(body)));
+        assert_eq!((coming.mapped(), coming.asked()), (0, vec![]));
+
+        coming.code.brings(0).expect("the first");
+        assert_eq!(coming.asked(), [(0, unit)]);
+        assert_eq!(coming.mapped(), unit);
+        // Another body in the same piece is another question, and asks nobody.
+        assert_eq!((coming.runs(0), coming.runs(1)), (true, false));
+        coming.code.brings(1).expect("the second");
+        // It reaches to where the third begins.
+        assert_eq!(coming.asked(), [(unit, unit)]);
+        assert!(coming.runs(1));
+
+        coming.code.brings(4).expect("the last");
+        assert_eq!(coming.asked(), [(4 * unit, 128)]);
+        assert_eq!((coming.runs(3), coming.runs(4)), (false, true));
+        // What is missing between those that are there comes at once.
+        coming.code.brings(2).expect("the long one");
+        assert_eq!(coming.asked(), [(2 * unit, 2 * unit)]);
+        coming.code.brings(3).expect("the fourth");
+        assert_eq!(coming.asked(), []);
+        assert!((0..5).all(|body| coming.runs(body)));
+        assert_eq!(coming.mapped(), 5 * unit);
+        // And none comes twice.
+        (0..5).for_each(|body| coming.code.brings(body).expect("there"));
+        assert_eq!(coming.asked(), []);
+        assert!(matches!(coming.code.brings(5), Err(MapError::Mismatch(_))));
+    }
+
+    #[test]
+    fn a_piece_that_is_not_right_is_never_mapped_and_the_others_are() {
+        let unit = unit();
+        let offsets = [0, unit, unit + 64, 3 * unit];
+        // The third piece is not as it was made: it belongs to the third body.
+        let coming = Coming::of(&section(&offsets, 4 * unit), move |_, at| at != 2 * unit);
+        for (body, is_right) in [(0, true), (1, true), (2, false), (3, true)] {
+            assert_eq!(coming.code.brings(body).is_ok(), is_right, "{body}");
+            assert_eq!(coming.runs(body), is_right, "{body}");
+        }
+        assert_eq!(coming.mapped(), 3 * unit);
+        let said = coming.code.brings(2).expect_err("still not");
+        assert!(said.to_string().contains("not as it was made"), "{said}");
+    }
+
+    /// The file is written to between the check and the mapping: what is mapped then is not what
+    /// was checked, and it doesn't stay.
+    #[test]
+    fn what_changes_behind_the_check_is_not_run() {
+        use std::os::unix::fs::FileExt;
+        let unit = unit();
+        let coming = Coming::of(&section(&[0, unit], 2 * unit), move |path, at| {
+            let file = std::fs::OpenOptions::new().write(true).open(path);
+            let file = file.expect("the test's own file");
+            file.write_all_at(&[0xF4], (AT + at + unit - 1) as u64)
+                .expect("written");
+            true
+        });
+        let said = coming.code.brings(0).expect_err("another byte lies there");
+        assert!(said.to_string().contains("does not hold"), "{said}");
+        assert_eq!((coming.runs(0), coming.mapped()), (false, 0));
+    }
+
+    #[test]
+    fn entries_come_with_all_that_lies_in_front_of_the_bodies() {
+        let arch = Arch::host().expect("a target with a loader");
+        let section = crate::fixture::entry_section(arch, [5; 32], &[1, 2], 7, &[3]);
+        let section = section.expect("a target with a loader");
+        let body = section.to_bytes().expect("a section");
+        let tables = Tables::parse(&body).expect("its tables");
+        let coming = Coming::of(&(body, tables), |_, _| true);
+        let mut ctx = Context::new(100, 10);
+        assert_eq!(coming.code.call(0, &mut ctx, &[35]), None);
+        assert_eq!(coming.code.entry_address(0), None);
+        coming.code.brings_the_entries().expect("the entries");
+        assert_eq!(coming.asked().len(), 1);
+        for entry in 0..2 {
+            assert_eq!(coming.code.call(entry, &mut ctx, &[35]), Some((0, 42)));
+            assert!(coming.code.entry_address(entry).is_some());
+        }
+        // The body lies in the same piece, and it's asked for by itself.
+        assert!(!coming.runs(0));
+        coming.code.brings(0).expect("the body");
+        assert_eq!((coming.runs(0), coming.asked()), (true, vec![]));
+    }
+
+    #[test]
+    fn there_is_room_for_what_lies_in_the_file_and_can_be_mapped() {
+        let refused = |offset, len| {
+            let (_keep, file) = file_with(AT, &[0xC3; 100]);
+            let refused = Mapped::room_for(file, offset, len);
+            refused.map(drop).expect_err("no room for that")
+        };
+        assert!(matches!(refused(AT as u64, 0), MapError::Empty));
+        let odd = refused(1, 10);
+        assert!(matches!(odd, MapError::NotPageAligned { .. }), "{odd}");
+        for (offset, len) in [(AT as u64, 101), (0, AT + 101), (2 * AT as u64, 1)] {
+            let past = refused(offset, len);
+            assert!(matches!(past, MapError::PastEnd { .. }), "{past}");
+        }
+    }
+
+    #[test]
+    fn code_in_pieces_is_held_to_its_tables() {
+        let whole = section(&[0], 100);
+        let armed = |piece: usize, change: fn(&mut Tables)| {
+            let (_keep, file) = file_with(AT, &whole.0);
+            let (mapped, lies) = Mapped::room_for(file, AT as u64, 100).expect("room");
+            let mut tables = whole.1.clone();
+            change(&mut tables);
+            // SAFETY: nobody says of any piece that it's right, so none is ever mapped.
+            let armed =
+                unsafe { mapped.arm_in_pieces(lies, &tables, piece, Box::new(|_, _| false)) };
+            armed.map(|code| assert!(code.brings(0).is_err()))
+        };
+        assert!(armed(4096, |_| ()).is_ok());
+        assert!(armed(4097, |_| ()).is_err());
+        assert!(armed(4096, |tables| tables.code_len = 99).is_err());
+        assert!(armed(4096, |tables| tables.bodies[0].offset = 100).is_err());
+        assert!(armed(4096, |tables| tables.bodies[0].resumes.clear()).is_err());
+        assert!(armed(4096, |tables| {
+            tables.arch = match tables.arch {
+                Arch::X86_64 => Arch::Aarch64,
+                Arch::Aarch64 => Arch::X86_64,
+            }
+        })
+        .is_err());
     }
 }
