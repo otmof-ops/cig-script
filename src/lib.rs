@@ -37,6 +37,7 @@ pub mod lower;
 pub mod native;
 pub(crate) mod pace;
 pub mod pass;
+pub mod pieces;
 pub mod pin;
 pub mod program;
 pub(crate) mod ranks;
