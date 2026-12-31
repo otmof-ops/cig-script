@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# A text is cut into words and signs by hand, and the words are counted by their first letter and their length.
+stick rounds = int(args.get(0, "40"))
+stick LINE = "The quick (brown) fox jumps over 13 lazy dogs; it doesn't mind, does it? No: 42 times no! "
+roll text = ""
+for i in 0..30 { text += LINE }
+
+pull is_letter(c) {
+  snuff (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or c == "'"
+}
+
+pull cut(text) {
+  stick found = []
+  stick n = text.len()
+  roll i = 0
+  while i < n {
+    stick c = text[i]
+    if c == " " {
+      i += 1
+      continue
+    }
+    roll to = i + 1
+    if is_letter(c) {
+      while to < n and is_letter(text[to]) { to += 1 }
+      found.push({kind: "word", text: text.slice(i, to)})
+    } else {
+      found.push({kind: "sign", text: c})
+    }
+    i = to
+  }
+  snuff found
+}
+
+roll last = ""
+for round in 0..rounds {
+  stick by = {}
+  roll signs = 0
+  for t in cut(text) {
+    if t.kind == "sign" {
+      signs += 1
+      continue
+    }
+    stick key = t.text[0].lower()
+    by[key] = by.get(key, 0) + t.text.len()
+  }
+  last = "${by.len()} letters, ${signs} signs, t ${by.get("t", 0)}"
+}
+exhale last

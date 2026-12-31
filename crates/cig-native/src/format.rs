@@ -109,8 +109,20 @@ pub const VERSION: u32 = 4;
 /// [`Helpers::captured`](crate::Helpers::captured) says where the value of a cell lies that a
 /// register of the body's own function carries
 /// ([`layout::OWN_CELL`](crate::layout::OWN_CELL)), and a function that has such registers
-/// may have calls in place, which was no body before.
-pub const INTERFACE: u32 = 17;
+/// may have calls in place, which was no body before. In interface 18 a body in the code of
+/// a script's runs has a way in at the first instruction of each loop that is machine code.
+/// A run leaves any body at any step (cig-script's decision 0017), and a loop without a way
+/// in is the bytecode's from its first turn to its last. The builtins that look at nothing but
+/// their arguments are called with no frame since then, and texts are put together the same way
+/// ([`Helpers::builtin`](crate::Helpers::builtin)). And the runtime says where the value under
+/// a key of a map lies ([`Helpers::at_key`](crate::Helpers::at_key)), and gives a list room for
+/// an item that the body puts there ([`Helpers::make_room`](crate::Helpers::make_room)). And a body may have the
+/// walk of a list's `map` or `filter` in place, with the function that it calls: a row at a
+/// `callm` says so ([`Placed`], [`layout::WALK_LIST`](crate::layout::WALK_LIST)). A VM without
+/// that refuses the row, and with it the body. And the cell of an instruction that writes a
+/// field says which shape a map had before it got it
+/// ([`layout::FIELD_FROM`](crate::layout::FIELD_FROM)), so a body gives a map its field by itself.
+pub const INTERFACE: u32 = 18;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64
@@ -352,6 +364,14 @@ impl Rule {
 /// `R(0)` is `R(A + 1)` of the function the call is in, so its arguments are
 /// where the bytecode puts them, and every register of it is at a place in the
 /// body's frame that both sides reckon from the bytecode alone.
+///
+/// **By a builtin.** A `callm` of a list's `map` or `filter` calls a function for each
+/// item. A body has all of it in place: the walk over the list, on registers behind those of
+/// the function ([`layout::WALK_LIST`](crate::layout::WALK_LIST) and those that follow it),
+/// and the call of the function that is made in there, which is this row. If the runtime
+/// has to go on inside that call, what it gives goes to the walk, and the rest of the
+/// walk is the builtin's. So whatever the body has done by then stays done, and nothing is
+/// done twice. Between two calls no body stops.
 ///
 /// **What the runtime does for one.** Nothing while machine code runs. Where
 /// somebody has to see the frame, it makes it, from this row: when the body

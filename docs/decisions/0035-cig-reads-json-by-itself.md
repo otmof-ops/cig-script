@@ -70,6 +70,14 @@ A document of 300 people (45 KB) takes 43 microseconds to write where it took 66
 
 Three more things were tried in one go and taken out again, since together they cost 4 to 13% more instructions in a quick build: the digits of a number and the short pieces between two special characters moved as sixteen bytes at once, and a record's values read from their row without the walk over its entries.
 
+### 9. The loop over an object's plain values is a function by itself
+
+(Since 31 December 2026.) Most of a text is read in one small loop, over the scalars of an object. It stood in the middle of the function that reads everything, and shared its registers with all that this one has to remember. So the place in the text went to memory and back at every value, and each value waited there for the end of the one before.
+
+Now the loop is a function (`scalars` in `reader.rs`). The functions for the rarer numbers get the place by its value and give back where they ended. Lent to them, it would have to lie in memory all the time.
+
+In builds as they ship, a document of 300 people is read in 0.94 of the cycles, with 1.02 of the instructions. What falls is the time in which the processor has instructions and none that can begin: by a fifth. A program that reads, changes and writes that document takes 0.94 to 0.97, on two cores. Small objects take between 0.93 and 1.00, for the call that each of them needs now. A quick build shows nothing of all this, since it packs the large function another way.
+
 ## What it gives
 
 The interpreter in builds as they ship, beside the one before, on a slow core of a hybrid x86-64 processor. Each number is a ratio of medians over five runs of each side by turns. It is of the parses alone: reading the texts and dropping the values.
@@ -100,6 +108,8 @@ A parse holds as much memory at its peak as before or less, 2 to 4 MB less for a
 - **One list for all that is known of the keys,** which doubles when it is full. It takes 3% fewer instructions, and up to 4 MB more at the peak where a text has hundreds of kinds of objects.
 - **A shape's own keys as the guess** instead of the text before them. It would have to look at the comma, the quotes, the colon and the blanks each time, and at which keys need escapes.
 - **Reading by an index of all quotes and brackets first,** as simdjson does. It is made for texts of which little is wanted. We make every value, and for rows the heap has a quarter of the time by now, and dropping the values an eighth.
+- **Short words that came before as one text** (2026-12-31). Data says the same words over and over, and each is a text of its own. Built and measured: a table of 128 places for texts of up to sixteen bytes, asked as long as enough of them come again. A program that reads, changes and writes 300 people took 473,000 cycles a pass with it and 461,000 without. A text of its own costs some 40 cycles, and looking for one among the last ones, holding it and letting it go costs as much. Taken out.
+- **The pieces of a string with escapes copied sixteen bytes at a time** (2026-12-31), and what isn't the piece's cut off again, where each of them is a `memcpy` of a few bytes. Built and measured as it ships: 0.95 to 1.02 of the instructions of reading short texts, long ones and texts of several lines, and nothing certain in cycles. A quick build had said 0.76, since it takes the C library's `memcpy`, and what ships has one of its own that is short for few bytes. Taken out. The test that puts every escape at every place among sixteen bytes stayed.
 - **AVX2 where the processor has it.** It would have to be asked for at run time, and gives something for long strings only.
 
 ## What it costs

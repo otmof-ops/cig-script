@@ -304,6 +304,12 @@ impl<N: Width> Row<N> {
     #[cold]
     #[inline(never)]
     fn push_elsewhere(&mut self, value: Value) {
+        self.push_with_more_room(value);
+    }
+
+    /// `value` behind the others, for which there is no room where they lie.
+    #[inline(always)]
+    fn push_with_more_room(&mut self, value: Value) {
         self.reserve(1);
         self.push(value);
     }
@@ -415,6 +421,12 @@ impl<N: Width> Row<N> {
     /// No values. The room stays.
     pub fn clear(&mut self) {
         self.truncate(0);
+    }
+
+    /// The address of the first value's place, for machine code that puts one behind the others
+    /// ([`cig_native::Helpers::make_room`]).
+    pub(crate) fn items_lie_at(&self) -> u64 {
+        self.head.items.as_ptr() as usize as u64
     }
 
     /// Room for `more` values, and for some that may follow them.
@@ -913,6 +925,19 @@ impl Part<AMap> {
         self.beside.own_keys_mut()
     }
 
+    /// `value` behind the others, if there is room for it where they lie. Otherwise it is given
+    /// back.
+    #[inline(always)]
+    pub(crate) fn push_value_in_room(&mut self, value: Value) -> Result<(), Value> {
+        self.row.push_in_room(value)
+    }
+
+    /// `value` behind the others, for which there is no room where they lie.
+    #[inline(always)]
+    pub(crate) fn push_value_with_more_room(&mut self, value: Value) {
+        self.moving(|row| row.push_with_more_room(value));
+    }
+
     /// `value` behind the others.
     #[inline(always)]
     pub(crate) fn push_value(&mut self, value: Value) {
@@ -1021,6 +1046,8 @@ const _: () = {
     assert!(offset_of!(Head<AMap>, part.beside) + 4 == block::SHAPE);
     assert!(offset_of!(Head<AMap>, part.row.items) == block::MAP_ITEMS);
     assert!(offset_of!(Head<AMap>, part.row.len) == block::MAP_LEN);
+    assert!(offset_of!(Head<AMap>, part.row.room) == block::MAP_ROOM);
+    assert!(size_of::<<<AMap as Kind>::Width as Width>::Room>() == 2);
     assert!(size_of::<Head<AMap>>() == block::VALUES);
     assert!(OWN == block::OWN);
 };
@@ -1237,6 +1264,44 @@ impl<K: Kind> From<New<K>> for Held<K> {
     }
 }
 
+impl Held<AMap> {
+    /// The address of the value under `key`, which is null where there is none. It's for machine
+    /// code, which asks this in the innermost loops ([`cig_native::Helpers::at_key`]): what
+    /// [`Held::borrow`] and [`get`](crate::shape::Entries::get) say, with no reader counted who
+    /// is gone before anybody can meet him.
+    ///
+    /// `None` where somebody changes the map just now. And where `is_a_method` and a method's
+    /// name may be a key of the map: that has to be looked for first.
+    #[inline(always)]
+    pub fn lies_under(&self, key: &str, is_a_method: bool) -> Option<*const Value> {
+        let map = self.to_look_in(is_a_method)?;
+        let found = map.get_here(key);
+        Some(found.map_or(std::ptr::null(), std::ptr::from_ref))
+    }
+
+    /// The same for a key that is put in if it isn't there. It's looked for where it most likely
+    /// is. If it isn't there, this gives what
+    /// [`get_at_once`](crate::shape::Entries::get_at_once) says of its hash, or zero.
+    #[inline(always)]
+    pub fn lies_at_once_under(&self, key: &str, is_a_method: bool) -> Result<*const Value, u64> {
+        let map = self.to_look_in(is_a_method).ok_or(0u64)?;
+        map.get_at_once(key).map(std::ptr::from_ref)
+    }
+
+    /// The map, unless one of the two reasons above speaks against it.
+    #[inline(always)]
+    fn to_look_in(&self, is_a_method: bool) -> Option<&Part<AMap>> {
+        if self.at.busy().get() < 0 {
+            return None;
+        }
+        // SAFETY: nobody changes the map: that was asked. And nobody begins to while the two
+        // functions above run, since they hash and compare texts and call nothing of anybody's.
+        // What they give is an address. Whoever follows it answers for that.
+        let map = unsafe { &*self.at.part() };
+        (!is_a_method || !map.may_have_a_methods_name()).then_some(map)
+    }
+}
+
 impl<K: Kind> Held<K> {
     /// How many hold it.
     #[inline(always)]
@@ -1440,7 +1505,7 @@ impl<K: Kind> Drop for Held<K> {
 /// `at` is a block nobody holds any more, and nobody else calls this for it.
 #[inline(never)]
 unsafe fn last<K: Kind>(at: At<K>) {
-    let _leave = drops::Leave::new();
+    let _level = drops::Level::new();
     /// Gives the block back when it is dropped, after what was in it: also where that
     /// fails.
     struct Back<K: Kind>(At<K>, Layout);
