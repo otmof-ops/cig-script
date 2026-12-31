@@ -128,7 +128,16 @@ pub const VERSION: u32 = 4;
 /// one for values ([`block::LIST_INTS`](crate::block::LIST_INTS)), and how much room it has in the
 /// four bytes behind those ([`block::LIST_ROOM`](crate::block::LIST_ROOM)). No list has anything but
 /// values in it yet.
-pub const INTERFACE: u32 = 20;
+/// Interface 21 has another way to call a body ([`layout::ARGUMENTS`](crate::layout::ARGUMENTS)): who
+/// makes the call writes its record, and hands over where that is, the steps that are left and the
+/// function's registers. The registers and the records of a machine stay where they are from then on
+/// ([`mod@room`](crate::room)), and a function's row always says something that can be called and
+/// read ([`Functions`](crate::frames::Functions)).
+/// And a function that is handed to a call in place needn't be made: behind the rows of
+/// a body's calls there may be one for each register that would have such a function
+/// ([`Placed::LATE`]). And a variable that only such functions share needs no cell while machine
+/// code runs, which a row says as well. A VM before that refuses such a row, and with it the body.
+pub const INTERFACE: u32 = 21;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64
@@ -383,6 +392,21 @@ impl Rule {
 /// somebody has to see the frame, it makes it, from this row: when the body
 /// asks for an instruction of the function to be run, and when the body
 /// returns a stop inside it ([`Context::within`](crate::Context::within)).
+///
+/// **A function that nobody has made.** In `each(xs, pack(x) { .. })` a body can have the call of
+/// `each` in place, and in there the one of the function that it's handed. Then nobody needs a value
+/// of that function, and the body makes none: null lies in the register of the argument. Whoever makes
+/// the frame of `each` wants the value, since the bytecode calls what that register has. So behind the
+/// rows of all calls there is one for each such register ([`Placed::LATE`]). Its `within` is the call
+/// whose frame wants it, and its `pc` the instruction of the function around that call which would have
+/// put it there: the `closure`, or a `mov` from another such register, that hands it on. Its `func` is
+/// the function. When a body goes on by itself inside of such a call, null is in these registers again.
+///
+/// **A variable that nobody shares.** What `total` is in `each(xs, pack(x) { total += x })` the bytecode
+/// has in a cell, since two functions share it. Where no value is made of any function that would, a
+/// body has it in the register by itself. A row says so that is of no call: [`Placed::LATE`] alone is
+/// its `within`, its `pc` the `cellnew`, and its `func` the body's own function. The runtime takes the
+/// value out of the cell before the body is entered, and makes a cell for it where that has stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Placed {
     /// The call it is inside of, by its place among the body's
@@ -393,6 +417,13 @@ pub struct Placed {
     pub pc: u32,
     /// The function it calls, by its index in the module.
     pub func: u32,
+}
+
+impl Placed {
+    /// With this in [`within`](Placed::within) the row is no call's: a register of the call that the
+    /// other bits name has a function that nobody has made, or a variable of the body's own function
+    /// has no cell where they name none. All such rows are behind those of the calls.
+    pub const LATE: u32 = 1 << 31;
 }
 
 /// One function's body: the function's index in the module (0 is the
@@ -408,7 +439,8 @@ pub struct Body {
     /// with.
     pub resumes: Vec<u32>,
     /// The calls it has in place, each after the one it is inside of. Machine
-    /// code names one by its place here, counted from 1.
+    /// code names one by its place here, counted from 1. Behind them are the registers of theirs that
+    /// have a function which nobody has made ([`Placed::LATE`]).
     pub calls: Vec<Placed>,
 }
 
@@ -840,6 +872,12 @@ impl fmt::Display for FormatError {
                 f,
                 "the call table has {extra} rows past the last body's run"
             ),
+            CallWithinNone { at, call, within } if within & Placed::LATE != 0 => write!(
+                f,
+                "row {} of body {at} is of a register of call {}, which is none of the calls before it",
+                call + 1,
+                within & !Placed::LATE
+            ),
             CallWithinNone { at, call, within } => write!(
                 f,
                 "call {} of body {at} is inside of call {within}, which is none before it",
@@ -993,11 +1031,23 @@ fn check(
                 return Err(FormatError::ResumesOutOfOrder { at, pc: w[1] });
             }
         }
-        for (call, placed) in b.calls.iter().enumerate() {
+        let mut calls = 0;
+        for (row, placed) in b.calls.iter().enumerate() {
             let within = placed.within;
-            if within as usize > call {
-                return Err(FormatError::CallWithinNone { at, call, within });
+            let is_of_one = match within & Placed::LATE {
+                // Each call is behind the one that it's in, and none is behind a row of the others.
+                0 => calls == row && within as usize <= row,
+                // (A row of no call is of the body's own function.)
+                _ => (within & !Placed::LATE) as usize <= calls,
+            };
+            if !is_of_one {
+                return Err(FormatError::CallWithinNone {
+                    at,
+                    call: row,
+                    within,
+                });
             }
+            calls += usize::from(within & Placed::LATE == 0);
         }
     }
     Ok(())
