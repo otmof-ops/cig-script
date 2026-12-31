@@ -33,6 +33,12 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A function keeps its machine code when it's handed something wrong** (#388, decision 0008,
+  section 4). A program that looks through a few thousand rows and catches the errors of the bad
+  ones hands null to a function that wants a list. Each time the machine code left, which was
+  counted as a guess that failed, and after 64 of them the function was bytecode for the good rows
+  too. Now a guess doesn't count as failed where the bytecode raises the error at that very
+  instruction and the function doesn't catch it itself.
 - **A script whose last line is `app.run()` is as fast the second time as the first** (#388).
   Bytecode that was kept is loaded function by function, and the first call of a function in a
   map's field took the way that only a builtin's call takes: a machine of its own, which reads its

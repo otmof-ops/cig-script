@@ -322,6 +322,20 @@ impl Pair {
     }
 }
 
+/// A leave on a guess ([`Native::left`]).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Leave {
+    /// The function whose body left, and the resume index it was entered at.
+    of: (usize, u32),
+    /// Where it stopped: a function, its own or one it has a call of in place,
+    /// and a pc of it.
+    place: (usize, u32),
+    /// How many frames there were up to the body's own, and the steps that the
+    /// run had counted.
+    pub(super) frames: usize,
+    steps: u64,
+}
+
 impl BodyEntry {
     /// The body with index `code_index` in the mapped code and resume
     /// points `pcs`, held against its function's instructions, `lines`:
@@ -559,6 +573,13 @@ impl BodyEntry {
         }
         self.close_at(at as usize);
         true
+    }
+
+    /// The last guess that was counted at resume index `at` hasn't failed after all.
+    fn takes_back(&self, at: u32) {
+        if let Some(pair) = self.pairs.get(at as usize) {
+            pair.misses.set(pair.misses.get().saturating_sub(1));
+        }
     }
 
     /// Resume point `at` is one no longer: the bytecode has its instruction
@@ -852,6 +873,8 @@ pub struct Native {
     /// of (decision 0008, section 7). Written where a leave is counted
     /// ([`Native::left`]) and read when the run has ended.
     leaves: RefCell<Vec<((usize, u32), u64)>>,
+    /// The last of them, until somebody asks ([`Native::is_from_there`]).
+    last_leave: Cell<Option<Leave>>,
     /// For an entry of the native cache that holds typed entries: their
     /// rows (`rows`, `of`), in a `Native` of their own that has no code,
     /// no site and no body. They are kept out of this one so that none
@@ -985,6 +1008,7 @@ impl Native {
             patient: false,
             slice: Cell::new(WHOLE),
             leaves: RefCell::new(Vec::new()),
+            last_leave: Cell::new(None),
             typed: None,
             unit: OnceCell::new(),
             tries: None,
@@ -1388,7 +1412,10 @@ impl Native {
     /// patient: a pc that takes a window of leaves in one run is a mark of the
     /// kept profile ([`Native::marks`]). The mark is cleared in `ctx`, the
     /// context the body returned with. The VM calls this where it takes the
-    /// stop, after the body's steps are counted ([`Pair::counted`]).
+    /// stop, after the body's steps are counted ([`Pair::counted`]). `now` is
+    /// how many frames there are up to the body's own, and the run's steps:
+    /// by those an error that is raised next is known to be from there
+    /// ([`Native::is_from_there`]).
     ///
     /// The counts lie here, beside the bodies' cells and not in them: a
     /// field more in [`BodyEntry`] moves the size the driver indexes the
@@ -1401,8 +1428,15 @@ impl Native {
         functions: &Functions,
         (func, body, at): (usize, &BodyEntry, u32),
         place: (usize, u32),
+        now: (usize, u64),
         ctx: &mut Context,
     ) -> bool {
+        self.last_leave.set(Some(Leave {
+            of: (func, at),
+            place,
+            frames: now.0,
+            steps: now.1,
+        }));
         if let Ok(mut leaves) = self.leaves.try_borrow_mut() {
             match leaves.binary_search_by_key(&place, |e| e.0) {
                 Ok(i) => {
@@ -1415,6 +1449,45 @@ impl Native {
         }
         ctx.flags &= !Context::LEFT_ON_A_GUESS;
         !self.patient() && self.missed(functions, func, body, at)
+    }
+
+    /// The leave on a guess that an error comes from, which was raised at
+    /// `place` when the run had counted so many steps: a body stopped at that
+    /// very instruction, and nothing has run in between. (Whoever comes to an
+    /// instruction again comes by the head of a loop or the start of a
+    /// function, and that counts a step.) `None` for any other error.
+    pub(super) fn is_from_there(&self, place: (usize, u32), steps: u64) -> Option<Leave> {
+        let last = self.last_leave.take()?;
+        (last.place == place && last.steps == steps).then_some(last)
+    }
+
+    /// The error that came from `leave` ends the function whose body left there,
+    /// or the call of it: so that was no guess that failed, but an error of the
+    /// script's, which the bytecode raises whoever runs the function (decision
+    /// 0008, section 4). Neither count has it any more: the resume point's, and
+    /// the one of the place.
+    #[cold]
+    pub(super) fn takes_back(&self, leave: Leave) {
+        let (func, at) = leave.of;
+        self.takes_back_at(func, at);
+        if let Ok(mut leaves) = self.leaves.try_borrow_mut() {
+            if let Ok(i) = leaves.binary_search_by_key(&leave.place, |e| e.0) {
+                match leaves.get_mut(i) {
+                    Some(e) if e.1 > 1 => e.1 -= 1,
+                    _ => {
+                        leaves.remove(i);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The last guess that was counted against function `func`'s body, entered at
+    /// resume index `at`, hasn't failed after all.
+    pub(super) fn takes_back_at(&self, func: usize, at: u32) {
+        if let Some(body) = self.held_body(func) {
+            body.takes_back(at);
+        }
     }
 
     /// The leaves on a guess this run in function `func`, a pc its body
@@ -3892,7 +3965,7 @@ mod tests {
         let mut leave = |at: u32, pc: u32| {
             ctx.flags |= Context::LEFT_ON_A_GUESS;
             IMPATIENT.with(|c| c.set(true));
-            let closed = native.left(&functions, (1, body, at), (1, pc), &mut ctx);
+            let closed = native.left(&functions, (1, body, at), (1, pc), (1, 0), &mut ctx);
             IMPATIENT.with(|c| c.set(false));
             assert_eq!(
                 ctx.flags & Context::LEFT_ON_A_GUESS,

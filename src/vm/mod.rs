@@ -2147,9 +2147,10 @@ impl $Host<'_, '_, '_> {
         self.m.reaches(self.base.saturating_add(regs));
         // It stopped inside a call it has in place ([`NativeCtx::within`]).
         let inside = ctx.within != 0;
+        let mut made = 0;
         if inside {
             // The frames of the calls it stopped in stay.
-            self.go_inside(ctx);
+            made = self.go_inside(ctx);
             ctx.within = 0;
         }
         let quick_raised = std::mem::take(&mut self.quick_raised);
@@ -2173,7 +2174,9 @@ impl $Host<'_, '_, '_> {
                 if ctx.flags & NativeCtx::LEFT_ON_A_GUESS != 0 {
                     let (of, functions) = (self.function(), &self.program.functions);
                     let entered = (of, self.body, self.at);
-                    if self.native.left(functions, entered, (func, pc), ctx) {
+                    let up_to_it = self.m.frames.len().saturating_sub(made);
+                    let now = (up_to_it, self.m.interp.steps());
+                    if self.native.left(functions, entered, (func, pc), now, ctx) {
                         self.program.closed_a_way(of, self.body);
                     }
                 }
@@ -2189,7 +2192,7 @@ impl $Host<'_, '_, '_> {
                 if let Some(f) = self.m.frames.last_mut() {
                     f.pc = pc as usize;
                 }
-                self.an_error_ended_it(pc, inside);
+                self.an_error_ended_it(pc, inside, quick_raised);
                 if let Some(raised) = &mut self.raised {
                     // Of a builtin that machine code called: here is where.
                     if raised.span.is_none_or(|at| at == NOWHERE) {
@@ -2219,24 +2222,54 @@ impl $Host<'_, '_, '_> {
     /// ([`Native::missed`]) where it can come again in each turn of a loop: a `try` of the
     /// function takes it, or a function that the body called let it out. The body is left
     /// for it then and entered again behind the catch, which costs more than such a guess
-    /// does. Any other error ends the call.
+    /// does.
+    ///
+    /// Any other error ends the call, and isn't counted. Where `again` ran the instruction
+    /// it has counted a guess that failed, before anybody knew that this would raise: that
+    /// is taken back.
     #[inline(never)]
-    fn an_error_ended_it(&mut self, pc: u32, inside: bool) {
-        // `again` has counted what it ran.
-        if std::mem::take(&mut self.again_raised) || self.patient {
+    fn an_error_ended_it(&mut self, pc: u32, inside: bool, quick: bool) {
+        let is_counted = std::mem::take(&mut self.again_raised);
+        if self.patient {
             return;
         }
-        let calls = |d: &DecodedInstr| {
-            matches!(d.op, Op::CALL | Op::CALLF | Op::CALLM | Op::CALLM_L)
-        };
-        let at = self.proto.code.get(pc as usize);
-        let is_a_call = inside || at.is_some_and(|d| d.as_ref().is_some_and(calls));
-        if is_a_call || self.m.catches(self.proto, pc as usize) {
-            let func = self.function();
-            if self.native.missed(&self.program.functions, func, self.body, self.at) {
-                self.program.closed_a_way(func, self.body);
+        // (`quick` calls no function.)
+        let is_let_out = inside || (!quick && self.may_have_called(pc));
+        let comes_again = is_let_out || self.m.catches(self.proto, pc as usize);
+        let func = self.function();
+        match (is_counted, comes_again) {
+            (false, true) => {
+                if self.native.missed(&self.program.functions, func, self.body, self.at) {
+                    self.program.closed_a_way(func, self.body);
+                }
             }
+            (true, false) => self.native.takes_back_at(func, self.at),
+            _ => {}
         }
+    }
+
+    /// Whether the instruction at `pc`, which raised, may have called a function of the
+    /// script's: a `call` of one, or a method of what can have one or be handed one. The
+    /// method of a null, a number or a text calls none, so there the error is the
+    /// instruction's own: nothing was there to call.
+    fn may_have_called(&self, pc: u32) -> bool {
+        let Some(Some(d)) = self.proto.code.get(pc as usize) else {
+            return false;
+        };
+        let regs = self.m.stack.get(self.base..).unwrap_or_default();
+        let of = match d.op {
+            Op::CALLF => return true,
+            Op::CALL | Op::CALLM => regs.get(d.a as usize),
+            Op::CALLM_L => {
+                let first = self.proto.lists.get(d.c as usize).and_then(|list| list.first());
+                first.and_then(|first| operand(regs, &self.proto.consts, *first))
+            }
+            _ => return false,
+        };
+        !matches!(
+            of,
+            Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_))
+        )
     }
 
     /// A guess missed at `d` in a run that has recordings: where one is
@@ -4866,6 +4899,7 @@ impl Machine<'_, $Tier> {
         mut e: Fault,
         floor: usize,
     ) -> Result<(), Fault> {
+        let from = self.comes_from_a_leave(program);
         let mut at: Option<usize> = None;
         while self.frames.len() > floor {
             let Some(frame) = self.frames.last() else {
@@ -4887,6 +4921,7 @@ impl Machine<'_, $Tier> {
                     return Err(broken);
                 }
             };
+            self.was_no_guess(program, from);
             if let Some(f) = self.frames.pop() {
                 self.release(&f);
                 self.end_cells(program, &f);
@@ -7415,6 +7450,7 @@ impl<T: Tier> Machine<'_, T> {
         program: &Program,
         mut e: Fault,
     ) -> Result<(), Fault> {
+        let from = self.comes_from_a_leave(program);
         let mut at: Option<usize> = None;
         loop {
             let Some(frame) = self.frames.last() else {
@@ -7429,6 +7465,7 @@ impl<T: Tier> Machine<'_, T> {
                 Some(e) => self.unwind_burns(0, e),
                 None => return Ok(()),
             };
+            self.was_no_guess(program, from);
             if entry {
                 // The caller of `run_frame` gives the frame back.
                 return Err(e);
@@ -7438,6 +7475,32 @@ impl<T: Tier> Machine<'_, T> {
                 self.end_cells(program, &f);
             }
             at = self.frames.last().map(|f| f.site as usize);
+        }
+    }
+
+    /// The leave on a guess that the error comes from which is about to go through the
+    /// frames ([`Native::is_from_there`]).
+    #[inline]
+    fn comes_from_a_leave(&self, program: &Program) -> Option<native::Leave> {
+        if !T::BODIED {
+            return None;
+        }
+        let frame = self.frames.last()?;
+        let place = (frame.func as usize, frame.pc as u32);
+        program.held()?.is_from_there(place, self.interp.steps())
+    }
+
+    /// No `try` of the frame on top takes the error that came `from` there, and the frame
+    /// goes. If it's the body's own, that had not failed in its guess
+    /// ([`Native::takes_back`]).
+    #[inline]
+    fn was_no_guess(&self, program: &Program, from: Option<native::Leave>) {
+        if let Some(leave) = from {
+            if leave.frames == self.frames.len() {
+                if let Some(native) = program.held() {
+                    native.takes_back(leave);
+                }
+            }
         }
     }
 
