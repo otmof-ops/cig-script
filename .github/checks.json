@@ -1,58 +1,130 @@
 [
   {
-    "name": "arm-generator",
+    "name": "holders-units",
     "repository": "cig-compile",
-    "commit": "6dc8db2db6b20ca068c567b5837f8a82c963a186",
-    "os": "ubuntu-24.04-arm",
+    "commit": "2fc17861924eed9019a0ea6721899475af335169",
+    "os": "ubuntu-latest",
     "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; cargo test --release --no-fail-fast -p cig-codegen"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo test --release --no-fail-fast -p cig-codegen"
   },
   {
-    "name": "arm-units",
+    "name": "holders-clippy",
     "repository": "cig-compile",
-    "commit": "6dc8db2db6b20ca068c567b5837f8a82c963a186",
-    "os": "ubuntu-24.04-arm",
+    "commit": "2fc17861924eed9019a0ea6721899475af335169",
+    "os": "ubuntu-latest",
     "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; CIG_IR_FROM=180000000 CIG_IR_UNITS=500000 cargo test --release -p cig-codegen --lib -- ir::held::flint_does ir::held::straight_code ir::held::registers_borrowed ir::held::a_folded"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\ncargo clippy --workspace --all-targets -- -D warnings"
   },
   {
-    "name": "arm-walk",
+    "name": "holders-corpus",
     "repository": "cig-compile",
-    "commit": "6dc8db2db6b20ca068c567b5837f8a82c963a186",
-    "os": "ubuntu-24.04-arm",
+    "commit": "2fc17861924eed9019a0ea6721899475af335169",
+    "os": "ubuntu-latest",
     "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; DIFF_AUDIT=1 DIFF_BODIES=loops,every DIFF_PROFILE=seen DIFF_WARMED=0 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=corpus/walk cargo test --release --features count-values --test differential"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nDIFF_AUDIT=1 DIFF_BODIES=loops,every DIFF_PROFILE=seen,some DIFF_WARMED=0 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=corpus/ cargo test --release --features count-values --test differential"
   },
   {
-    "name": "arm-families",
+    "name": "holders-corpus-fence",
     "repository": "cig-compile",
-    "commit": "6dc8db2db6b20ca068c567b5837f8a82c963a186",
-    "os": "ubuntu-24.04-arm",
+    "commit": "2fc17861924eed9019a0ea6721899475af335169",
+    "os": "ubuntu-latest",
     "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; DIFF_BODIES=every DIFF_WARMED=0 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=random/ DIFF_RANDOM=8840000:40 DIFF_TYPED_RANDOM=8840000:40 DIFF_NESTED_RANDOM=8840000:40 DIFF_CALLED_RANDOM=8840000:40 DIFF_PLACED_RANDOM=8840000:40 DIFF_THROUGH_RANDOM=8840000:40 DIFF_SHARED_RANDOM=8840000:40 DIFF_OBJECTS_RANDOM=8840000:40 DIFF_FIELDS_RANDOM=8840000:40 DIFF_HELD_RANDOM=8840000:40 DIFF_MIXED_RANDOM=8840000:40 DIFF_LENDERS_RANDOM=8840000:40 DIFF_WRAPPED_RANDOM=8840000:40 DIFF_OUTLIVES_RANDOM=8840000:40 DIFF_GRIDS_RANDOM=8840000:40 cargo test --release --test differential"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nDIFF_BODIES=loops,every DIFF_WARMED=0 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=corpus/ cargo test --release --features fence-heap --test differential"
   },
   {
-    "name": "arm-units-2",
+    "name": "holders-corpus-late",
     "repository": "cig-compile",
-    "commit": "6dc8db2db6b20ca068c567b5837f8a82c963a186",
-    "os": "ubuntu-24.04-arm",
+    "commit": "2fc17861924eed9019a0ea6721899475af335169",
+    "os": "ubuntu-latest",
     "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; CIG_IR_FROM=210000000 CIG_IR_UNITS=500000 cargo test --release -p cig-codegen --lib -- ir::held::flint_does ir::held::straight_code ir::held::registers_borrowed ir::held::a_folded"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nDIFF_WARMED=only DIFF_LATE=1 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=corpus/walk cargo test --release --features count-values --test differential"
   },
   {
-    "name": "arm-fields",
+    "name": "moved-audited",
     "repository": "cig-compile",
-    "commit": "6dc8db2db6b20ca068c567b5837f8a82c963a186",
-    "os": "ubuntu-24.04-arm",
+    "commit": "2fc17861924eed9019a0ea6721899475af335169",
+    "os": "ubuntu-latest",
     "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; DIFF_BODIES=every DIFF_WARMED=0 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=random/ DIFF_GRIDS_RANDOM=8980000:300 DIFF_FIELDS_RANDOM=8980000:60 DIFF_OBJECTS_RANDOM=8980000:60 cargo test --release --test differential"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nDIFF_AUDIT=1 DIFF_BODIES=loops,every DIFF_PROFILE=seen,some DIFF_WARMED=0 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=random/ DIFF_MOVED_RANDOM=9310000:500 cargo test --release --features count-values --test differential"
   },
   {
-    "name": "arm-steps",
+    "name": "moved-counted",
     "repository": "cig-compile",
-    "commit": "6dc8db2db6b20ca068c567b5837f8a82c963a186",
-    "os": "ubuntu-24.04-arm",
+    "commit": "2fc17861924eed9019a0ea6721899475af335169",
+    "os": "ubuntu-latest",
     "minutes": 90,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; cargo test --release --no-fail-fast --test steps"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nDIFF_BODIES=loops,every DIFF_WARMED=0 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=random/ DIFF_MOVED_RANDOM=9320000:900 cargo test --release --features count-values --test differential"
+  },
+  {
+    "name": "moved-fence",
+    "repository": "cig-compile",
+    "commit": "2fc17861924eed9019a0ea6721899475af335169",
+    "os": "ubuntu-latest",
+    "minutes": 90,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nDIFF_BODIES=every DIFF_WARMED=0 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=random/ DIFF_MOVED_RANDOM=9330000:900 cargo test --release --features fence-heap --test differential"
+  },
+  {
+    "name": "moved-fence-loops",
+    "repository": "cig-compile",
+    "commit": "2fc17861924eed9019a0ea6721899475af335169",
+    "os": "ubuntu-latest",
+    "minutes": 90,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nDIFF_BODIES=loops DIFF_PROFILE=seen,some DIFF_WARMED=0 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=random/ DIFF_MOVED_RANDOM=9340000:600 cargo test --release --features fence-heap --test differential"
+  },
+  {
+    "name": "moved-late",
+    "repository": "cig-compile",
+    "commit": "2fc17861924eed9019a0ea6721899475af335169",
+    "os": "ubuntu-latest",
+    "minutes": 90,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nDIFF_WARMED=only DIFF_LATE=1 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=random/ DIFF_MOVED_RANDOM=9350000:150 cargo test --release --features count-values --test differential"
+  },
+  {
+    "name": "moved-looped",
+    "repository": "cig-compile",
+    "commit": "2fc17861924eed9019a0ea6721899475af335169",
+    "os": "ubuntu-latest",
+    "minutes": 90,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nDIFF_WARMED=only DIFF_LATE=1 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=random/ DIFF_LOOPED_RANDOM=9355000:150 cargo test --release --features fence-heap --test differential"
+  },
+  {
+    "name": "moved-both",
+    "repository": "cig-compile",
+    "commit": "2fc17861924eed9019a0ea6721899475af335169",
+    "os": "ubuntu-latest",
+    "minutes": 90,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nDIFF_BODIES=loops,every DIFF_WARMED=0 DIFF_BUDGETS=0 DIFF_BACKENDS=flint,cranelift DIFF_FILTER=random/ DIFF_MOVED_RANDOM=9360000:400 cargo test --release --features count-values --test differential"
+  },
+  {
+    "name": "moved-budgets",
+    "repository": "cig-compile",
+    "commit": "2fc17861924eed9019a0ea6721899475af335169",
+    "os": "ubuntu-latest",
+    "minutes": 90,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nDIFF_BODIES=loops,every DIFF_WARMED=0 DIFF_BUDGETS=only DIFF_BACKENDS=flint DIFF_FILTER=random/ DIFF_MOVED_RANDOM=9370000:150 cargo test --release --features count-values --test differential"
+  },
+  {
+    "name": "holders-others",
+    "repository": "cig-compile",
+    "commit": "2fc17861924eed9019a0ea6721899475af335169",
+    "os": "ubuntu-latest",
+    "minutes": 90,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nDIFF_AUDIT=1 DIFF_BODIES=loops DIFF_PROFILE=seen,some DIFF_WARMED=0 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=random/ DIFF_FIELDS_RANDOM=9380000:130 DIFF_OBJECTS_RANDOM=9380000:130 DIFF_SHARED_RANDOM=9380000:130 DIFF_CALLED_RANDOM=9380000:130 DIFF_WRAPPED_RANDOM=9380000:130 DIFF_MIXED_RANDOM=9380000:130 DIFF_LENDERS_RANDOM=9380000:130 DIFF_HELD_RANDOM=9380000:130 cargo test --release --features count-values --test differential"
+  },
+  {
+    "name": "holders-others-fence",
+    "repository": "cig-compile",
+    "commit": "2fc17861924eed9019a0ea6721899475af335169",
+    "os": "ubuntu-latest",
+    "minutes": 90,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nDIFF_BODIES=every DIFF_WARMED=0 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=random/ DIFF_OUTLIVES_RANDOM=9390000:150 DIFF_GRIDS_RANDOM=9390000:150 DIFF_LENDERS_RANDOM=9390000:150 DIFF_HELD_RANDOM=9390000:150 DIFF_SHARED_RANDOM=9390000:150 DIFF_WRAPPED_RANDOM=9390000:150 DIFF_RINGS_RANDOM=9390000:60 DIFF_THROUGH_RANDOM=9390000:150 cargo test --release --features fence-heap --test differential"
+  },
+  {
+    "name": "arm-moved",
+    "repository": "cig-compile",
+    "commit": "2fc17861924eed9019a0ea6721899475af335169",
+    "os": "ubuntu-latest",
+    "minutes": 90,
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nDIFF_BODIES=every DIFF_WARMED=0 DIFF_BUDGETS=0 DIFF_BACKENDS=flint DIFF_FILTER=random/ DIFF_MOVED_RANDOM=9395000:300 DIFF_LENDERS_RANDOM=9395000:60 DIFF_OBJECTS_RANDOM=9395000:60 cargo test --release --features count-values --test differential"
   }
 ]
