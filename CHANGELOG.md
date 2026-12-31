@@ -56,6 +56,15 @@ the release does not publish without one (`tests/release_corpus.rs`,
   all. Now the map gets its shape there and then. In a script that goes over 500 parsed lines
   again and again, the function that does it runs all of its steps in machine code from the
   second run on, where it ran none. What it printed was right. No release has this.
+- **A record that's like another has its shape from the start** (#388, decision 0031, section 1).
+  The parser of JSON remembers the keys of the objects it has read. Once a script has read a field
+  of one by its name, the next with these keys has its shape when it's made. In a script that
+  parses its lines one by one each object had to ask before. It takes 0.87 of the cycles.
+- **A merged record stays a record** (#388, decision 0031, section 1). `defaults.merge(options)`
+  lost its shape where the options had a key more, and never got one again. So each read of a
+  field looked through the keys, and machine code had the runtime do it. It gets its shape now
+  like a map from data. A function that takes options over its defaults and reads them in a loop
+  takes 0.29 of its cycles with machine code, and 0.88 on the interpreter.
 - **A loop that catches errors keeps nothing of the calls they came from** (#388, decision
   0029). Where a script called a function that it was handed, or gave one to `map`, and what
   that called raised an error, the function stayed in memory with all that it had captured,
