@@ -239,7 +239,7 @@ impl Options {
                 }
                 ("env", Value::Map(m)) => {
                     for (ek, ev) in m.borrow().iter() {
-                        o.env.push((ek.to_string(), ev.display()));
+                        o.env.push((ek.to_string(), ev.said(s)?));
                     }
                 }
                 ("clean_env", v) => o.clean_env = v.truthy(),
@@ -371,7 +371,7 @@ impl Options {
 fn args_of(a: &[Value], index: usize, name: &str, s: Span) -> Result<Vec<String>, Diagnostic> {
     Ok(match a.get(index) {
         None | Some(Value::Null) => Vec::new(),
-        Some(Value::List(l)) => l.borrow().iter().map(|v| v.display()).collect(),
+        Some(Value::List(l)) => super::each_said(l, s)?,
         Some(Value::Str(one)) => vec![one.to_string()],
         Some(other) => {
             return Err(type_error(format!(
@@ -2292,11 +2292,13 @@ fn run_child(
                 .with_subject(cmd.to_string())
                 .with_hint("a program the hop starts in the background must close its stdout and stderr (redirect them) or end before the hop does; nothing the hop wrote was passed on"));
             }
-            let out = out_cap.bytes();
-            let err = err_cap.bytes();
             if let Some(t) = stdin_thread {
                 let _ = t.join();
             }
+            // One that nobody listened to any more may have ended by that: this is said first.
+            out_cap.whole(s).and_then(|()| err_cap.whole(s))?;
+            let out = out_cap.bytes();
+            let err = err_cap.bytes();
             let duration_ms = started.elapsed().as_millis() as i64;
             match status.code() {
                 Some(code) => Ok(Raw {
@@ -2353,6 +2355,8 @@ struct Capture {
     buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
     closed: std::sync::mpsc::Receiver<()>,
     open: std::cell::Cell<bool>,
+    /// There was no memory for more ([`crate::value::has_room`]), so nobody reads the rest.
+    is_cut: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Where a streamed hop's bytes are shown as they arrive (`stream: true`):
@@ -2415,6 +2419,8 @@ impl Capture {
         let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let (tx, rx) = std::sync::mpsc::channel();
         let into = buf.clone();
+        let is_cut = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cuts = is_cut.clone();
         // Counted before the thread starts, so none is ever missed.
         let shown = tee.map(|_| Shown::new());
         std::thread::spawn(move || {
@@ -2425,9 +2431,16 @@ impl Capture {
                     match p.read(&mut chunk) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
-                            into.lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .extend_from_slice(&chunk[..n]);
+                            let mut all = into.lock().unwrap_or_else(|e| e.into_inner());
+                            // It gets twice the room next.
+                            if all.capacity() - all.len() < n
+                                && !crate::value::has_room(2 * (all.len() + n) as u128)
+                            {
+                                cuts.store(true, std::sync::atomic::Ordering::Relaxed);
+                                break;
+                            }
+                            all.extend_from_slice(&chunk[..n]);
+                            drop(all);
                             if let Some(t) = tee {
                                 t.show(&chunk[..n]);
                             }
@@ -2441,6 +2454,7 @@ impl Capture {
             buf,
             closed: rx,
             open: std::cell::Cell::new(true),
+            is_cut,
         }
     }
 
@@ -2465,6 +2479,14 @@ impl Capture {
 
     fn bytes(&self) -> Vec<u8> {
         self.buf.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The error that there was no memory for all that came, if there wasn't.
+    fn whole(&self, s: Span) -> Result<(), Diagnostic> {
+        match self.is_cut.load(std::sync::atomic::Ordering::Relaxed) {
+            true => Err(crate::value::too_long(s)),
+            false => Ok(()),
+        }
     }
 }
 
@@ -3580,7 +3602,7 @@ fn pipe(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
             let mut out = Vec::new();
             for (n, stage) in l.borrow().iter().enumerate() {
                 let words: Vec<String> = match stage {
-                    Value::List(w) => w.borrow().iter().map(|v| v.display()).collect(),
+                    Value::List(w) => super::each_said(w, s)?,
                     Value::Str(one) => vec![one.to_string()],
                     other => {
                         return Err(type_error(format!(
@@ -3819,6 +3841,8 @@ fn pipe(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         mark,
         &pipeline_label,
     );
+    out_reader.whole(s)?;
+    err_readers.iter().try_for_each(|err| err.whole(s))?;
     let out_bytes = out_reader.bytes();
     let errs: Vec<Vec<u8>> = err_readers.iter().map(Capture::bytes).collect();
     let duration_ms = started.elapsed().as_millis() as i64;
