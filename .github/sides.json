@@ -1,8 +1,8 @@
 [
     {
-        "name": "walks21p",
+        "name": "small20",
         "repository": "cig-compile",
-        "commit": "83e14859fa796a69d3989396cabc0cf9eebcbcdd",
+        "commit": "53eb075fdd112cf99973b3d1b6ac6eedafd334ca",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
