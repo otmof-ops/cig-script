@@ -1,8 +1,8 @@
 [
     {
-        "name": "s42-base",
+        "name": "s42-made",
         "repository": "cig-compile",
-        "commit": "584c30446d46fcbbe8c5a45010496f4c1c10ee60",
+        "commit": "9df146fc679be2832dafe0ebcf152bb14f2b8e1b",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
