@@ -3856,10 +3856,10 @@ mod with_a_stand_in {
     // start; what follows is the whole way once, and the two things a run
     // owes whoever started it, with the stand-in program.
 
-    /// `sum` turns its loop 250,000 times: 30 samples in one run, which is
+    /// `sum` turns its loop 100,000 times: 200,000 steps in one run, which is
     /// hot enough for a compiler to be asked (`tests/warm.rs` has it too).
     const HOT: &str =
-        "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(250000)\n";
+        "pull sum(n) {\n  roll t = 0\n  for i in 0..n {\n    t += i\n  }\n  snuff t\n}\nexhale sum(100000)\n";
 
     /// What a compiler that takes `--auto` says of itself.
     fn auto() -> String {
@@ -3895,7 +3895,7 @@ mod with_a_stand_in {
         let out = sb.cig_with(&["run", "--engine", "vm", "s.cig"], &vars);
         let took = began.elapsed();
         assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-        assert_eq!(text(&out.stdout), "31249875000\n");
+        assert_eq!(text(&out.stdout), "4999950000\n");
         took
     }
 

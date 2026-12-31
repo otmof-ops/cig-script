@@ -24,7 +24,7 @@ No register above a body's own owns anything when machine code is entered or goe
 - **The runtime sees to it for a call that it carries out for a body** (`run`). Here something may lie above the arguments: a function that the body has in place has its registers above those of the function the body is of, and what it left there is nobody's any more. The body knows of it and is right to leave it. Whoever is called isn't told. So before it runs an instruction for a body, the runtime says how far that body's registers reach, those of its calls in place among them.
 - **Behind a call there is its result, and nothing above that,** whoever was called. A function of the script takes over what it is given. A builtin that is called through a value reads it where it lies and leaves it there, so the runtime lets go of it. One function says for every instruction where what it is called with lies (`lies_from`), and `run` tidies up by that behind whatever it ran. No other instruction puts anything above the registers that it writes.
 
-The VM's frames leave their registers as they did. The interpreter pays for this only where machine code is near: a machine without bodies has none of it.
+The VM's frames leave their registers as they did, until the next sample (section 4). The interpreter pays for this only where machine code is near: a machine without bodies has none of it.
 
 ### 2. How the VM knows what to look at
 
@@ -33,6 +33,12 @@ The machine keeps one number, `high`: no register from there on owns anything, b
 ### 3. Why no address in the context
 
 The first plan was one word that machine code compares with its first register at each call: nothing from that address on owns anything. It can't be right. The registers of a caller and of the function it calls overlap: what an ended frame of the VM left above the called function's registers may lie among those of the caller, whose picture says that its own registers own nothing there. The caller would write over it and lose it. The runtime knows both ends when it hands over. So it tidies up there, and machine code asks nothing at all.
+
+### 4. At a sample the VM lets go, too
+
+(Since 2026-12-31.) What a frame left in its registers waits for the next one there. That may be long in coming: a script reads all it has in one function, and goes on in a loop at the top level or calls only small ones. Then the registers of the first function hold everything it had, to the end of the script. Two lists of a million texts, the second made when the function with the first had returned, took 99 MB on the VM and 69 on the tree-walker, whose variables go with their scope.
+
+So at each sample (cig-script's record 0004: every 16,381 steps, some half a millisecond) the VM lets go of what lies above the innermost frame's registers. Where it keeps `high`, that says how far. A machine without bodies looks at all the registers it has and gives back what is above, so it doesn't look at them again. No call pays for it. A run that takes no samples does as before.
 
 ## How it's held
 

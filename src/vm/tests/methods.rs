@@ -291,6 +291,31 @@ fn a_methods_registers_hold_nothing_that_was_there() {
     });
 }
 
+/// What a function had is gone soon after it returned, and not only when another one is called
+/// there: a sample lets go of it, on a machine with bodies and on one without. (The registers
+/// it was in are used again behind that, and to the same depth.)
+#[test]
+fn a_sample_lets_go_of_what_a_call_has_left() {
+    use super::super::feedback::TestSampling;
+    let src = "pull rows(n) {\n  roll all = []\n  for i in 0..n { all.push([i]) }\n  snuff all.len()\n}\npull deep(n, l) {\n  if n > 0 { snuff deep(n - 1, [n]) }\n  snuff rows(300)\n}\nroll sum = deep(40, [])\nstick here = []\nfor i in 0..300 { here.push([i]) }\nsum += here.len()\nsum += deep(40, [])\nexhale sum\n";
+    for bodied in [false, true] {
+        let p = script_program(src);
+        p.has_bodies.set(bodied);
+        let buf = Buf::default();
+        let mut i = interp();
+        i.out = Box::new(buf.clone());
+        crate::drops::most_alive();
+        let before = crate::drops::alive();
+        let (end, _) = sampled(TestSampling::every(50, 16), || run_script(&mut i, &p));
+        let most = crate::drops::most_alive() - before;
+        assert!(end.is_ok(), "{:?}", end.err().map(|e| e.message));
+        assert_eq!(buf.text(), "900\n");
+        // One of the three lists of three hundred rows is always there behind the first, and
+        // each of the forty calls has a list of its own.
+        assert!((641..680).contains(&most), "{most} with bodies: {bodied}");
+    }
+}
+
 /// A call that a cell sends to the general path runs on a machine of its own. By then
 /// nothing is left of the last call's registers, which lie above its caller's on this one: a
 /// function that pushed to a list has it there once more, and nobody would write over that

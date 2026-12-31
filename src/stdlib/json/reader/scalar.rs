@@ -223,10 +223,10 @@ fn number(text: &str, at: &mut usize, is_negative: bool) -> Option<Value> {
             let next = (word >> bits) as u8;
             let end = first + (bits / 8) as usize;
             if next == b'.' {
-                return fraction(text, at, n, first, end);
+                return goes_on(at, fraction(text, *at, n, first, end));
             }
             if next | 0x20 == b'e' {
-                return whole_and_power(text, at, n, first, end);
+                return goes_on(at, whole_and_power(text, *at, n, first, end));
             }
             // With a sign a zero is a float: no int is that.
             if !(is_negative && n == 0) {
@@ -236,7 +236,17 @@ fn number(text: &str, at: &mut usize, is_negative: bool) -> Option<Value> {
             }
         }
     }
-    long_number(text, at, front)
+    goes_on(at, long_number(text, *at, front))
+}
+
+/// A value, and `at` is behind it. A function that isn't part of the reader's loop says where that
+/// is. If it were lent the place itself, that would have to lie in memory for as long as the loop
+/// runs, and each value waits for the end of the one before.
+#[inline(always)]
+fn goes_on(at: &mut usize, read: Option<(Value, usize)>) -> Option<Value> {
+    let (value, end) = read?;
+    *at = end;
+    Some(value)
 }
 
 /// The digits from `at` on, behind those that `n` has, and where they end. More than nineteen
@@ -267,7 +277,7 @@ fn digits(text: &[u8], mut at: usize, mut n: u64) -> (u64, usize) {
 /// [`number`], if it begins with the whole number `n`, which is `first..point` of the text, and a
 /// point.
 #[inline(never)]
-fn fraction(text: &str, at: &mut usize, n: u64, first: usize, point: usize) -> Option<Value> {
+fn fraction(text: &str, at: usize, n: u64, first: usize, point: usize) -> Option<(Value, usize)> {
     let bytes = text.as_bytes();
     let (n, end) = digits(bytes, point + 1, n);
     let part = end - point - 1;
@@ -284,15 +294,19 @@ fn fraction(text: &str, at: &mut usize, n: u64, first: usize, point: usize) -> O
         return float(text, at, digits);
     }
     let x = over(n, part);
-    let is_negative = *at != first;
-    *at = end;
-    Some(Value::float(if is_negative { -x } else { x }))
+    Some((Value::float(if at == first { x } else { -x }), end))
 }
 
 /// [`number`], if it begins with the whole number `n`, which is `first..end` of the text, and an
 /// `e`.
 #[inline(never)]
-fn whole_and_power(text: &str, at: &mut usize, n: u64, first: usize, end: usize) -> Option<Value> {
+fn whole_and_power(
+    text: &str,
+    at: usize,
+    n: u64,
+    first: usize,
+    end: usize,
+) -> Option<(Value, usize)> {
     let digits = Digits {
         n,
         first,
@@ -304,10 +318,10 @@ fn whole_and_power(text: &str, at: &mut usize, n: u64, first: usize, end: usize)
 
 /// [`number`], whatever it is. `front` is what [`eight`] says of its beginning.
 #[inline(never)]
-fn long_number(text: &str, at: &mut usize, front: (u32, u64)) -> Option<Value> {
+fn long_number(text: &str, at: usize, front: (u32, u64)) -> Option<(Value, usize)> {
     let bytes = text.as_bytes();
-    let is_negative = bytes.get(*at) == Some(&b'-');
-    let first = *at + usize::from(is_negative);
+    let is_negative = bytes.get(at) == Some(&b'-');
+    let first = at + usize::from(is_negative);
     let (n, end) = match front {
         (64, n) => digits(bytes, first + 8, n),
         _ => digits(bytes, first, 0),
@@ -324,17 +338,17 @@ fn long_number(text: &str, at: &mut usize, front: (u32, u64)) -> Option<Value> {
         }
         _ => {}
     }
-    *at = end;
     let whole = match is_negative {
         // (A zero with a sign is a float.)
         true => 0_i64.checked_sub_unsigned(n).filter(|n| *n != 0),
         false => i64::try_from(n).ok(),
     };
     let x = n as f64;
-    Some(whole.map_or_else(
+    let value = whole.map_or_else(
         || Value::float(if is_negative { -x } else { x }),
         Value::Int,
-    ))
+    );
+    Some((value, end))
 }
 
 /// So many digits make a number that a word has room for, whichever they are.
@@ -360,7 +374,7 @@ struct Digits {
 
 /// The float that begins with `digits`: with a power behind them, or with more than [`DIGITS`].
 #[inline(always)]
-fn float(text: &str, at: &mut usize, digits: Digits) -> Option<Value> {
+fn float(text: &str, at: usize, digits: Digits) -> Option<(Value, usize)> {
     let bytes = text.as_bytes();
     let Digits {
         n,
@@ -392,9 +406,7 @@ fn float(text: &str, at: &mut usize, digits: Digits) -> Option<Value> {
         }
         x
     };
-    let is_negative = *at != first;
-    *at = end;
-    Some(Value::float(if is_negative { -x } else { x }))
+    Some((Value::float(if at == first { x } else { -x }), end))
 }
 
 /// The power whose sign or first digit is at `at`, and where it ends.

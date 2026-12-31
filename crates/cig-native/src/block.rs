@@ -182,6 +182,10 @@ pub const MAP_ITEMS: usize = 32;
 /// Where a map's block says how many items there are: four bytes.
 pub const MAP_LEN: usize = 40;
 
+/// Where it says how many items the memory at [`MAP_ITEMS`] has room for: two bytes,
+/// right behind those.
+pub const MAP_ROOM: usize = 44;
+
 /// Where the items of a list or a map lie that has them in its own block.
 pub const VALUES: usize = 48;
 
