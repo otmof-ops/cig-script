@@ -1,50 +1,9 @@
 [
-  {
-    "name": "rings-d64",
-    "repository": "cig-script",
-    "commit": "0658fea55c1365561bd2ab46b898b844284028c5",
-    "bins": "cig",
-    "trained": true,
-    "layouts": {
-      "plain": [],
-      "n32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5"
-      ],
-      "l64": [
-        "-Cllvm-args=-align-loops=64"
-      ],
-      "n16-l32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=4",
-        "-Cllvm-args=-align-loops=32"
-      ],
-      "n32-l64": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5",
-        "-Cllvm-args=-align-loops=64"
-      ]
+    {
+        "name": "rings-pair-64",
+        "repository": "cig-compile",
+        "commit": "02f08efedc39d034e6504959bbc076d1ee6c43d3",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
     }
-  },
-  {
-    "name": "i20-main",
-    "repository": "cig-script",
-    "commit": "1074d391bb087a2a9db939cf51b730f9bc4adfb0",
-    "bins": "cig",
-    "trained": true,
-    "layouts": {
-      "plain": [],
-      "n32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5"
-      ],
-      "l64": [
-        "-Cllvm-args=-align-loops=64"
-      ],
-      "n16-l32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=4",
-        "-Cllvm-args=-align-loops=32"
-      ],
-      "n32-l64": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5",
-        "-Cllvm-args=-align-loops=64"
-      ]
-    }
-  }
 ]
