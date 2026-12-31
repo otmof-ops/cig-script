@@ -1,12 +1,9 @@
 [
-  {
-    "name": "soon3-cig-now",
-    "repository": "cig-script",
-    "commit": "4deb6d7b064bde7947299c9412d0c13d0d24bca0",
-    "bins": "cig",
-    "trained": true,
-    "layouts": {
-      "plain": []
+    {
+        "name": "s20-base",
+        "repository": "cig-compile",
+        "commit": "b407f5b86135fdf950799ca718b2ded33b61f30f",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
     }
-  }
 ]
