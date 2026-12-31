@@ -932,11 +932,11 @@ mod tests {
         t.sound().expect("sound");
     }
 
-    /// One look finds most keys, and most of those that the table hasn't got it knows to be nowhere.
+    /// One look finds most keys, and half of those that the table hasn't got it knows to be nowhere.
     /// Of the others it says the hash, with which they are put where they belong.
     #[test]
     fn one_look_is_mostly_enough() {
-        let name = |n: usize| Key::from(format!("{}{n}", ["k", "word ", "a longer key "][n % 3]));
+        let name = |n: usize| Key::from(format!("{}{n}", ["k", "word ", "longer key "][n % 3]));
         let mut t = Table::<Keyed>::with_capacity(0);
         for n in 0..1000 {
             let key = name(n);

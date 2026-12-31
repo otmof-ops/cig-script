@@ -15249,16 +15249,18 @@ fn the_marks_of_a_body_are_kept_only_of_an_entry_built_from_the_kept_profile_as_
     kept.functions[0].lost = 1;
     kept.maker = maker;
     let handed = crate::burn::profiles::handed(&kept, &maker).expect("handed");
-    let found_for = |built: Option<feedback::Built>, kept: Option<Profile>| {
+    let found_after = |steps: u64, built: Option<feedback::Built>, kept: Option<Profile>| {
         let mut i = interp();
         let mut plan = TestSampling::every(61, 16);
         plan.kept = kept;
         let (found, plan) = sampled(plan, || {
             feedback::sample_in_tests(&mut i, &p);
+            i.set_steps(steps);
             news(&mut i, &p, built.as_ref())
         });
         (found, plan.reads)
     };
+    let found_for = |built, kept| found_after(0, built, kept);
     let built = |profile: [u8; 32]| Some(feedback::Built { profile, maker });
     // Built from the kept profile as it stands: its marks, under its maker.
     let (found, reads) = found_for(built(handed.hash), Some(kept.clone()));
@@ -15273,6 +15275,11 @@ fn the_marks_of_a_body_are_kept_only_of_an_entry_built_from_the_kept_profile_as_
         [profile::Left { pc: 2, count: 1 }],
         "63 leaves are no window"
     );
+    // In a run of 650,000 steps 64 leaves cost nothing. A way in that was closed is a mark in
+    // any run.
+    let (long, _) = found_after(650_000, built(handed.hash), Some(kept.clone()));
+    let long = &long.expect("a way in was closed").functions[0];
+    assert_eq!((long.left.len(), &long.closed, long.lost), (0, &vec![0], 2));
     assert_eq!(f.bucket, profile::Bucket::Reached);
     found.check().expect("a profile the writer takes");
     let mut merged = kept.clone();

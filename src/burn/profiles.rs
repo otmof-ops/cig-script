@@ -458,7 +458,11 @@ pub(crate) fn same_marks(had: &Function, has: &Function) -> bool {
 /// all the time, which it has a place for and no sample: a compiler that knew only `was` left
 /// it out, or could not tell what it does. Or machine code of one lost, and `was` has no such
 /// mark: the build that is made next has what that one was made without.
-pub(crate) fn has_more(was: &Profile, now: &Profile) -> bool {
+///
+/// `outside` are the calls that a function without machine code made into it all the time
+/// ([`crate::vm::feedback::Found::outside`]). It may have been warm in `was` by its samples, but
+/// if that doesn't tell of the call, the compiler took what it does for the callee's.
+pub(crate) fn has_more(was: &Profile, now: &Profile, outside: &[(u32, u32)]) -> bool {
     let is_hot = |f: &Function| f.bucket > Bucket::Reached || !f.loops.is_empty();
     let is_more = |f: &Function| {
         let had = was.functions.iter().find(|had| had.index == f.index);
@@ -466,7 +470,11 @@ pub(crate) fn has_more(was: &Profile, now: &Profile) -> bool {
         let had_lost = had.is_some_and(|had| same_marks(had, f));
         (is_hot(f) && !was_hot) || (f.marked() && !had_lost)
     };
-    now.functions.iter().any(is_more)
+    let is_told = |&(func, pc): &(u32, u32)| {
+        let had = was.functions.iter().find(|had| had.index == func);
+        had.is_some_and(|had| had.loops.iter().any(|call| call.pc == pc))
+    };
+    now.functions.iter().any(is_more) || !outside.iter().all(is_told)
 }
 
 /// What a run's findings come to, held against the profile it read.
@@ -1719,6 +1727,7 @@ pub(crate) mod tests {
     /// which functions are settled.
     #[test]
     fn a_profile_has_more_than_another_where_a_function_turned_warm() {
+        let has_more = |was: &Profile, now: &Profile| super::has_more(was, now, &[]);
         let of = |functions: &[(u32, Bucket)]| {
             let functions = functions.iter();
             found(
@@ -1769,6 +1778,13 @@ pub(crate) mod tests {
         assert!(has_more(&one, &lost(0, &[], &[(7, 1), (9, 1)])));
         assert!(has_more(&was, &lost(1, &[7], &[])));
         assert!(has_more(&lost(1, &[7], &[]), &lost(2, &[7], &[])));
+        // Warm by its samples when it was asked about, and since then it called machine code all
+        // the time, which nobody knew.
+        let outside = |at: &[(u32, u32)]| super::has_more(&was, &calling(1), at);
+        assert!(outside(&[(1, 7)]) && !outside(&[]));
+        let known = calling(1);
+        assert!(!super::has_more(&known, &known, &[(1, 7)]));
+        assert!(super::has_more(&known, &known, &[(1, 7), (1, 9)]));
     }
 
     #[test]

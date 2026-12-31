@@ -33,6 +33,17 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A loop that catches errors keeps nothing of the calls they came from** (#388, decision
+  0029). Where a script called a function that it was handed, or gave one to `map`, and what
+  that called raised an error, the function stayed in memory with all that it had captured,
+  one for each error, until the function around the loop ended. A loop of 900 turns had 2,709
+  lists, maps and scopes at a time, and needs 12. The same came of a function that machine
+  code had guessed wrong about. What the script printed was right. No release has this.
+- **What a function had goes soon after it returned** (#388, decision 0037, section 4). On the
+  VM its lists and texts stayed until another call used the same registers. So a script that
+  read all its data in one function and went on in a loop had both in memory, to its end. Now
+  the VM lets go of them at its next sample, within a millisecond or so. Two lists of a million
+  texts one after the other take 69 MB at the peak where they took 99.
 - **A compiled program can have `map` and `filter` in place** (#388, decision 0047,
   amended). Machine code has the walk over the list, the function and the list that is made,
   and calls no builtin. Where it stops in the middle the function goes on by the bytecode,
@@ -232,12 +243,17 @@ the release does not publish without one (`tests/release_corpus.rs`,
   amended). `person.visits = 0` for each of the people that `json.parse` read moved all of a
   person's values to a block of their own. Now the shape remembers that, and the objects of
   the next text have the room from the start. A script that reads 300 people, adds a key to
-  each and writes them takes 0.96 of the cycles. Reading 200,000 objects and adding a key to
-  each takes 67 MB at the peak where it took 89.
+  each and writes them takes 0.98 of the cycles. Reading 200,000 objects and adding a key to
+  each takes 66 MB at the peak where it took 89.
+- **`json.parse` reads objects quicker** (#388, decision 0035, amended). The loop over an
+  object's plain values shared its registers with the whole reader, so the place in the text
+  went to memory and back at each value. It's a function by itself now. A document of 300
+  people is read in 0.94 of the cycles, and a script that reads, changes and writes one
+  takes 0.96.
 - **A new field goes straight behind the last one** (#388, decision 0032, section 3).
   Where an instruction writes `o.x`, its cell keeps the shape that a map has with the field
   and now the one that it had before, too. So a map that lacks the field gets it by one
-  compare. The interpreter takes 0.89 of the cycles for an object of eight fields, and
+  compare. The interpreter takes 0.88 of the cycles for an object of eight fields, and
   machine code needs no request to the runtime for it. A place that several kinds of objects
   come to by turns knows them all.
 - **A float becomes a text in half of the time** (#388, decision 0045, amended). `str(x)`,
@@ -2067,6 +2083,13 @@ the release does not publish without one (`tests/release_corpus.rs`,
   allows, the roads not taken, and what to write in place. Each cites its
   systems by file at a pinned commit, and the README says what cig measured
   first, which papers were read, and what became of every recommendation.
+- **A script isn't compiled anew for what seldom comes** (#388; decision 0008, amended). Where
+  native code went back to the bytecode 64 times in a run at one place, the profile said so,
+  and the next build asked there in every turn. Now it takes one in ten thousand of the run's
+  steps as well.
+- **`cig cherry why` says which values a function's native code is for** (#388): for the kinds
+  that its runs met, at so many places, or for any kind, since it has lost before. A `cig-cherry`
+  that doesn't tell says nothing of it.
 
 ## 1.26.0 — 2026-12-23
 

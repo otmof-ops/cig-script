@@ -70,6 +70,14 @@ A document of 300 people (45 KB) takes 43 microseconds to write where it took 66
 
 Three more things were tried in one go and taken out again, since together they cost 4 to 13% more instructions in a quick build: the digits of a number and the short pieces between two special characters moved as sixteen bytes at once, and a record's values read from their row without the walk over its entries.
 
+### 9. The loop over an object's plain values is a function by itself
+
+(Since 31 December 2026.) Most of a text is read in one small loop, over the scalars of an object. It stood in the middle of the function that reads everything, and shared its registers with all that this one has to remember. So the place in the text went to memory and back at every value, and each value waited there for the end of the one before.
+
+Now the loop is a function (`scalars` in `reader.rs`). The functions for the rarer numbers get the place by its value and give back where they ended. Lent to them, it would have to lie in memory all the time.
+
+In builds as they ship, a document of 300 people is read in 0.94 of the cycles, with 1.02 of the instructions. What falls is the time in which the processor has instructions and none that can begin: by a fifth. A program that reads, changes and writes that document takes 0.94 to 0.97, on two cores. Small objects take between 0.93 and 1.00, for the call that each of them needs now. A quick build shows nothing of all this, since it packs the large function another way.
+
 ## What it gives
 
 The interpreter in builds as they ship, beside the one before, on a slow core of a hybrid x86-64 processor. Each number is a ratio of medians over five runs of each side by turns. It is of the parses alone: reading the texts and dropping the values.

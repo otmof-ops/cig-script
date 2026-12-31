@@ -4009,6 +4009,12 @@ pub struct WeighedFunction {
     pub tried: cig_native::profile::Tried,
     /// The native code that is kept holds its body to be tried.
     pub trying: bool,
+    /// At so many places the compiler takes the runs at their word: they met one kind of
+    /// thing there, and its native code goes back to the bytecode with any other.
+    pub lean: u32,
+    /// Native code of it has lost: the kept profile has a mark of this compiler's that says
+    /// where. The next one takes whatever comes.
+    pub lost: bool,
 }
 
 /// What a run counts of a function where its steps say nothing ([`cig_native::profile::Loop`]):
@@ -4072,6 +4078,8 @@ pub(crate) struct Report {
     /// Function, saves, carries, and the reason it is left out.
     pub(crate) weighed: Vec<(u32, i64, u64, Option<String>)>,
     pub(crate) unplanned: Vec<(u32, String)>,
+    /// Function, and at how many places its body is lean.
+    pub(crate) lean: Vec<(u32, u32)>,
     pub(crate) script: Option<(i64, u64, u64, bool)>,
     pub(crate) notes: Vec<String>,
 }
@@ -4122,6 +4130,11 @@ pub(crate) fn report_of(text: &str) -> Report {
                 }
             } else if let Some(why) = rest.strip_prefix("none: ") {
                 report.unplanned.push((func, why.to_string()));
+            } else if rest.starts_with("body ") {
+                let clause =
+                    |of: &str| of.strip_prefix("lean at ")?.split(' ').next()?.parse().ok();
+                let lean = rest.split("; ").find_map(clause);
+                report.lean.extend(lean.map(|sites| (func, sites)));
             }
         }
     }
@@ -4420,6 +4433,12 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
         let own = function.filter(|_| kept.maker == known.maker);
         own.map_or(cig_native::profile::Tried::Never, |f| f.tried)
     };
+    // And so is a mark that says where native code of it lost.
+    let lost = |index: u32| {
+        let function = kept.functions.iter().find(|f| f.index == index);
+        let own = function.filter(|_| kept.maker == known.maker);
+        own.is_some_and(|f| f.lost != 0 || !f.left.is_empty() || !f.closed.is_empty())
+    };
     let trying = nativecache::find(&hash)
         .and_then(nativecache::Found::looked_at)
         .and_then(|head| head.tries());
@@ -4456,6 +4475,10 @@ pub fn why(script: &Path) -> Result<WhyCame, Stopped> {
                 },
                 tried: tried(index),
                 trying: trying == Some(index),
+                lean: { report.lean.iter() }
+                    .find(|(func, _)| *func == index)
+                    .map_or(0, |(_, sites)| *sites),
+                lost: lost(index),
             }
         })
         .collect();
@@ -4510,7 +4533,9 @@ mod tests {
     fn a_report_is_read_line_by_line_and_what_is_not_its_own_is_passed_over() {
         let text = "fn0 none: the top level has no loop\n\
                     fn3 entry (int) -> int\n\
-                    fn3 body 412\n\
+                    fn3 body 412; 2 calls in place; lean at 7 sites\n\
+                    fn5 body 90; lean at 1 site; R1 is held on no guess: a guess left at pc 0\n\
+                    fn6 body 91; lean at some sites\n\
                     total entries 1 bodies 1 functions 4 bytes 412\n\
                     fn3 auto saves 12,300,000 carries 8,620: compiled\n\
                     fn5 auto saves -1,200 carries 0: left out, by the profile it would lose\n\
@@ -4541,6 +4566,7 @@ mod tests {
             report.unplanned,
             [(0, "the top level has no loop".to_string())]
         );
+        assert_eq!(report.lean, [(3, 7), (5, 1)]);
         assert_eq!(report.script, Some((12_300_000, 179_508, 24_976_088, true)));
         assert_eq!(report.notes, Vec::<String>::new());
         let not = report_of("auto saves 12 carries 179,508 costs 24,976,088: does not pay\n");

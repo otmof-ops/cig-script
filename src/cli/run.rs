@@ -2435,7 +2435,7 @@ fn has_more_to_ask(
     let was = crate::vm::asking::about(interp)?;
     interp.asks.filter(|asks| asks.built.is_none())?;
     let now = crate::vm::feedback::stands(interp, found.news.as_ref())?;
-    crate::burn::profiles::has_more(was, &now).then_some(now)
+    crate::burn::profiles::has_more(was, &now, &found.outside).then_some(now)
 }
 
 /// The ask at the end of an ordinary run (decision 0009): where the run

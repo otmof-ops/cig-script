@@ -223,6 +223,20 @@ fn tried_said(tried: cig_native::profile::Tried, trying: bool) -> Option<String>
     })
 }
 
+/// Which kinds of values native code of `function` is for: behind "compiled", in `cig cherry
+/// why`. Nothing where the compiler didn't say.
+fn for_kinds(function: &crate::cherry::WeighedFunction) -> String {
+    let places = match function.lean {
+        0 if function.lost => {
+            return " for any kind of value, since it has lost before".to_string()
+        }
+        0 => return String::new(),
+        1 => "1 place".to_string(),
+        n => format!("{n} places"),
+    };
+    format!(" for the kinds of values its runs met ({places}), and again for any kind once another comes")
+}
+
 /// What `cig cherry why` says of `name`, a line each.
 fn why_lines(name: &str, why: &WhyCame) -> Vec<String> {
     use super::tiers::about;
@@ -307,7 +321,7 @@ fn why_lines(name: &str, why: &WhyCame) -> Vec<String> {
                     None if *saves == 0 => {
                         "it calls what is hot, so it is compiled with that".to_string()
                     }
-                    None => format!("{sum}: compiled"),
+                    None => format!("{sum}: compiled{}", for_kinds(function)),
                     Some(why) => format!("{sum}: left out, {why}"),
                 }
             }
@@ -590,6 +604,8 @@ mod tests {
             weighed,
             tried: cig_native::profile::Tried::Never,
             trying: false,
+            lean: 0,
+            lost: false,
         }
     }
 
@@ -620,6 +636,8 @@ mod tests {
             },
             tried: cig_native::profile::Tried::Never,
             trying: false,
+            lean: 0,
+            lost: false,
         };
         let lambda = WeighedFunction {
             index: 2,
@@ -630,6 +648,8 @@ mod tests {
             weighed: Verdict::NotPlanned("it has no loop".to_string()),
             tried: cig_native::profile::Tried::Never,
             trying: false,
+            lean: 0,
+            lost: false,
         };
         let came = WhyCame::Weighed(Weighed {
             compiler: "cig-cherry 0.6.0".to_string(),
@@ -686,6 +706,41 @@ mod tests {
         assert_eq!(
             hot(Some(7), Counted::IntoCode(1 << 14)),
             said("at least 260,000 steps in one run")
+        );
+        // One that is compiled for what its runs met, and one that was and lost.
+        let compiled_for = |lean: u32, lost: bool| {
+            let function = WeighedFunction {
+                lean,
+                lost,
+                ..weighed(Verdict::Weighed {
+                    saves: 12_300_000,
+                    carries: 8_620,
+                    left_out: None,
+                })
+            };
+            let came = WhyCame::Weighed(Weighed {
+                compiler: "cig-cherry 0.6.0".to_string(),
+                functions: vec![function],
+                script: None,
+                notes: Vec::new(),
+                now: now(),
+            });
+            let line = why_lines("s.cig", &came).swap_remove(1);
+            let (_, after) = line.split_once(" to carry: ").expect("what it costs");
+            after.to_string()
+        };
+        assert_eq!(compiled_for(0, false), "compiled.");
+        assert_eq!(
+            compiled_for(1, false),
+            "compiled for the kinds of values its runs met (1 place), and again for any kind once another comes."
+        );
+        assert_eq!(
+            compiled_for(7, false),
+            "compiled for the kinds of values its runs met (7 places), and again for any kind once another comes."
+        );
+        assert_eq!(
+            compiled_for(0, true),
+            "compiled for any kind of value, since it has lost before."
         );
         // One that is compiled though nobody knows what it saves.
         let along = weighed(Verdict::Weighed {

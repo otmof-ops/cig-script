@@ -486,6 +486,39 @@ fn a_call_in_place_ends_with_what_it_called_however_deep_that_went() {
     run.expect("a thread").join().expect("it ends");
 }
 
+/// A body calls `g` from inside of a call in place, and `g` stops: the bytecode ends it. For that
+/// each call in place got a frame, with the closure it runs, and both go when `g` is over. So
+/// there are no more of them after a thousand calls than after two. What a closure captured
+/// would be kept with it. (A function that comes as a value has one there as well. The tests'
+/// bodies call nothing from inside of those, and cig-compile's corpus has a script that does.)
+#[test]
+fn a_call_in_place_leaves_no_closure_behind() {
+    // `g` has a loop, and stays a call here.
+    let _apart = native::LoopsApart::from_here();
+    let g = "pull g(x) {\n  roll t = 0\n  for i in 0..3 {\n    t += i\n  }\n  snuff t + x\n}\n";
+    let walk = "pull work(xs, k) {\n  snuff xs.map(pack(x) => g(x) + k).len()\n}\nexhale work((0..N).map(pack(i) => i), 2)\n";
+    let raises = "pull work(xs, k) {\n  roll t = 0\n  for x in xs {\n    try {\n      t += [x].map(pack(x) => g(null) + k).len()\n    } ashtray e {\n      t += 1\n    }\n  }\n  snuff t\n}\nexhale work((0..N).map(pack(i) => i), 2)\n";
+    let left: Style = (
+        "inside, and left",
+        Turn::One,
+        false,
+        None,
+        Place::Inside(Some(3)),
+    );
+    for (what, src) in [("a walk", walk), ("an error", raises)] {
+        let heights = |n: u64| {
+            let src = format!("{g}{}", src.replace('N', &n.to_string()));
+            native::CLOSURES.set(0);
+            native::HIGHEST.set(0);
+            let (_, (calls, _)) = called(&src, left);
+            // The VM makes the first call of `g`.
+            assert!(calls[1] >= n - 1, "{what}, {n}: {calls:?}");
+            (native::CLOSURES.get(), native::HIGHEST.get())
+        };
+        assert_eq!(heights(1000), heights(2), "{what}");
+    }
+}
+
 /// A program whose one function `inc` is called by the top level so many times,
 /// with a body for each, and native code that gives up what does not pay.
 fn incs(times: u32) -> Rc<Program> {

@@ -2000,6 +2000,7 @@ impl $Host<'_, '_, '_> {
         {
             native::TAKEN_IN.with(|n| n.set((n.get().0, n.get().1 + 1)));
             native::CLOSURES.with(|n| n.set(n.get().max(self.m.closures.len())));
+            native::HIGHEST.with(|n| n.set(n.get().max(self.m.high)));
         }
     }
 
@@ -2929,8 +2930,15 @@ impl Host for $Host<'_, '_, '_> {
         };
         let (pc, site) = self.m.frames.last().map_or((0, 0), |f| (f.pc, f.site));
         // The frames of the calls in place that this one was made in are gone
-        // with it: the host stands at the body's own.
+        // with it, and so are the closures they ran: nobody else would let go of
+        // them ([`Host::stand`] looks at the frames there are). The host stands at
+        // the body's own.
         let own = self.body_at(floor.saturating_sub(1));
+        let in_place = self.m.frames.get(own.saturating_add(1)..);
+        let ran = in_place.unwrap_or_default().iter().map(|frame| frame.up);
+        if let Some(first) = { ran }.find(|up| *up != NO_UPVALUES) {
+            self.m.closures.truncate(first as usize);
+        }
         let is_there = self.m.frames.set_innermost(own);
         debug_assert!(is_there, "the body has its record");
         self.stand_at(own);
@@ -5132,8 +5140,9 @@ impl<T: Tier> Machine<'_, T> {
         result
     }
 
-    /// Make the register stack `len` long when it is shorter. It is never
-    /// shrunk: a frame that returns leaves its registers to the next frame
+    /// Make the register stack `len` long when it is shorter. It is shrunk
+    /// nowhere but at a sample ([`Machine::leave_nothing_at_a_sample`]): a frame
+    /// that returns leaves its registers to the next frame
     /// that starts there. Its length is at most the deepest chain of
     /// frames' registers (each frame starts inside its caller's), so the
     /// depth limit (`E506`) times the largest frame; `check_alloc`'s
@@ -5179,6 +5188,32 @@ impl<T: Tier> Machine<'_, T> {
     fn leave_nothing_above(&mut self, proto: &Proto, base: usize) {
         if T::BODIED {
             self.leave_nothing_from(base.saturating_add(proto.reg_count));
+        }
+    }
+
+    /// The run takes a sample. Whatever frames that ended have left above the one that runs is
+    /// let go of here (decision 0037, section 4). The next frame there would do that, but it can
+    /// be long in coming: a script that reads all it has in one function and goes on with it in
+    /// a loop had both at once, to its end.
+    ///
+    /// A machine without bodies doesn't know how far such registers go ([`Machine::high`]), so it
+    /// looks at all there are. Then it gives them back, and doesn't look at them the next time.
+    #[cold]
+    #[inline(never)]
+    fn leave_nothing_at_a_sample(&mut self, program: &Program) {
+        let Some((base, func)) = self.frames.last().map(|frame| (frame.base, frame.func)) else {
+            return;
+        };
+        let regs = program.funcs.get(func as usize).map(|f| f.reg_count);
+        let from = base.saturating_add(regs.unwrap_or_default());
+        if !T::BODIED {
+            self.high = self.stack.len();
+        }
+        self.leave_nothing_from(from);
+        if !T::BODIED {
+            let keeps = from.max(base.saturating_add(REG_WINDOW));
+            self.stack.truncate(keeps);
+            self.cells.truncate(keeps);
         }
     }
 
@@ -7063,6 +7098,7 @@ impl<T: Tier> Machine<'_, T> {
         // Steps that machine code counted lead to none.
         let mut looks_again = program.builds.get() != 0;
         if self.interp.sample_due() {
+            self.leave_nothing_at_a_sample(program);
             // One in a part of the run for which all native code is off says nothing: the
             // compiler has seen what is hot there, and would be asked again for it.
             if self.interp.sample_is_the_vms() && !trying::has_all_off(self.interp) {

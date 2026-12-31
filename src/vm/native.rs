@@ -2286,6 +2286,8 @@ thread_local! {
     /// The most closures this thread's frames held at a time when a call of one
     /// was taken in.
     pub(crate) static CLOSURES: Cell<usize> = const { Cell::new(0) };
+    /// And how far up the registers were in use then, at the most.
+    pub(crate) static HIGHEST: Cell<usize> = const { Cell::new(0) };
 }
 
 /// A body is entered or called: the tests count that, and their bodies read the program.

@@ -36,7 +36,7 @@ Machine code also writes which loops its frame is in, and nobody tells the inter
 ### 4. Three ways a call can end
 
 - **The function returned.** Nothing else happens.
-- **Its body stopped before that:** a guess failed, its steps ran out, an error was raised, or the runtime took the frame. The caller asks the runtime to run the function on to its return (`carry`), from exactly where it stopped, and goes on after the call or passes the error up.
+- **Its body stopped before that:** a guess failed, its steps ran out, an error was raised, or the runtime took the frame. The caller asks the runtime to run the function on to its return (`carry`), from exactly where it stopped, and goes on after the call or passes the error up. The calls in place that it was made in got a frame each for that, and maybe a closure to run. Those go again with it. (At first the closures stayed, one for each such call, with all that they had captured, until the frame around ended. No release had that.)
 - **It was never entered,** because there was no room or no machine code yet. The runtime makes the call as it always did.
 
 ### 5. One bound for three limits

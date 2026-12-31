@@ -1732,6 +1732,18 @@ pub(crate) fn found_at_all(
     found_from(interp, program, built, (ask, 1))
 }
 
+/// A leave of machine code costs what some eighty steps in it do (`otmof-ops/cig-compile`'s
+/// decision 0010: 756 instructions). So one in so many steps is less than a hundredth of a run.
+const SELDOM: u64 = 10_000;
+
+/// Whether `leaves` on a guess at one place are worth a mark in the profile, in a run of so many
+/// `steps`. A mark costs a build, and the next one asks there in each turn what this one takes
+/// for granted. What seldom comes, as the null at the end of each text that a parser reads, is
+/// cheaper as a leave.
+fn costs_something(leaves: u64, steps: u64) -> bool {
+    leaves >= profile::LEFT_WINDOW.max(steps / SELDOM)
+}
+
 /// What the run found of the functions that took `least` samples or more, as [`found`] says.
 fn found_from(
     interp: &mut Interp,
@@ -1743,7 +1755,9 @@ fn found_from(
         Some(_) => program.native_marks(),
         None => Vec::new(),
     };
-    let leaves = |m: &super::native::Marks| m.left.iter().any(|(_, n)| *n >= profile::LEFT_WINDOW);
+    let steps = interp.steps();
+    let costs = |n: u64| costs_something(n, steps);
+    let leaves = |m: &super::native::Marks| m.left.iter().any(|(_, n)| costs(*n));
     let marked = marks.iter().any(|m| !m.closed.is_empty() || leaves(m));
     let warm = interp.samples.as_deref();
     let warm = warm.is_some_and(|table| table.any_took(least.max(WARM)));
@@ -1753,6 +1767,11 @@ fn found_from(
         true => calls().filter(|(_, at)| !at.is_empty()).collect(),
         false => Vec::new(),
     };
+    let outside = { calls.iter() }
+        .filter(|(func, _)| !program.has_code_for(*func))
+        .flat_map(|(func, at)| at.iter().map(|call| (*func, call.pc)))
+        .filter_map(|(func, pc)| Some((u32::try_from(func).ok()?, pc)))
+        .collect();
     // What became of the function the entry held to be tried.
     let refused = built.and(super::trying::refused(interp));
     let tried = refused.is_some_and(|r| tried_mark(r.stands, profile::Tried::Never).is_some());
@@ -1821,6 +1840,7 @@ fn found_from(
             let left: Vec<profile::Left> = mark
                 .left
                 .iter()
+                .filter(|(_, n)| costs(*n))
                 .filter_map(|(pc, n)| {
                     profile::Left::count_of(*n).map(|count| profile::Left { pc: *pc, count })
                 })
@@ -1872,6 +1892,7 @@ fn found_from(
     Some(Found {
         news: outcome.news.then_some(found),
         agreed: outcome.agreed,
+        outside,
     })
 }
 
@@ -1926,6 +1947,9 @@ pub(crate) struct Found {
     /// The kept profile as it stands after the run, where the run agreed
     /// with it and a function of it is hot.
     pub(crate) agreed: Option<Profile>,
+    /// The calls that went into machine code all the time ([`into_code`]) from the bytecode of
+    /// a function that has none itself: the function's index and the call's pc.
+    pub(crate) outside: Vec<(u32, u32)>,
 }
 
 /// What a run that has ended says of itself, for `cig run
@@ -2553,6 +2577,28 @@ mod tests {
         assert!(recordings.ask(30));
         assert!(!recordings.due(35));
         assert_eq!(recordings.missed, [7, 9]);
+    }
+
+    /// A window of leaves at the least, and in a long run one for each ten thousand steps.
+    #[test]
+    fn leaves_are_a_mark_where_they_cost_the_run_something() {
+        for (leaves, steps, is_one) in [
+            (63, 0, false),
+            (64, 0, true),
+            (64, 649_999, true),
+            (64, 650_000, false),
+            (65, 650_000, true),
+            // A parser that meets the end of its texts, and two tables with an int here and there.
+            (205, 100_000_000, false),
+            (14_900, 30_000_000, true),
+            (u64::MAX, u64::MAX, true),
+        ] {
+            assert_eq!(
+                costs_something(leaves, steps),
+                is_one,
+                "{leaves} of {steps}"
+            );
+        }
     }
 
     #[test]
