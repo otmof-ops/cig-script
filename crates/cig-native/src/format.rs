@@ -1297,6 +1297,38 @@ pub fn bodies_in(footer: &[u8]) -> Option<u32> {
     Some(u32_at(footer, 64))
 }
 
+/// How many bytes a section has, by the counts in its footer. In 64 bits
+/// the sum cannot overflow: each term is under 2^37.
+fn declared(footer: &[u8; FOOTER_LEN]) -> u64 {
+    let (code_len, resumes) = (u32_at(footer, 20), u32_at(footer, 68));
+    let rows = [
+        (u32_at(footer, 24), ENTRY_LEN),
+        (u32_at(footer, 28), SITE_LEN),
+        (u32_at(footer, 64), BODY_LEN),
+        (u32_at(footer, 76), PLACED_LEN),
+        (resumes, RESUME_LEN),
+    ];
+    let rows = rows
+        .iter()
+        .map(|(count, len)| u64::from(*count) * *len as u64);
+    let padding = u64::from(code_padding(code_len)) + u64::from(resume_padding(resumes));
+    u64::from(code_len) + rows.sum::<u64>() + padding + FOOTER_LEN as u64
+}
+
+/// Whether `bytes` are a section from its first byte to its last, as far as
+/// its footer says: they end with one of this version, and what that counts
+/// is as long as all of them.
+///
+/// The footer is a section's end, so one that is cut short has none. Nothing
+/// else of it is looked at: a caller that goes on to use the section reads
+/// it whole ([`Tables::parse`]).
+pub fn is_whole(bytes: &[u8]) -> bool {
+    bytes.last_chunk::<FOOTER_LEN>().is_some_and(|footer| {
+        let is_ours = footer[..8] == MAGIC && u32_at(footer, 8) == VERSION;
+        is_ours && declared(footer) == bytes.len() as u64
+    })
+}
+
 impl Tables {
     /// A body's tables, without its code. Refuses a body that is not
     /// exactly what [`Section::to_bytes`] writes for some section: a
@@ -1348,19 +1380,10 @@ impl Tables {
         let calls_n = u32_at(footer, 76);
         let rule = Rule::from_u32(rule_v).ok_or(FormatError::BadRule { found: rule_v })?;
 
-        // The body is exactly its parts. In 64 bits the sum cannot
-        // overflow: each term is under 2^37.
+        // The body is exactly its parts.
         let code_pad = code_padding(code_len);
         let resume_pad = resume_padding(resumes_n);
-        let declared = u64::from(code_len)
-            + u64::from(code_pad)
-            + u64::from(entries_n) * ENTRY_LEN as u64
-            + u64::from(sites_n) * SITE_LEN as u64
-            + u64::from(bodies_n) * BODY_LEN as u64
-            + u64::from(calls_n) * PLACED_LEN as u64
-            + u64::from(resumes_n) * RESUME_LEN as u64
-            + u64::from(resume_pad)
-            + FOOTER_LEN as u64;
+        let declared = declared(footer);
         if declared != len {
             return Err(FormatError::BadLength {
                 body: len,

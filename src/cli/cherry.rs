@@ -8,7 +8,8 @@
 //!
 //! `cig cherry __warm <script>` is the other, hidden: what a run starts
 //! by itself once the profile it keeps has settled
-//! ([`run::internal_warm`]). It prints nothing and always exits with 0.
+//! ([`run::internal_warm`]). It prints nothing for a person and always
+//! exits with 0.
 //! It is a command under `cherry` and not one of `cig`'s own because a
 //! start of any `cig` builds every top-level command's name: the 33rd of
 //! them made the list of commands grow, and every start, `hello`'s too,
@@ -115,7 +116,7 @@ pub enum CherryCommand {
         /// The script to time again.
         file: Option<PathBuf>,
     },
-    /// Ask cig-cherry what of a script pays to compile, from the profile its runs kept, and keep the answer as `warm` would (what a run starts in the background once that profile has settled; decision 0009). Prints nothing; a failure is one line in `cig doctor`.
+    /// Ask cig-cherry what of a script pays to compile, from the profile its runs kept, and keep the answer as `warm` would (what a run starts in the background once that profile has settled; decision 0009). Prints nothing for a person; a failure is one line in `cig doctor`.
     #[command(hide = true, name = "__warm")]
     InternalWarm {
         /// The script to warm.
@@ -126,7 +127,7 @@ pub enum CherryCommand {
         /// The functions the run that asks has a frame of, by their index in the script's module, with a comma between two: it is not over, and they need a way into their loops.
         #[arg(long, value_name = "I,J,...", value_delimiter = ',')]
         running: Vec<u32>,
-        /// The run that starts this has ended and asked before: wait for the process of that question to end, and then look at what the run left (decision 0015).
+        /// The run that starts this asked before: wait for the process of that question to end, and then look at what the run left (decision 0015).
         #[arg(long)]
         again: bool,
         /// The function to try, by its index in the script's module: the compiler's rule gave it no native code, and it is hot on its bytecode all the same. Its body is kept beside what pays, for a run to time it (decision 0023).

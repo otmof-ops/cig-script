@@ -1202,16 +1202,19 @@ pub fn warming() -> io::Result<Option<fs::File>> {
     super::lock::try_lock_file(&root().join(WARMING_LOCK))
 }
 
-/// Wait until nobody holds [`warming`]: for the process that a run leaves at its end while the
-/// one that it asked with is at work. `false` where that takes too long. Nobody is told whose
-/// turn it is, so this looks again and again, some forty times for a compile of a second.
+/// Wait until nobody holds [`warming`]: for the process that a run starts while the one that it
+/// asked with before is there still, at work or at its end. `false` where that takes too long.
+/// Nobody is told whose turn it is, so this looks again and again: soon at first, since one at its
+/// end takes a millisecond, and then some forty times for a compile of a second.
 pub fn wait_until_free() -> bool {
     let began = Instant::now();
+    let mut pause = Duration::from_micros(200);
     while matches!(warming(), Ok(None)) {
         if began.elapsed() > WAITS_TO_WARM {
             return false;
         }
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(pause);
+        pause = (2 * pause).min(Duration::from_millis(25));
     }
     true
 }

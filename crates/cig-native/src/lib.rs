@@ -156,8 +156,8 @@ pub mod value;
 
 pub use context::Context;
 pub use format::{
-    bodies_in, op, Arch, Body, Entry, Exit, FormatError, Op, Placed, Rule, Section, Site, Tables,
-    Ty, ALIGN, BODY_LEN, ENTRY_LEN, FOOTER_LEN, INTERFACE, MAGIC, MAX_ARGS, MAX_BODY_FRAME,
+    bodies_in, is_whole, op, Arch, Body, Entry, Exit, FormatError, Op, Placed, Rule, Section, Site,
+    Tables, Ty, ALIGN, BODY_LEN, ENTRY_LEN, FOOTER_LEN, INTERFACE, MAGIC, MAX_ARGS, MAX_BODY_FRAME,
     MAX_FRAME, MAX_ROWS, PLACED_LEN, RESUME_LEN, SITE_LEN, VERSION,
 };
 pub use frames::Frame;

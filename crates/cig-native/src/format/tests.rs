@@ -1167,6 +1167,29 @@ fn sample_with_bodies() -> Section {
     }
 }
 
+/// A compiler that is ended in the middle of its answer has written the beginning of one.
+#[test]
+fn a_section_is_whole_from_its_first_byte_to_its_last_and_no_part_of_it_is() {
+    let with = sample_with_bodies();
+    let mut without = with.clone();
+    without.bodies.clear();
+    without.rule = Rule::None;
+    for section in [with, without] {
+        let whole = section.to_bytes().expect("written");
+        assert!(is_whole(&whole));
+        for cut in 0..whole.len() {
+            assert!(!is_whole(&whole[..cut]), "{cut} of {} bytes", whole.len());
+            assert!(!is_whole(&whole[whole.len() - cut..]), "the last {cut}");
+        }
+        assert!(!is_whole(&[&whole[..], &[0]].concat()), "a byte more");
+        assert!(!is_whole(&[&whole[..], &whole[..]].concat()), "twice");
+        // Another version's, whose counts nobody here can read.
+        let mut other = whole.clone();
+        other[whole.len() - FOOTER_LEN + 8] ^= 1;
+        assert!(!is_whole(&other));
+    }
+}
+
 #[test]
 fn a_footer_alone_says_how_many_bodies_its_section_has() {
     let s = sample_with_bodies();

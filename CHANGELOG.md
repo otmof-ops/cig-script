@@ -33,6 +33,12 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A run has its machine code as soon as the compiler has written it** (#388, decision 0015,
+  amended). It waited until the compiler had given its memory back and the process that asked
+  it was over, too. Now the answer is checked and kept as soon as it's whole, and the run
+  takes it there and then: 1.1 milliseconds behind the last byte, and not 3.1. And the
+  compiler starts 0.6 milliseconds sooner: the process that asks it no longer reads its line
+  with clap, parses the script or looks at the memory twice.
 - **Machine code has a function made with no frame** (#388, decision 0048, section 7): it hands
   over what the function captures, and the runtime makes it from that
   (`cig_native::Helpers::new_function`, interface 19). Compiled programs that make many functions
