@@ -1,26 +1,9 @@
 [
-  {
-    "name": "s54-ask",
-    "repository": "cig-script",
-    "commit": "cdac0de64383475de7dc9a1a10823b61f091f650",
-    "bins": "cig",
-    "trained": true,
-    "layouts": {
-      "plain": [],
-      "n32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5"
-      ],
-      "l64": [
-        "-Cllvm-args=-align-loops=64"
-      ],
-      "n16-l32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=4",
-        "-Cllvm-args=-align-loops=32"
-      ],
-      "n32-l64": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5",
-        "-Cllvm-args=-align-loops=64"
-      ]
+    {
+        "name": "f5-base",
+        "repository": "cig-compile",
+        "commit": "0ba21b7f6b26c374ccabce19adb2af7fef80757d",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
     }
-  }
 ]
