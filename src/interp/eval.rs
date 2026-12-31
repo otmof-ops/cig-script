@@ -262,12 +262,13 @@ impl Interp {
                 }
                 Ok(())
             }
-            Stmt::Exhale { values, .. } => {
+            Stmt::Exhale { values, span } => {
                 let mut line = String::new();
                 for (i, e) in values.iter().enumerate() {
                     let v = self.eval(e, env)?;
+                    // It's the whole line that is too long, whichever part is the last straw.
                     if !exhale_part(&mut line, i, &v) {
-                        return Err(crate::value::too_long(e.span).into());
+                        return Err(crate::value::too_long(*span).into());
                     }
                 }
                 self.write_exhaled(line)?;
@@ -749,7 +750,7 @@ impl Interp {
                         for a in args {
                             argv.push(self.eval(a, env)?);
                         }
-                        self.call(&f, argv, span)
+                        self.call(&f, argv, rhs.span)
                     }
                     ExprKind::Method {
                         receiver,
@@ -767,15 +768,35 @@ impl Interp {
                         for a in args {
                             argv.push(self.eval(a, env)?);
                         }
-                        self.call_method(&argv, name, span)
+                        self.call_method(&argv, name, rhs.span)
                     }
                     _ => {
                         let f = self.eval(rhs, env)?;
-                        self.call(&f, vec![piped], span)
+                        let at = if self.is_a_name(rhs, env)? { rhs.span } else { span };
+                        self.call(&f, vec![piped], at)
                     }
                 }
             }
         }
+    }
+
+    /// Whether `e` is a function's name and nothing else, as `len` is or `math.floor`. What goes
+    /// wrong in one that a value is piped into is marked there, and not at the whole pipe.
+    fn is_a_name(&mut self, e: &Expr, env: &Env) -> Result<bool, Diagnostic> {
+        Ok(match &e.kind {
+            ExprKind::Ident(_) => true,
+            ExprKind::Member {
+                object,
+                safe: false,
+                ..
+            } => match &object.kind {
+                ExprKind::Ident(name) if crate::stdlib::is_module(name) => {
+                    matches!(self.operand(object, env)?, Value::Module(_))
+                }
+                _ => false,
+            },
+            _ => false,
+        })
     }
 
     #[inline(never)]

@@ -272,6 +272,34 @@ fn a_run_on_the_vm_matches_the_tree_walker_cold_and_warm() {
     }
 }
 
+/// What goes wrong in a function that a value is piped into is marked where that stands: a pipe may
+/// have many, and one of them failed. Where the right side is worked out first, it's the whole pipe.
+#[test]
+fn what_a_value_is_piped_into_fails_at_its_own_place() {
+    let folder = tempfile::tempdir().expect("a folder");
+    for (fails, at) in [
+        ("5 >> len", "1:6"),
+        ("\"x\" >> int >> str", "1:8"),
+        ("\"5\" >> int >> len >> str", "1:15"),
+        ("\"x\" >> math.floor", "1:8"),
+        ("5 >> text.wrap(\"a\")", "1:6"),
+        ("5 >> [1].join()", "1:6"),
+        ("5 >> 6", "1:1"),
+        ("5 >> {f: len}.f", "1:1"),
+        ("5 >>\n  len", "2:3"),
+        ("5 >> pack(x) => x + \"a\"", "1:17"),
+    ] {
+        let script = folder.path().join("piped.cig");
+        fs::write(&script, format!("{fails}\n")).expect("a script");
+        for engine in ["tree", "vm"] {
+            let tin = Tin::new();
+            let said = run(&script, "5000", engine, false, &tin);
+            let place = format!("--> piped.cig:{at}\n");
+            assert!(said.contains(&place), "{engine}: {fails}\n{said}");
+        }
+    }
+}
+
 #[test]
 fn a_dry_run_on_the_vm_plans_what_the_tree_walker_plans() {
     let mut differ = Vec::new();

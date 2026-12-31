@@ -329,6 +329,45 @@ fn a_list_whose_text_no_machine_holds_is_an_error_where_somebody_wants_it() {
     }
 }
 
+/// Where nobody catches it the report says where it was, and both engines say the same. What a part of
+/// an `exhale` or of a text with something put into it can change behind it is made a text early, so
+/// some of these have code in them that does.
+#[test]
+fn both_engines_say_the_same_of_where_it_was() {
+    let home = tempfile::tempdir().expect("a folder");
+    std::fs::write(home.path().join("large"), "a=1\n".repeat(250_000)).expect("a file");
+    let turns = |grows: &str| format!("for i in 0..60 {{\n  {grows}\n}}");
+    let grown = "roll t = \"a\"\nroll l = [\"a\"]\nroll m = {}\n";
+    let mut all: Vec<(&str, String)> = GROWS.iter().map(|(_, g)| (grown, turns(g))).collect();
+    all.extend(SAYS.iter().map(|(_, s)| (TWICE_IN_EACH, s.to_string())));
+    all.extend(READS.iter().map(|(_, r)| ("", r.to_string())));
+    let changed = "[2].map(pack(x) => l.push(x))";
+    for parts in [
+        "exhale 1, l, CHANGED",
+        "exhale l, 2, CHANGED, l",
+        "exhale \"a ${l} ${CHANGED}\"",
+        "exhale 1, \"a ${l} ${CHANGED}\"",
+        "stick said = \"a ${l} ${CHANGED}\"",
+        "exhale [1, l].len(),\n  l",
+        "exhale 1 + 1, 2, l, 4",
+        "l >> str >> len",
+        "stick said = \"a\" + (l >> str)",
+    ] {
+        all.push((TWICE_IN_EACH, parts.replace("CHANGED", changed)));
+    }
+    for (before, wrong) in &all {
+        let script = format!("{before}{wrong}\n");
+        let place = |engine: &str| {
+            let ran = cig(home.path(), &script, engine, Some("300000"));
+            let errors = String::from_utf8_lossy(&ran.stderr).into_owned();
+            let at = errors.lines().find_map(|line| line.trim().strip_prefix("--> "));
+            let at = at.unwrap_or_else(|| panic!("{engine}: {wrong}\n{errors:.300}"));
+            at.to_string()
+        };
+        assert_eq!(place("vm"), place("tree"), "{wrong}");
+    }
+}
+
 /// Without a ceiling it's the machine's memory that ends it. And where nobody catches the error,
 /// the run ends with it, at its line.
 #[test]
