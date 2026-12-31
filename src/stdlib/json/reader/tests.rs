@@ -232,12 +232,48 @@ fn alone<T: Send + 'static>(with: impl FnOnce() -> T + Send + 'static) -> T {
     thread.spawn(with).unwrap().join().expect("no panic")
 }
 
+/// A script reads a field of every map in there by its name: each has asked for its shape then.
+fn ask_all(v: &Value) {
+    match v {
+        Value::List(l) => l.borrow().iter().for_each(ask_all),
+        Value::Map(m) => {
+            m.borrow_mut().read_by_name();
+            m.borrow().iter().for_each(|(_, v)| ask_all(v));
+        }
+        _ => {}
+    }
+}
+
+/// Whether `is` is what `was` says. One thing may be better: a map that nobody asked yet has its
+/// shape where somebody has asked another one with these keys.
+fn agree(is: &str, was: &str) -> bool {
+    let mut maps = was.split("data 0{");
+    let mut rest = maps.next().and_then(|first| is.strip_prefix(first));
+    for behind in maps {
+        rest = rest.and_then(|rest| {
+            let (kind, rest) = rest.split_once('{')?;
+            let shape = kind.strip_prefix("row ");
+            let has_one = shape.is_some_and(|n| n != "0" && n.parse::<u32>().is_ok());
+            rest.strip_prefix(behind)
+                .filter(|_| kind == "data 0" || has_one)
+        });
+    }
+    rest == Some("")
+}
+
 /// Holds the reader to the one before it on every one of `texts`, both with a tree of shapes of
-/// their own. So a shape's number says too that they were made in the same order.
+/// their own. So a shape's number says too that they were made in the same order. A script reads
+/// what is in every third text.
 fn same(texts: Vec<Vec<u8>>) -> usize {
     let by = |read: fn(&[u8]) -> Result<Value, serde_json::Error>, texts: Vec<Vec<u8>>| {
         alone(move || {
-            let said = texts.iter().map(|text| said(read(text)));
+            let said = texts.iter().enumerate().map(|(n, text)| {
+                let read = read(text);
+                let asked = read.as_ref().ok().filter(|_| n % 3 == 0).cloned();
+                let said = said(read);
+                asked.iter().for_each(ask_all);
+                said
+            });
             (said.collect::<Vec<_>>(), texts)
         })
     };
@@ -251,7 +287,8 @@ fn same(texts: Vec<Vec<u8>>) -> usize {
     // One text may have a key once more than it was, all of them have fewer.
     let (mut keys_were, mut keys_are) = (0, 0);
     for (((was, were), (is, are)), text) in was.iter().zip(&is).zip(&texts) {
-        assert_eq!(is, was, "{}", String::from_utf8_lossy(text));
+        let agree = agree(is, was);
+        assert!(agree, "{}\n{is}\n{was}", String::from_utf8_lossy(text));
         wrong += usize::from(was.starts_with("error"));
         keys_were += were;
         keys_are += are;
@@ -1362,6 +1399,51 @@ fn a_reader_starts_afresh_after_any_text() {
     let first = kept(|reader| reader.ways.keys(2)[0].as_ptr());
     drop(read(small));
     assert_eq!(kept(|reader| reader.ways.keys(2)[0].as_ptr()), first);
+}
+
+/// An object by itself asks for its shape when a script first names one of its fields: nobody pays
+/// for a name that nobody reads. But the script that did so with one does so with the next. So
+/// that comes with its shape, and the first alone had to ask.
+#[test]
+fn an_object_has_its_shape_once_a_script_has_asked_one_like_it() {
+    alone(|| {
+        let map = |text: &str| match read(text) {
+            Ok(Value::Map(map)) => map,
+            _ => panic!("no map: {text}"),
+        };
+        let unasked = |text: &str| map(text).borrow().is_unasked();
+        let of = |n: usize| format!("{{\"n\": {n}, \"t\": \"a{n}\", \"of\": {{\"x\": {n}}}}}");
+        assert!(unasked(&of(1)) && unasked(&of(2)), "nobody has read any");
+        let third = map(&of(3));
+        third.borrow_mut().read_by_name();
+        let shape = third.borrow().shape();
+        assert_ne!(shape, crate::shape::NONE);
+        for n in 4..9 {
+            let next = map(&of(n));
+            let next = next.borrow();
+            assert_eq!((next.is_unasked(), next.shape()), (false, shape), "{n}");
+            assert_eq!(
+                next.keys().map(|key| &**key).collect::<Vec<_>>(),
+                ["n", "t", "of"]
+            );
+            // Nobody has asked what is in it.
+            let Some(Value::Map(of)) = next.get("of") else {
+                panic!("it's a map");
+            };
+            assert!(of.borrow().is_unasked());
+        }
+        // Other keys, or the same in another order, are other maps.
+        assert!(unasked("{\"t\": \"a\", \"n\": 1, \"of\": {\"x\": 1}}"));
+        assert!(unasked("{\"n\": 1, \"t\": \"a\"}"));
+        // Where a key is too long for a shape nothing is remembered: each asks, and gets none.
+        let long = format!("{{\"{}\": 1}}", "k".repeat(65));
+        for _ in 0..3 {
+            let next = map(&long);
+            assert!(next.borrow().is_unasked());
+            next.borrow_mut().read_by_name();
+            assert_eq!(next.borrow().shape(), crate::shape::NONE);
+        }
+    });
 }
 
 #[test]
