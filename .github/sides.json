@@ -1,8 +1,8 @@
 [
     {
-        "name": "s35-passes",
+        "name": "s42-base",
         "repository": "cig-compile",
-        "commit": "db6d6100e2cd34e7ed3d6142cb22ce1a5f71306e",
+        "commit": "584c30446d46fcbbe8c5a45010496f4c1c10ee60",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
