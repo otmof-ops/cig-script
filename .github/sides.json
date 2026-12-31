@@ -1,26 +1,9 @@
 [
-  {
-    "name": "s22-cig-room",
-    "repository": "cig-script",
-    "commit": "0dacf51f49fbac1526d88a7bbc60470a8951935a",
-    "bins": "cig",
-    "trained": true,
-    "layouts": {
-      "plain": [],
-      "n32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5"
-      ],
-      "l64": [
-        "-Cllvm-args=-align-loops=64"
-      ],
-      "n16-l32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=4",
-        "-Cllvm-args=-align-loops=32"
-      ],
-      "n32-l64": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5",
-        "-Cllvm-args=-align-loops=64"
-      ]
+    {
+        "name": "s22-base",
+        "repository": "cig-compile",
+        "commit": "4ee5cc7e01107ca2f96424046663fa38ea3fb5d4",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
     }
-  }
 ]
