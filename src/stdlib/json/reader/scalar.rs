@@ -128,14 +128,36 @@ fn last_plain(text: &[u8], mut at: usize) -> usize {
 
 /// The string that begins with the quote at `at`, put together in `out`, and where it ends: for
 /// one that has escapes in it.
+///
+/// Between two escapes there are mostly few characters, and to call the C library's `memcpy` for
+/// them takes longer than to copy them. So sixteen bytes are copied at a time, and those behind
+/// the piece go again. Where the sixteenth is in the middle of a character, or behind the text's
+/// end, the piece is copied by its length.
 #[inline(never)]
 pub(super) fn string(text: &str, at: usize, out: &mut String) -> Option<usize> {
     let bytes = text.as_bytes();
     let mut from = at + 1;
     out.clear();
     loop {
-        let to = plain(bytes, from);
-        out.push_str(text.get(from..to)?);
+        let next = text.get(from..from + chunk::SIZE);
+        let next = next.and_then(|next| Some((next, next.as_bytes().first_chunk()?)));
+        let to = match next {
+            Some((next, chunk)) => {
+                let had = out.len();
+                out.push_str(next);
+                let Some(odd) = chunk::odd(chunk) else {
+                    from += chunk::SIZE;
+                    continue;
+                };
+                out.truncate(had + odd);
+                from + odd
+            }
+            None => {
+                let to = plain(bytes, from);
+                out.push_str(text.get(from..to)?);
+                to
+            }
+        };
         match bytes.get(to)? {
             b'"' => return Some(to + 1),
             b'\\' => {}

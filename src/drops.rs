@@ -104,9 +104,22 @@ fn entered_slow() -> bool {
 
 /// The end of a guarded drop: dropping it puts the level back, and in
 /// the outermost drop it then drops what was handed over. It is the
-/// last field of a guarded kind of storage (or a local, declared before
-/// [`enter`] is called), one for each call of [`enter`].
+/// last field of a guarded kind of storage, one for each call of
+/// [`enter`].
 pub(crate) struct Leave(());
+
+/// The same as a local, declared before [`enter`] is called. A build
+/// that counts doesn't count it: what goes there is counted as long as
+/// it's there, or not at all. With one more for each level a deep value
+/// would count twice while it goes.
+pub(crate) struct Level(());
+
+impl Level {
+    #[inline(always)]
+    pub(crate) const fn new() -> Level {
+        Level(())
+    }
+}
 
 impl Default for Leave {
     #[inline(always)]
@@ -213,15 +226,28 @@ impl Drop for Leave {
     fn drop(&mut self) {
         #[cfg(any(test, feature = "bench-stats"))]
         count(-1);
-        let now = state().wrapping_sub(1);
-        set_state(now);
-        if now >= 0 {
-            left_slow();
-        }
+        left();
     }
 }
 
-/// [`Leave`]'s drop where the count is not negative, which is where
+impl Drop for Level {
+    #[inline(always)]
+    fn drop(&mut self) {
+        left();
+    }
+}
+
+/// One level less.
+#[inline(always)]
+fn left() {
+    let now = state().wrapping_sub(1);
+    set_state(now);
+    if now >= 0 {
+        left_slow();
+    }
+}
+
+/// [`left`] where the count is not negative, which is where
 /// something waits: the outermost drop, back at rest, drops it; a drop
 /// inside another has nothing to do.
 #[cold]
@@ -653,9 +679,26 @@ mod tests {
         if levels == 0 {
             panic!("a drop that fails");
         }
-        let _leave = Leave::new();
+        let _level = Level::new();
         assert!(enter(), "a level");
         fail_under(levels - 1);
+    }
+
+    /// [`alive`] counts lists, maps, scopes, cells and closures, each from when it's made until
+    /// its memory is given back. A level of a drop is none of them. If it counted, a chain of
+    /// fifty lists would be a hundred while it goes, and a compiled program that lets go of one
+    /// at another moment than its bytecode would look as if it held more ([`most_alive`]).
+    #[test]
+    fn a_deep_value_counts_for_no_more_while_it_goes() {
+        on_a_small_stack(|| {
+            for deep in [lists(50, Value::Null), maps(50)] {
+                let there = alive();
+                most_alive();
+                drop(deep);
+                assert_eq!(most_alive(), there, "the most while it went");
+                assert_eq!(there - alive(), 50, "each of them went");
+            }
+        });
     }
 
     #[test]

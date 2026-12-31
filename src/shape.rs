@@ -156,6 +156,9 @@ struct Node {
     /// far, while there are at most [`SCAN`]; past that, the one number
     /// that names their table ([`TABLE`]).
     kids: Vec<u32>,
+    /// The shape that a map of this one went on to when it had no room for one more key: the
+    /// first that did. [`NONE`] where none was full.
+    grew_to: u32,
 }
 
 impl Node {
@@ -164,6 +167,7 @@ impl Node {
             parent,
             key,
             kids: Vec::new(),
+            grew_to: NONE,
         }
     }
 }
@@ -438,6 +442,68 @@ thread_local! {
     /// has no destructor: whoever wants a key looks here, and that is two checks
     /// and nothing to borrow.
     static LISTS: Cell<&'static [Cell<&'static [Key]>]> = const { Cell::new(&[]) };
+    /// One more than so many shapes say what a full map of theirs went on to ([`grown`]).
+    static GROWN: Cell<u32> = const { Cell::new(1) };
+    /// Which shapes nobody wants to hear that of, by the last six bits of their numbers: none of
+    /// them until somebody listens, and from then on none twice. (Of two that share a bit the
+    /// second one is heard the next time that somebody listens.)
+    static HEARD: Cell<u64> = const { Cell::new(u64::MAX) };
+}
+
+/// The most keys that room is left for behind those that a map comes with.
+const MORE: usize = 8;
+
+/// A map of shape `from` had no room for one more key, and goes on as one of `to`. Mostly nobody
+/// wants to know, and then that's one word to look at.
+#[inline(always)]
+fn was_full(from: u32, to: u32) {
+    let bit = 1 << (from % u64::BITS);
+    if HEARD.get() & bit == 0 {
+        HEARD.set(HEARD.get() | bit);
+        goes_on_to(from, to);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn goes_on_to(from: u32, to: u32) {
+    let _ = SHAPES.try_with(|tree| {
+        let mut tree = tree.try_borrow_mut().ok()?;
+        let node = tree.nodes.get_mut(from as usize)?;
+        if node.grew_to == NONE {
+            node.grew_to = to;
+            GROWN.set(GROWN.get().wrapping_add(1).max(1));
+        }
+        Some(())
+    });
+}
+
+/// Another number than before if some shape's maps were full since then that never were, as far
+/// as somebody listened ([`listen`]). It's never zero.
+#[inline(always)]
+pub(crate) fn grown() -> u32 {
+    GROWN.get()
+}
+
+/// Somebody makes maps, and could leave room for keys that others put into maps like them: from
+/// here on each shape says once what a full map of it went on to.
+pub(crate) fn listen() {
+    HEARD.set(0);
+}
+
+/// How many keys maps of `shape` got after they were full, one behind the other.
+fn more_behind(shape: u32) -> usize {
+    let more = SHAPES.try_with(|tree| {
+        let tree = tree.try_borrow().ok()?;
+        let mut at = tree.nodes.get(shape as usize)?.grew_to;
+        let mut many = 0;
+        while at != NONE && many < MORE {
+            many += 1;
+            at = tree.nodes.get(at as usize)?.grew_to;
+        }
+        Some(many)
+    });
+    more.ok().flatten().unwrap_or(0)
 }
 
 /// The keys of `shape`, first to last; none of [`NONE`] and [`EMPTY`].
@@ -1131,6 +1197,15 @@ impl DataKeys {
         matches!(self.0, Has::Shape(_))
     }
 
+    /// How many keys the maps that came with these got afterwards, when they had no room for
+    /// them. It's known of those with a shape.
+    pub fn more(&self) -> usize {
+        match self.0 {
+            Has::Shape(shape) => more_behind(shape),
+            _ => 0,
+        }
+    }
+
     /// The same keys for maps that were asked ([`Entries::read_by_name`]).
     pub fn asked(&self) -> DataKeys {
         DataKeys(self.beside().asked())
@@ -1401,6 +1476,30 @@ impl Entries {
         debug_assert!(self.shape() == to && self.holds());
     }
 
+    /// The map gets one more key, the last of `to`, and `value` under it.
+    #[inline(always)]
+    fn goes_on_with(&mut self, value: Value, to: u32) {
+        if let Err(value) = self.push_value_in_room(value) {
+            self.goes_elsewhere_with(value, to);
+        }
+        self.goes_on_as(to);
+    }
+
+    /// The same where there is no room for `value`. If the block has had exactly the values that
+    /// the map came with, the map's shape says from here on what it went on to: whoever makes
+    /// more maps of that shape can leave room ([`DataKeys::more`]). A map that grew before has
+    /// its values elsewhere, and an empty one never had room. They say nothing, and their
+    /// scripts pay nothing: an object that is made field by field comes here twice.
+    #[cold]
+    #[inline(never)]
+    fn goes_elsewhere_with(&mut self, value: Value, to: u32) {
+        let row = self.row();
+        if row.lies_behind() && !row.is_empty() {
+            was_full(self.shape(), to);
+        }
+        self.push_value(value);
+    }
+
     /// How many entries.
     #[inline(always)]
     pub fn len(&self) -> usize {
@@ -1633,8 +1732,7 @@ impl Entries {
         debug_assert!(self.find_field(name.text()).is_none());
         let shaped = matches!(self.beside(), Beside::Shape { .. });
         if shaped && takes(self.row().len(), name.text().len()) {
-            self.push_value(value);
-            self.goes_on_as(to);
+            self.goes_on_with(value, to);
         } else {
             self.push_new(key_of(name.text(), name.held()), value);
         }
@@ -1665,9 +1763,35 @@ impl Entries {
     #[inline(never)]
     pub fn set(&mut self, key: &Key, value: Value) -> Option<Value> {
         match self.table_mut() {
-            Some(table) => table.insert(Text::clone(key), value),
+            Some(table) => table.set(key, value),
             None => self.set_in_row(key, value),
         }
+    }
+
+    /// The place of `key`, which has `first` there from now on if it isn't in the map yet: one
+    /// search for both.
+    #[inline]
+    pub fn place_or_put(&mut self, key: &Key, first: Value) -> usize {
+        if let Some(table) = self.table_mut() {
+            return table.place_or_put(key, first);
+        }
+        match self.get_index_of(key) {
+            Some(place) => place,
+            None => self.insert_full(Text::clone(key), first).0,
+        }
+    }
+
+    /// Whether the map is a table: it had more keys once than a row takes.
+    #[inline(always)]
+    pub fn is_table(&self) -> bool {
+        self.table().is_some()
+    }
+
+    /// Whether a method's name may be a key here. A table knows it of itself; a row has to be
+    /// looked through ([`Entries::under_a_methods_name`]).
+    #[inline(always)]
+    pub fn may_have_a_methods_name(&self) -> bool {
+        self.table().is_none_or(Table::has_a_methods_name)
     }
 
     /// [`Entries::set`] for a map that is a row.
@@ -1731,8 +1855,7 @@ impl Entries {
             }
             Given::New(NONE) => (self.push_new(key_of(name, held), value), None),
             Given::New(to) => {
-                self.push_value(value);
-                self.goes_on_as(to);
+                self.goes_on_with(value, to);
                 (len, None)
             }
         }
@@ -3810,6 +3933,64 @@ mod tests {
         })
         .join()
         .expect("no shape was made");
+    }
+
+    /// A map that is full when it gets a key moves its values elsewhere. Its shape says so once,
+    /// and only when somebody listens: a script that makes its own objects pays for one look at
+    /// a word.
+    #[test]
+    fn a_shape_is_heard_once_and_only_by_who_listens() {
+        std::thread::spawn(|| {
+            let full = |names: &[&str]| {
+                let mut e = Entries::with_capacity(names.len());
+                for name in names {
+                    e.add_field(*name, Value::Null);
+                }
+                assert_eq!(e.row_room(), Some(names.len()));
+                e
+            };
+            let gets = |names: &[&str], key: &str| {
+                let mut e = full(names);
+                let had = DataKeys(Has::Shape(e.shape()));
+                e.add_field(key, Value::Null);
+                had.more()
+            };
+            let was = grown();
+            assert_ne!(was, 0);
+            assert_eq!((gets(&["a", "b"], "c"), grown()), (0, was));
+            listen();
+            assert_eq!(gets(&["a", "b"], "c"), 1);
+            let once = grown();
+            assert_ne!(once, was);
+            // Not again, and not for a map that has room, or none in its own block.
+            assert_eq!((gets(&["a", "b"], "c"), grown()), (1, once));
+            assert_eq!((gets(&["a", "b"], "d"), grown()), (1, once));
+            let mut empty = Entries::new();
+            empty.add_field("x", Value::Null);
+            let mut roomy = Entries::with_capacity(3);
+            for name in ["u", "v", "w"] {
+                roomy.add_field(name, Value::Null);
+            }
+            assert_eq!(grown(), once);
+            // Two whose numbers end in the same six bits: the second is heard the next time.
+            let mut kinds: Vec<(u32, String)> = Vec::new();
+            let (first, second) = loop {
+                let name = format!("k{}", kinds.len());
+                let shape = full(&[&name]).shape();
+                let same = |(other, _): &&(u32, String)| other % u64::BITS == shape % u64::BITS;
+                if let Some((_, other)) = kinds.iter().find(same) {
+                    break (other.clone(), name);
+                }
+                kinds.push((shape, name));
+            };
+            listen();
+            assert_eq!(gets(&[&first], "z"), 1);
+            assert_eq!(gets(&[&second], "z"), 0);
+            listen();
+            assert_eq!(gets(&[&second], "z"), 1);
+        })
+        .join()
+        .expect("a shape is heard once");
     }
 
     #[test]
