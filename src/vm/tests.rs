@@ -15845,8 +15845,8 @@ fn a_run_reckons_what_it_would_have_taken_without_its_native_code() {
             let mut i = interp();
             i.trying = Some(super::trying::Trying::new(|| true, None).checking(true));
             run_script(&mut i, &p).expect("ran");
-            let longer = super::trying::longer_without(&i).expect("it had parts without");
-            (i, longer)
+            let longer = super::trying::tests::nanoseconds_longer(&i);
+            (i, longer.expect("it had parts without"))
         };
         let (i, longer) = super::trying::tests::by_the_clock((open, closed), || {
             sampled(TestSampling::every(1_000, 3), run_it).0
@@ -15892,8 +15892,8 @@ fn what_a_sort_takes_is_on_both_sides_when_a_run_reckons() {
             let mut i = interp();
             i.trying = Some(super::trying::Trying::new(|| true, None).checking(true));
             run_script(&mut i, &p).expect("ran");
-            let longer = super::trying::longer_without(&i).expect("it had parts without");
-            (i.steps(), longer)
+            let longer = super::trying::tests::nanoseconds_longer(&i);
+            (i.steps(), longer.expect("it had parts without"))
         })
         .0
     });

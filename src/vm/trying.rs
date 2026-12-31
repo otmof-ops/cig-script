@@ -1061,10 +1061,23 @@ pub(crate) mod tests {
         by(rule, paces, f)
     }
 
+    /// What a nanosecond is by the clocks here: on Windows they count cycles, and what waits for
+    /// a number of milliseconds waits for as many of those.
+    const A_NANOSECOND: u64 = crate::burn::paces::A_MILLISECOND / 1_000_000;
+
     /// `f` by the rule of a user's runs, with a clock on which a step takes `paces.0` nanoseconds
-    /// with native code and `paces.1` without.
-    pub(crate) fn by_the_clock<T>(paces: (u64, u64), f: impl FnOnce() -> T) -> T {
-        by(RULE, paces, f)
+    /// with native code and `paces.1` without. What [`DEAR`] says is in nanoseconds too.
+    pub(crate) fn by_the_clock<T>((open, closed): (u64, u64), f: impl FnOnce() -> T) -> T {
+        let (one_of, takes) = DEAR.with(Cell::get);
+        DEAR.with(|dear| dear.set((one_of, takes * A_NANOSECOND)));
+        let out = by(RULE, (open * A_NANOSECOND, closed * A_NANOSECOND), f);
+        DEAR.with(|dear| dear.set((one_of, takes)));
+        out
+    }
+
+    /// [`longer_without`] in nanoseconds, of a run by that clock.
+    pub(crate) fn nanoseconds_longer(interp: &Interp) -> Option<f64> {
+        longer_without(interp).map(|longer| longer / A_NANOSECOND as f64)
     }
 
     /// `f` with trials by `rule`, and a clock on which a step takes `open` with native code and

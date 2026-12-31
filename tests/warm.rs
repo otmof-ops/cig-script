@@ -2713,21 +2713,41 @@ fn calls_only(turns: u32) -> String {
 #[test]
 fn a_run_whose_bytecode_calls_machine_code_all_the_time_asks_for_the_caller() {
     let args = ["run", "--explain-tiers", "--json", "s.cig"];
-    // How many processes there were behind each of four runs. The second one makes all of the
-    // calls into machine code, more than any before it. That's another profile, and the third
-    // agrees with it.
-    for (turns, asked) in [(9_000, [2, 2, 3, 3]), (4_500, [1, 1, 2, 2])] {
+    for (turns, once_more) in [(9_000, true), (4_500, false)] {
         let source = calls_only(turns);
         let place = Place::new(&source);
         place.good_stand_in(&stopping(&source));
-        for (behind, asked) in asked.into_iter().enumerate() {
+        // Now and then a run is drawn to go without its native code, to be held to the others.
+        let run = |whys: &[&str]| {
             let said = tiers_object(&place.cig(&args, &[("CIG_WARM", "wait")]));
-            let why = if behind == 0 { "came" } else { "loaded" };
-            assert_eq!(said["native"]["why"], why, "{said}");
-            let once_more = said["next"].to_string().contains("asked-again");
-            assert_eq!(once_more, (behind, asked) == (0, 2), "{said}");
-            assert_eq!(place.processes(), asked, "run {} of {turns}", behind + 1);
+            let why = said["native"]["why"].as_str().unwrap_or_default();
+            assert!(whys.contains(&why), "{said}");
+            said["next"].to_string().contains("asked-again")
+        };
+        assert_eq!(run(&["came"]), once_more, "{turns}");
+        let first = place.processes();
+        assert_eq!(first, 1 + usize::from(once_more), "{turns}");
+        // The second one makes all of the calls into machine code, more than any before it. That's
+        // another profile, and one that agrees with it asks. While a run is checked in parts its
+        // samples fall on other places each time, so one may have found some place hotter than
+        // the runs before it, and doesn't agree yet.
+        let mut runs = 1;
+        loop {
+            let stood = (place.kept(), place.processes());
+            assert!(!run(&["loaded", "drawn-without"]), "{turns}");
+            runs += 1;
+            let kept = place.kept();
+            if kept == stood.0 {
+                assert_eq!(place.processes(), stood.1, "run {runs} of {turns}");
+                if stood.1 > first {
+                    break;
+                }
+            }
+            assert!(runs < 24, "nobody asked, or each run finds more: {kept}");
         }
+        let kept = place.kept();
+        let mut calls = kept.lines().filter(|line| line.contains("callf loop"));
+        assert!(calls.next().is_some(), "{kept}");
     }
 }
 
