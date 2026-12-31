@@ -9852,6 +9852,17 @@ fn fast_run_to_checked<S: StopAt>(
     )
 }
 
+/// `m[k] = v` in the first tier, where `k` is a text: what was there. A key that is there keeps its
+/// place, as `insert` has it, and a new one is the text that the script holds, shared. `None`, with
+/// nothing changed, for a map that is open.
+///
+/// (By itself, and called from the loop. The second tier had it, and the way there and through that
+/// tier's own dispatch was as long as this is.)
+#[inline(never)]
+fn set_by_a_key(map: &Map, key: &Text, v: &Value) -> Option<Option<Value>> {
+    Some(map.plain_mut()?.set(key, v.copy()))
+}
+
 /// A two-word instruction beside the fast loop, on registers read with a
 /// check ([`Left::Wide`]).
 ///
@@ -10244,8 +10255,15 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
             return next();
         }
         byte::SETINDEX => {
-            let (Value::List(list), Value::Int(i)) = (regs.reg(d.a())?, regs.reg(d.b())?) else {
-                return None;
+            let (list, i) = match (regs.reg(d.a())?, regs.reg(d.b())?) {
+                (Value::List(list), Value::Int(i)) => (list, i),
+                (Value::Map(map), Value::Str(key)) => {
+                    if let Some(old) = set_by_a_key(map, key, regs.reg(d.c())?)? {
+                        release(old);
+                    }
+                    return Some(First::Next(past_nops(proto, pc + d.width(), 2)));
+                }
+                _ => return None,
             };
             let at = usize::try_from(*i).ok()?;
             let v = regs.reg(d.c())?;
@@ -10544,14 +10562,8 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
         Op::SETINDEX => {
             let v = regs.reg(d.c)?;
             let old = match (regs.reg(d.a)?, regs.reg(d.b_u)?) {
-                (Value::Map(map), Value::Str(key)) => {
-                    let mut map = map.plain_mut()?;
-                    // A key already there keeps its place (as `insert`
-                    // does), and a new one is the string the script
-                    // holds, shared.
-                    map.set(key, v.copy())
-                }
-                // From the end of a list: the first tier has the rest.
+                // From the end of a list: the first tier has the rest, and all that goes
+                // under a text ([`set_by_a_key`]).
                 (Value::List(list), Value::Int(i)) => {
                     let mut list = list.plain_mut()?;
                     let at = normalize_index(*i, list.len())?;

@@ -33,6 +33,10 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **`m[k] = v` finds its key as a read does** (#388, decision 0034). Where the script had worked the
+  key out and the map had it already, the store looked for it in the tree of shapes each time. Now
+  the keys of such maps are put side by side at the first store, and the interpreter's fast loop
+  makes the store itself.
 - **A board of the field can be about any language** (#388). `field.py board --about node` makes the
   same three files with Node.js looked at and cig among its rivals, from the same rows, and the
   first lines of every board say whom it's about and whose tool it is. A side with no build step
