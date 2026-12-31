@@ -326,7 +326,7 @@ class Look(unittest.TestCase):
             "java": {"first": [100] * 3, "peak": [40] * 3, "warmed": [10] * 3}}
 
     def test_who_goes_on_after_the_look(self):
-        self.assertEqual(self.going("cig", self.READ), {"first", "rounds"}, "cig's own side, however slow")
+        self.assertEqual(self.going("cig", self.READ), {"first", "short", "piped", "rounds"}, "cig's own side, however slow")
         self.assertEqual(self.going("quick", self.READ), {"first", "rounds"})
         # 230 is within twice quick's largest first run, 120. 25 is over twice its largest round, 12.
         self.assertEqual(self.going("near", self.READ), {"first"})
@@ -335,6 +335,13 @@ class Look(unittest.TestCase):
         self.assertEqual(self.going("slow", self.READ), set())
         self.assertEqual(self.going("gcc", self.READ), {"first", "rounds"}, "another tier is another race")
         self.assertEqual(self.going("java", self.READ), {"first", "rounds"}, "cigar is held against it, beside its bar")
+
+    def test_a_short_job_is_a_race_of_its_own(self):
+        read = {t: dict(dims, short=[60] * 3 if t in ("quick", "java") else [900] * 3) for t, dims in self.READ.items()}
+        read["slow"]["short"] = [90, 100, 110]
+        read["near"]["short"] = [121] * 3
+        self.assertEqual(self.going("slow", read), {"short"}, "out of all else, and within twice the best here")
+        self.assertEqual(self.going("near", read), {"first"}, "121 is over twice 60")
 
     def test_a_tier_nobody_is_held_against_ends_with_the_look(self):
         with unittest.mock.patch.dict(self.HELD, {"cigar": {"bar": "compiled"}}):
@@ -632,7 +639,7 @@ SIDES = {   # (language, mode): tier, bar, judged
 
 
 def made_rows(machine="x86-64 test", session="s1", passes=11, dry=False, slower=None, energy=False, at="2026-12-26T01:00:00Z", absent=None,
-              cores=None, twice=None, alike=True):
+              cores=None, twice=None, alike=True, short=False, piped=False):
     """Rows as measure.py writes them, with values chosen for their verdicts (see Verdicts below)."""
     rows, cores = [], cores or {"cores": "0-3"}
     beside = {language: {"beside": tier} for language, tier in BESIDE.items()} if "cores" in cores else {}
@@ -674,6 +681,12 @@ def made_rows(machine="x86-64 test", session="s1", passes=11, dry=False, slower=
                 if "cores" in cores:        # rows of before 30 December 2026 name one core, and no other process
                     counted |= {"cpu_us": time // 1000 + (900 if language == "cig" else 0), "after_ns": 5000 + p if language == "cig" else 0}
                 row("time", reading="first", status="ok", why=None, wall_ns=time, peak_kb=4000, **unit, **counted, **{"pass": p})
+                if short and program != "gamma":        # cig, ahead at the full size of alpha, is behind at the short one
+                    row("time", reading="short", status="ok", why=None, wall_ns={"cig": 800, "luajit": 500}.get(language, 900) + p,
+                        peak_kb=4000, args=[program.title(), "10"], **unit, **counted, **{"pass": p})
+                if piped and program == "beta":        # and behind where somebody reads what it writes
+                    row("time", reading="piped", status="ok", why=None, wall_ns={"cig": 900, "luajit": 600}.get(language, 1000) + p,
+                        peak_kb=4000, **unit, **counted, **{"pass": p})
                 row("time", reading="second", status="ok", why=None, wall_ns=time - 1, peak_kb=4000,
                     home_bytes=4096 if tier == "ours" else 0, **unit, **counted, **{"pass": p})
                 rounds = [2000000 + 3 * ((i * 7 + p) % 5) for i in range(30)]
@@ -705,17 +718,17 @@ def made_rows(machine="x86-64 test", session="s1", passes=11, dry=False, slower=
 
 
 class Boards(Case):
-    def files(self, rows, name="rows", gaps=None, least=None, spent=""):
+    def files(self, rows, name="rows", gaps=None, least=None, spent="", about=()):
         folder = self.folder(name)
         path = self.write(os.path.join(folder, "rows", "made.jsonl"), "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
         holdout = self.write(os.path.join(folder, "holdout.toml"), 'seed = 1\n[[draw]]\nnumber = 1\nnames = ["t/alpha", "t/beta"]\nheld = ["t/beta"]\n' + spent)
         gaps = self.write(os.path.join(folder, "gaps.toml"), gaps) if gaps else os.path.join(folder, "none.toml")
-        made = board.make([os.path.dirname(path)], os.path.join(folder, "out"), holdout, gaps, least)
+        made = board.make([os.path.dirname(path)], os.path.join(folder, "out"), holdout, gaps, least, about)
         mine = {}
         for full in made:
             with open(full, encoding="utf-8", newline="") as f:
                 mine[os.path.relpath(full, os.path.join(folder, "out"))] = f.read()
-        theirs = check_board.three([os.path.dirname(path)], holdout, gaps, least)
+        theirs = check_board.three([os.path.dirname(path)], holdout, gaps, least, about)
         return mine, theirs
 
     def cells(self, text):
@@ -742,7 +755,8 @@ class Boards(Case):
         self.assertEqual(c[(x, "alpha", "cig", "run", "second")]["verdict"], "shown")
         self.assertEqual(c[(x, "alpha", "cig", "run", "energy")]["verdict"], "not readable")
         self.assertEqual(c[(x, "alpha", "cig", "run", "instructions")]["verdict"], "not readable")
-        self.assertEqual(c[(x, "alpha", "cig", "run", "build_time")]["verdict"], "no reading")
+        self.assertEqual((c[(x, "alpha", "cig", "run", "build_time")]["verdict"], c[(x, "alpha", "cig", "run", "build_time")]["judged"]),
+                         ("no reading", "no"), "nobody builds a script, so nobody is judged on it")
         self.assertEqual(c[(x, "alpha", "cig", "run", "size_left")]["verdict"], "behind")     # 4096 bytes against 0: not larger fails
         self.assertEqual(c[(x, "-", "cig", "run", "size_runtime")]["verdict"], "level")       # equal sizes
         self.assertEqual(c[(x, "-", "cig", "run", "size_install")]["verdict"], "behind")
@@ -772,6 +786,62 @@ class Boards(Case):
         first_gap = gaps.split("|---|---|---|---|---|---|---|---|---|\n")[1].split("\n")[0]
         self.assertIn("| 1 | aarch64 test | cig run | t/alpha | time, first run | 249.", first_gap)   # the largest ratio leads
         self.assertIn("| 249.255 | 248.759 to 249.754 | luajit jit |", first_gap)
+
+    def test_a_board_is_about_any_side(self):
+        rows, x, csv_file, page = made_rows(), "x86-64 test", "data/field/board.csv", "docs/field/BOARD.md"
+        usual = self.files(rows, "about-us")[0]
+        mine, theirs = self.files(rows, "about-them", about=["luajit jit"])
+        self.assertEqual(mine, theirs)
+        ours, c = self.cells(usual[csv_file]), self.cells(mine[csv_file])
+        # Who was the best of the tier beside cig is looked at now, and cig is one of its rivals. One ratio is the other's inverse.
+        there, here = ours[(x, "alpha", "cig", "run", "first")], c[(x, "alpha", "luajit", "jit", "first")]
+        self.assertEqual((there["verdict"], there["best_language"]), ("ahead", "luajit"))
+        self.assertEqual((here["verdict"], here["best_language"], here["best_mode"]), ("behind", "cig", "run"))
+        self.assertAlmostEqual(float(there["ratio"]) * float(here["ratio"]), 1, delta=0.002)
+        self.assertEqual({key[2:4] for key, cell in c.items() if cell["verdict"]}, {("luajit", "jit")}, "cells for who is looked at alone")
+        self.assertEqual({key[2:4] for key, cell in ours.items() if cell["verdict"]} & {("luajit", "jit")}, set())
+        # Not a number that was measured is another one.
+        what = ("n", "median", "p95", "classes", "version", "set")
+        read = {key: [cell[name] for name in what] for key, cell in ours.items() if cell["n"] != "0"}
+        self.assertEqual(read, {key: [cell[name] for name in what] for key, cell in c.items() if cell["n"] != "0"})
+        self.assertIn("**This board is about Luajit.** The makers of this tool make Cig and Cigar. ", mine[page])
+        self.assertIn("**This board is about Cig and Cigar.** The makers of this tool make Cig and Cigar. ", usual[page])
+        self.assertIn("### Luajit against the dynamic tier", mine[page])
+        self.assertNotIn("beside the reference sides", mine[page])
+        # A language alone names all its modes, a side of the makers can be asked for like any other, and one that isn't there can't.
+        self.assertEqual(self.files(rows, "about-java", about=["java"])[0][page].count("### Java against the reference tier"), 1)
+        mine, theirs = self.files(rows, "about-one-of-us", about=["cig run"])
+        self.assertEqual(mine, theirs)
+        self.assertEqual(self.cells(mine[csv_file])[(x, "gamma", "cig", "run", "first")]["verdict"], "behind")
+        with self.assertRaisesRegex(SystemExit, "no side of the rows is called luajit off; there are .*luajit jit"):
+            self.files(rows, "about-nobody", about=["luajit off"])
+
+    def test_a_short_job_has_a_cell_of_its_own(self):
+        rows = made_rows(short=True)
+        mine, theirs = self.files(rows, "short")
+        self.assertEqual(mine, theirs)
+        c = self.cells(mine["data/field/board.csv"])
+        x = "x86-64 test"
+        self.assertEqual([c[(x, "alpha", "cig", "run", dim)]["verdict"] for dim in ("first", "short")], ["ahead", "behind"])
+        self.assertEqual(c[(x, "alpha", "cig", "run", "short")]["ratio"], "1.593")       # 806 over 506, the medians of 11 passes
+        self.assertEqual(c[(x, "alpha", "cig", "run", "peak")]["n"], "11", "the short job's memory is in no cell")
+        self.assertEqual({key[1] for key, cell in c.items() if key[4] == "short" and cell["n"] not in ("", "0")}, {"alpha", "beta"})
+        page = mine["docs/field/BOARD.md"]
+        self.assertIn("a verdict needs 11 values a side. Short jobs, each a tenth of the full one or the nearest size that its "
+                      "program can check: alpha 10, beta 10. Power profile:", page)
+        self.assertIn("| cig run | t/alpha | time, first run of a short job | behind |", page)
+        self.assertNotIn("Short jobs", self.files(made_rows(), "none")[0]["docs/field/BOARD.md"])
+
+    def test_output_into_a_pipe_has_a_cell_of_its_own(self):
+        mine, theirs = self.files(made_rows(piped=True), "piped")
+        self.assertEqual(mine, theirs)
+        c = self.cells(mine["data/field/board.csv"])
+        x = "x86-64 test"
+        self.assertEqual(c[(x, "beta", "cig", "run", "piped")]["ratio"], "1.495")        # 906 over 606
+        self.assertEqual(c[(x, "beta", "cig", "run", "piped")]["verdict"], "behind")
+        self.assertEqual(c[(x, "beta", "cig", "run", "peak")]["n"], "11", "its memory is in no cell")
+        self.assertEqual({key[1] for key, cell in c.items() if key[4] == "piped" and cell["n"] not in ("", "0")}, {"beta"})
+        self.assertRegex(mine["docs/field/BOARD.md"], r"\| cig run \| t/beta \(h\) \| time, first run into a pipe \| behind \|")
 
     def test_each_other_side_stands_alone_with_all_its_dimensions(self):
         rows = [r for r in made_rows() if (r.get("language"), r.get("program")) != ("lua", "gamma")]
@@ -1082,7 +1152,7 @@ class Runner(Case):
         self.write(os.path.join(suite, "cigsh", "good.sh"), "WANT_HOME=yes\n" + program % "$2")
         self.write(os.path.join(suite, "suite.toml"),
                    'name = "made"\nkind = "same-code"\n'
-                   '[[program]]\nname = "good"\nsmall = ["Good", "1"]\nfull = ["Good", "2"]\n[program.where]\nshell = "ours:sh/good.sh"\ncigsh = "ours:cigsh/good.sh"\n'
+                   '[[program]]\nname = "good"\nsmall = ["Good", "1"]\nfull = ["Good", "2"]\nshort = ["Good", "3"]\npiped = true\n[program.where]\nshell = "ours:sh/good.sh"\ncigsh = "ours:cigsh/good.sh"\n'
                    '[[program]]\nname = "bad"\nsmall = ["Bad", "1"]\nfull = ["Bad", "2"]\n[program.where]\nshell = "ours:sh/bad.sh"\n')
         holdout = os.path.join(root, "holdout.toml")
         return ["--field", root, "--versions", versions, "--ours", ours, "--ours-toml", ours_toml, "--programs", suite], root, holdout
@@ -1105,6 +1175,21 @@ class Runner(Case):
         self.assertIn("shell-default", asked[0]["answer"], "in a home of its own")
         absent = next(r["absent"] for r in rows if r["part"] == "conditions")
         self.assertEqual([(table, name) for table, name, _ in absent if table == "shell"], [("shell", "Shell jit")], "the board says who isn't on it")
+
+    def test_what_is_built_of_one_program_is_nobody_elses(self):
+        """Over every suite and side that there is: a build that holds one program lies where no other program's does.
+        A program may print the name it's given, so nothing that it prints would say that it's another."""
+        f = field.Field(self.folder("f"), os.path.join(HERE, "versions.toml"), None, os.path.join(HERE, "ours.toml"))
+        places = {}
+        for suite in field.load_suites().values():
+            for prog in suite.programs:
+                for name, table in f.tables.items():
+                    for mode in table.get("mode", []):
+                        c = field.side_commands(f, suite, prog, name, mode, "full") if "build" in mode else None
+                        if c and c["alone"]:
+                            places.setdefault(c["places"]["exe"], []).append(f"{suite.name}/{prog}")
+        self.assertGreater(len(places), 100)
+        self.assertEqual({place: programs for place, programs in places.items() if len(programs) > 1}, {})
 
     def test_every_side_with_a_jit_or_a_choice_of_engines_is_asked(self):
         f = field.Field(self.folder("f"), os.path.join(HERE, "versions.toml"), None, os.path.join(HERE, "ours.toml"))
@@ -1144,8 +1229,9 @@ class Runner(Case):
         again = [r for r in rows if r.get("again")]
         self.assertEqual({(r["language"], r["program"]) for r in timed}, {("cig", "good"), ("shell", "good")})
         self.assertEqual({(r["part"], r["language"], r["program"], r["mode"]) for r in again}, {("time", "shell", "good", "default")})
-        self.assertEqual(len(again), 3 * 3 + 2 * 2, "the first side of cig's tier has every start a second time")
-        self.assertEqual(len(timed), 2 * (3 * 3 + 2 * 2), "three readings in each pass of the look, then no second run")
+        self.assertEqual(len(again), 3 * 5 + 2 * 4, "the first side of cig's tier has every start a second time")
+        self.assertEqual(len(timed), 2 * (3 * 5 + 2 * 4), "five readings in each pass of the look, then no second run")
+        self.assertEqual({tuple(r["args"]) for r in timed if r["reading"] == "short"}, {("Good", "3")})
         self.assertEqual({r["pass"] for r in timed if r["reading"] == "second"}, {1, 2, 3})
         looked = [r for r in rows if r["part"] == "look"]
         self.assertEqual([(r["program"], r["passes"]) for r in looked], [("good", 3), ("bad", 3)])
@@ -1179,12 +1265,42 @@ class Runner(Case):
             page = f.read()
         self.assertTrue(page.startswith("**Dry run, times mean nothing:**"))
         self.assertIn("## test machine", page)
+        self.assertIn("the nearest size that its program can check: good 3. ", page)
         with open(os.path.join(out, "docs", "field", "BOARD.md"), "a", encoding="utf-8") as f:
             f.write("a line by hand\n")
         got = subprocess.run([sys.executable, os.path.join(HERE, "check_board.py"), "--rows", os.path.join(root, "run", "rows"),
                               "--holdout", holdout, "--against", out], capture_output=True, text=True)
         self.assertEqual(got.returncode, 1)
         self.assertIn("BOARD.md is not what the rows give", got.stdout)
+
+    @unittest.skipUnless(shutil.which("cc") or shutil.which("gcc"), "the launcher needs a C compiler")
+    def test_a_side_that_is_wrong_at_the_short_job_alone_is_not_measured(self):
+        base, root, _ = self.a_field_of_shell_scripts()
+        program = os.path.join(base[-1], "sh", "good.sh")
+        with open(program, encoding="utf-8") as f:
+            text = f.read()
+        self.write(program, '[ "$2" != 3 ] || set -- "$1" 4\n' + text)
+        status, said = run_field(*base, "check", "shell", "--only", "made/good", "--machine", "test machine", "--session", "wrong")
+        self.assertEqual(status, 1, said)
+        self.assertIn("printed 'Good 4: ok\\n', not 'Good 3: ok\\n'", said)
+
+    @unittest.skipUnless(shutil.which("cc") or shutil.which("gcc"), "the launcher needs a C compiler")
+    def test_a_program_with_much_to_say_says_it_into_a_pipe_as_well(self):
+        base, root, _ = self.a_field_of_shell_scripts()
+        program, table = os.path.join(base[-1], "sh", "good.sh"), os.path.join(base[-1], "suite.toml")
+        with open(program, encoding="utf-8") as f:
+            text = f.read()
+        # Wrong where its output is a pipe, and nowhere else.
+        self.write(program, '[ ! -p /dev/stdout ] || set -- "$1" 7\n' + text)
+        check = [*base, "check", "shell", "--only", "made/good", "--machine", "test machine"]
+        status, said = run_field(*check, "--session", "piped")
+        self.assertEqual(status, 1, said)
+        self.assertIn("printed 'Good 7: ok\\n', not 'Good 1: ok\\n'", said)
+        with open(table, encoding="utf-8") as f:
+            text = f.read()
+        self.write(table, text.replace("piped = true\n", ""))
+        status, said = run_field(*check, "--session", "into-files")
+        self.assertEqual(status, 0, said)
 
     def a_suite_that_touches_files(self, program):
         base, root, _ = self.a_field_of_shell_scripts()

@@ -3,7 +3,7 @@
 // launch: start one program for measure.py and say what it used, with everything it started.
 //
 //   launch [-c CPUS] [-i FILE] [-o FILE] [-e FILE] [-E NAME=VALUE]... [-n COUNT] [-r REPORT] [-p] [-m]
-//          [-t SECONDS] [-w SECONDS] [-j FILE] -- PROGRAM [ARGUMENT]...
+//          [-t SECONDS] [-w SECONDS] [-j FILE] [-R] -- PROGRAM [ARGUMENT]...
 //
 // The program's environment is exactly the -E entries. Its standard input, output and error are the files
 // given (/dev/null without one). For each of COUNT runs one line goes to REPORT, tab-separated:
@@ -35,6 +35,8 @@
 //   -t SECONDS  the program gets no longer: it and all it started are killed (ended = 1)
 //   -w SECONDS  what it left running gets no longer after the program's end (ended = 2)
 //   -j FILE     a counter of energy in microjoules (RAPL's energy_uj), read before the fork and after the last end
+//   -R          standard output is a pipe. A thread of this process reads it as it comes, 64 KB at the most at a
+//               time, and writes it to the file of -o. A program that waits for its reader does so in its own time
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
@@ -226,15 +228,39 @@ static void *watch(void *given) {
     return NULL;
 }
 
+/* What comes out of a pipe goes into a file, until nobody can write into it any more. */
+struct carried {
+    int from, to;
+};
+
+static void *carry(void *given) {
+    static char text[64 << 10];
+    struct carried *c = given;
+    for (ssize_t got; (got = read(c->from, text, sizeof text)) != 0;) {
+        if (got < 0 && errno == EINTR) continue;
+        if (got < 0) die("read");
+        for (ssize_t gone = 0, now; gone < got; gone += now)
+            if ((now = write(c->to, text + gone, (size_t)(got - gone))) < 0) die("write");
+    }
+    return NULL;
+}
+
+static void thread(pthread_t *made, void *(*does)(void *), void *given) {
+    pthread_attr_t small; /* the launcher lies inside a run's memory limit, so its threads get no 8 MB of stack */
+    if (pthread_attr_init(&small) != 0 || pthread_attr_setstacksize(&small, 256 << 10) != 0) die("pthread_attr");
+    if (pthread_create(made, &small, does, given) != 0) die("pthread_create");
+    pthread_attr_destroy(&small);
+}
+
 int main(int argc, char **argv) {
-    int count = 1, counters = 0, pinned = 0, memory = 0;
+    int count = 1, counters = 0, pinned = 0, memory = 0, piped = 0;
     double most = 0, left = 0;
     cpu_set_t where;
     const char *in = NULL, *out = NULL, *err = NULL, *report = NULL, *joules = NULL;
     char *environment[512];
     int entries = 0;
     int opt;
-    while ((opt = getopt(argc, argv, "+c:i:o:e:E:n:r:j:t:w:pm")) != -1) {
+    while ((opt = getopt(argc, argv, "+c:i:o:e:E:n:r:j:t:w:pmR")) != -1) {
         switch (opt) {
         case 'c':
             if (cpus(optarg, &where) != 0) {
@@ -260,6 +286,7 @@ int main(int argc, char **argv) {
         case 'w': left = atof(optarg); break;
         case 'p': counters = 1; break;
         case 'm': memory = 1; break;
+        case 'R': piped = 1; break;
         default: return 127;
         }
     }
@@ -290,11 +317,17 @@ int main(int argc, char **argv) {
         int fds[COUNTERS] = {-1, -1, -1, -1};
         if (counters && pipe2(gate, O_CLOEXEC) != 0) die("pipe");
         struct watch w = {.state = 0, .due = NEVER, .late = 0, .memory = memory};
-        pthread_t watcher;
-        pthread_attr_t small; /* the launcher lies inside a run's memory limit, so its thread gets no 8 MB of stack */
-        if (pthread_attr_init(&small) != 0 || pthread_attr_setstacksize(&small, 256 << 10) != 0) die("pthread_attr");
-        if (pthread_create(&watcher, &small, watch, &w) != 0) die("pthread_create");
-        pthread_attr_destroy(&small);
+        pthread_t watcher, reader;
+        thread(&watcher, watch, &w);
+        int through[2] = {-1, -1};
+        struct carried output = {-1, -1};
+        if (piped) {
+            if (pipe2(through, O_CLOEXEC) != 0) die("pipe");
+            output.from = through[0];
+            output.to = open(out ? out : "/dev/null", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+            if (output.to < 0) die(out ? out : "/dev/null");
+            thread(&reader, carry, &output);
+        }
         long long before = energy(joules);
         int64_t start = now_ns();
         pid_t child = fork();
@@ -302,7 +335,8 @@ int main(int argc, char **argv) {
         if (child == 0) {
             if (pinned && sched_setaffinity(0, sizeof where, &where) != 0) die("sched_setaffinity");
             redirect(in, 0, O_RDONLY);
-            redirect(out, 1, O_WRONLY | O_CREAT | O_TRUNC);
+            if (!piped) redirect(out, 1, O_WRONLY | O_CREAT | O_TRUNC);
+            else if (dup2(through[1], 1) < 0) die("dup2");
             redirect(err, 2, O_WRONLY | O_CREAT | O_TRUNC);
             if (counters) { /* the counters are opened on this process by the parent: wait for them */
                 char byte;
@@ -312,6 +346,7 @@ int main(int argc, char **argv) {
             execve(program[0], program, environment);
             _exit(127);
         }
+        if (piped) close(through[1]); /* the reader is done when the last of the run's processes is */
         if (counters) {
             for (int i = 0; i < COUNTERS; i++) fds[i] = counter(child, counter_kind[i]);
             close(gate[0]);
@@ -340,6 +375,11 @@ int main(int argc, char **argv) {
         atomic_store(&w.state, 2);
         long long after = energy(joules);
         pthread_join(watcher, NULL);
+        if (piped) {
+            pthread_join(reader, NULL);
+            close(output.from);
+            close(output.to);
+        }
         long long counted[COUNTERS];
         for (int i = 0; i < COUNTERS; i++) {
             uint64_t value = 0;

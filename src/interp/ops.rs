@@ -35,8 +35,14 @@ pub fn binary(op: BinOp, l: Value, r: Value, span: Span) -> Eval {
                 .map(Int)
                 .ok_or_else(|| runtime("integer overflow in `+`").code("E503").at(span)),
             // One block: both texts copied once into the new string.
-            (Str(a), Str(b)) => Ok(Str(Text::joined(a, b))),
+            (Str(a), Str(b)) => {
+                let bytes = a.len() as u128 + b.len() as u128;
+                crate::value::check_room(bytes, "this text", span)?;
+                Ok(Str(Text::joined(a, b)))
+            }
             (List(a), List(b)) => {
+                let values = a.borrow().len().saturating_add(b.borrow().len());
+                crate::value::check_list(values, "this list", span)?;
                 let mut v = a.borrow().to_vec();
                 v.extend(b.borrow().iter().cloned());
                 Ok(Value::list(v))

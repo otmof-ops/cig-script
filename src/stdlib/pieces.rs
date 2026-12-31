@@ -14,6 +14,8 @@
 //! - Any other part is a text of its own. It's known to be one byte a character where
 //!   the whole is, so nobody reads it for that again.
 
+use crate::diagnostics::Diagnostic;
+use crate::syntax::span::Span;
 use crate::value::{char_str, part_of, Text, Value};
 use memchr::{memchr, memchr_iter, memmem};
 
@@ -125,8 +127,10 @@ pub(super) fn within(text: &Text, part: &str) -> Value {
 }
 
 /// What lies between the places where `by`, which isn't empty, comes in `text`.
-pub(super) fn split(text: &Text, by: &str) -> Value {
-    Value::list_with(count(text, by) + 1, |to| {
+pub(super) fn split(text: &Text, by: &str, s: Span) -> Result<Value, Diagnostic> {
+    let many = count(text, by) + 1;
+    crate::value::check_list(many, "split", s)?;
+    Ok(Value::list_with(many, |to| {
         let mut from = 0;
         each(text.as_bytes(), by.as_bytes(), |at| {
             to.push(piece(text, from, at));
@@ -134,15 +138,16 @@ pub(super) fn split(text: &Text, by: &str) -> Value {
             true
         });
         to.push(piece(text, from, text.len()));
-    })
+    }))
 }
 
-/// The lines of `text`, without what ends them, as `str::lines` has them.
-pub(super) fn lines(text: &Text) -> Value {
+/// The lines of `text`, without what ends them, as `str::lines` has them. `name` is who asks.
+pub(super) fn lines(text: &Text, name: &str, s: Span) -> Result<Value, Diagnostic> {
     let bytes = text.as_bytes();
     let is_open = !matches!(bytes.last(), None | Some(b'\n'));
     let many = memchr_iter(b'\n', bytes).count() + usize::from(is_open);
-    Value::list_with(many, |to| {
+    crate::value::check_list(many, name, s)?;
+    Ok(Value::list_with(many, |to| {
         let mut from = 0;
         for at in memchr_iter(b'\n', bytes) {
             // One that ends in `\r\n` has neither.
@@ -156,15 +161,26 @@ pub(super) fn lines(text: &Text) -> Value {
         if is_open {
             to.push(piece(text, from, bytes.len()));
         }
-    })
+    }))
 }
 
 /// `text` with `with` in each place of `what`, which isn't empty.
 ///
 /// The places say how long that is, so it's written once, where it stays. Where there are more
 /// of them than are kept nobody looks for the rest: it's written into the thread's buffer first,
-/// and a text with thousands of them is looked through once.
-pub(super) fn replace(text: &Text, what: &str, with: &Text) -> Value {
+/// and a text with thousands of them is looked through once. But for one that could get longer
+/// than any may without a question ([`crate::value::check_room`]): its places are counted first.
+pub(super) fn replace(text: &Text, what: &str, with: &Text, s: Span) -> Result<Value, Diagnostic> {
+    let most = (text.len() / what.len()) as u128 * with.len() as u128 + text.len() as u128;
+    if with.len() > what.len() && most > crate::value::max_alloc() as u128 {
+        let mut many = 0u128;
+        each(text.as_bytes(), what.as_bytes(), |_| {
+            many += 1;
+            true
+        });
+        let whole = text.len() as u128 + many * (with.len() - what.len()) as u128;
+        crate::value::check_room(whole, "replace", s)?;
+    }
     let (mut places, mut many) = ([0; KEPT], 0);
     each(text.as_bytes(), what.as_bytes(), |at| {
         if let Some(place) = places.get_mut(many) {
@@ -174,12 +190,13 @@ pub(super) fn replace(text: &Text, what: &str, with: &Text) -> Value {
         many <= KEPT
     });
     if many == 0 {
-        return Value::Str(Text::clone(text));
+        return Ok(Value::Str(Text::clone(text)));
     }
     if let Some(places) = places.get(..many) {
-        return Value::Str(Text::with_instead(text, places, what.len(), with));
+        let made = Text::with_instead(text, places, what.len(), with);
+        return Ok(Value::Str(made));
     }
-    crate::value::build_str(|out| {
+    Ok(crate::value::build_str(|out| {
         let mut from = 0;
         each(text.as_bytes(), what.as_bytes(), |at| {
             out.push_str(&text[from..at]);
@@ -188,23 +205,39 @@ pub(super) fn replace(text: &Text, what: &str, with: &Text) -> Value {
             true
         });
         out.push_str(&text[from..]);
-    })
+    }))
 }
 
-/// `items` one after another as they are shown, with `sep` between them.
-pub(super) fn joined(items: &[Value], sep: &Text) -> Value {
+/// `items` one after another as they are shown, with `sep` between them. `None` where there is
+/// no memory for that.
+pub(super) fn joined(items: &[Value], sep: &Text) -> Option<Value> {
     // Texts and whole numbers say how long they are, and each is written once, where it stays.
     if let Some(text) = Text::with_between(items.iter().map(|v| part_of(Some(v))), sep) {
-        return Value::Str(text);
+        return Some(Value::Str(text));
     }
-    crate::value::build_str(|out| {
+    // How long it may get before somebody asks for memory. (Each item asks for itself.)
+    let mut most = crate::value::max_alloc();
+    let made = crate::value::try_build_str(|out| {
         for (n, v) in items.iter().enumerate() {
+            let len = out.len() + sep.len();
+            if len > most {
+                // Where all of them say how long they are, somebody has asked for the whole.
+                if items.iter().all(|v| part_of(Some(v)).is_some()) {
+                    return Err(());
+                }
+                most = crate::value::may_go_on(len, None).ok_or(())?;
+            }
             if n > 0 {
                 out.push_str(sep);
             }
-            v.write_display(out);
+            if !v.write_display(out) {
+                return Err(());
+            }
         }
-    })
+        let is_there = crate::value::has_room(out.len() as u128);
+        is_there.then_some(()).ok_or(())
+    });
+    made.ok()
 }
 
 /// `text` in small letters.
@@ -245,6 +278,25 @@ fn has(text: &str, is: impl Fn(&u8) -> bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`replace`] where there is memory for it.
+    fn replaced(text: &Text, what: &str, with: &str) -> Value {
+        made(replace(text, what, &Text::new(with), Span::default()))
+    }
+
+    fn made(it: Result<Value, Diagnostic>) -> Value {
+        it.unwrap_or_else(|e| panic!("{}", e.message))
+    }
+
+    /// [`super::split`] where there is memory for it.
+    fn split(text: &Text, by: &str) -> Value {
+        made(super::split(text, by, Span::default()))
+    }
+
+    /// [`super::lines`] where there is memory for it.
+    fn lines(text: &Text) -> Value {
+        made(super::lines(text, "lines", Span::default()))
+    }
 
     #[test]
     fn a_texts_lines_are_those_of_a_str() {
@@ -294,7 +346,7 @@ mod tests {
             if below(2) == 0 {
                 let _ = (Text::is_one_byte(&text), Text::is_one_byte(&with));
             }
-            let Value::Str(got) = replace(&text, what, &with) else {
+            let Ok(Value::Str(got)) = replace(&text, what, &with, Span::default()) else {
                 panic!("a text")
             };
             assert_eq!(&*got, says.replace(what, &with), "{says:?}, {what:?}");
@@ -396,7 +448,7 @@ mod tests {
             let sep = ["", ",", ", ", "\u{20ac}", "a longer one between them"][random(5)];
             let shown: Vec<String> = items.iter().map(Value::display).collect();
             let want = shown.join(sep);
-            let Value::Str(got) = joined(&items, &Text::new(sep)) else {
+            let Some(Value::Str(got)) = joined(&items, &Text::new(sep)) else {
                 panic!("a text")
             };
             assert_eq!(&*got, want);
@@ -459,7 +511,7 @@ mod tests {
             );
             for with in ["", "-", "éé", &what] {
                 assert_eq!(
-                    replace(&it, &what, &Text::new(with)).display(),
+                    replaced(&it, &what, with).display(),
                     text.replace(&*what, with)
                 );
             }
@@ -474,7 +526,7 @@ mod tests {
         let small = Text::new("small letters");
         assert!(same(&small, &lower(&small)));
         assert!(!same(&small, &upper(&small)));
-        assert!(same(&small, &replace(&small, "&", &Text::new("&amp;"))));
+        assert!(same(&small, &replaced(&small, "&", "&amp;")));
         assert!(same(&small, &within(&small, small.trim())));
         let one = Text::new("x");
         assert!(same(&one, &piece(&one, 0, 1)));

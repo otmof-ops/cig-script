@@ -33,6 +33,54 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **`m[k] = v` finds its key as a read does** (#388, decision 0034). Where the script had worked the
+  key out and the map had it already, the store looked for it in the tree of shapes each time. Now
+  the keys of such maps are put side by side at the first store, and the interpreter's fast loop
+  makes the store itself.
+- **A board of the field can be about any language** (#388). `field.py board --about node` makes the
+  same three files with Node.js looked at and cig among its rivals, from the same rows, and the
+  first lines of every board say whom it's about and whose tool it is. A side with no build step
+  isn't judged on building: `cig run` had cells there that nothing could close. Output into a pipe
+  has a cell of its own. And what's built of one program lies by the program's name: all C#
+  programs of a suite had run as the first one built, and no board had a figure from them.
+  (Internal.)
+- **A function keeps its machine code when it's handed something wrong** (#388, decision 0008,
+  section 4). A program that looks through a few thousand rows and catches the errors of the bad
+  ones hands null to a function that wants a list. Each time the machine code left, which was
+  counted as a guess that failed, and after 64 of them the function was bytecode for the good rows
+  too. Now a guess doesn't count as failed where the bytecode raises the error at that very
+  instruction and the function doesn't catch it itself.
+- **A script whose last line is `app.run()` is as fast the second time as the first** (#388).
+  Bytecode that was kept is loaded function by function, and the first call of a function in a
+  map's field took the way that only a builtin's call takes: a machine of its own, which reads its
+  registers with a check. Everything that was called from there ran there. So such a script took 5
+  to 16% more instructions from its second run on, for as long as it had no machine code. That
+  first call is one like any other now. A call that does need a machine of its own, as those of
+  `files.map(work)` do, gets the faster registers when it turns out to run long.
+- **A compiler's answer isn't lost on a busy machine** (#388). When the compiler had ended, cig
+  gave its last bytes two seconds by the clock. On a machine that had no processor to give for
+  that long the reader hadn't run at all, and `cig cherry warm` said `E2382: it ended and its
+  output did not`. The time is counted in steps now.
+- **A value that gets too large is an error, and not the end of the process** (#443, decision
+  0052). `t = t + t` in a loop, `[t, t].join()`, a `replace` that makes a text longer, or
+  printing a list that holds the same one many times (`l = [l, l]`, some forty times) took all
+  the memory there was, and then cig aborted with no report, no `ashtray` asked and the journal
+  left open. Now whoever makes a text or a list asks first, and says `E514` at the line that
+  wanted it. Where nobody has set `CIG_MAX_ALLOC` that's when there is no memory for it, so
+  nothing that worked stops working. Where somebody has, it holds for every text and list now,
+  and for what a program prints. A message about a value writes only the forty characters that
+  it shows.
+- **A large compiled program starts sooner** (#388, decision 0051). It read all of its machine
+  code at each start: 6.5 MB for the 599 functions of cig-orchestrator, whose `help` runs four
+  of them. Now a function's code is read, checked and mapped when the function is first called,
+  on Linux. `cig-orchestrator help` takes 0.58 of its cycles, and 22 MB of memory where it took
+  46. A program carries a small section more for that, `pieces`, with a hash for each 16 KB of
+  its code.
+- **A list's head has room for what comes next** (#388, decision 0036, section 2; interface 20).
+  It gets a length each for whole numbers, floats and bools that lie in a list by themselves, and
+  its state gets bits for that and for data that holds itself. Nobody makes such a list yet, and no
+  script does anything else than before. A list can have 4,294,967,295 items at most, which take
+  64 GB. (Internal.)
 - **A run has its machine code as soon as the compiler has written it** (#388, decision 0015,
   amended). It waited until the compiler had given its memory back and the process that asked
   it was over, too. Now the answer is checked and kept as soon as it's whole, and the run

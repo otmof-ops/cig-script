@@ -153,6 +153,9 @@ fn case_alias(from: &Path, to: &Path) -> bool {
 }
 
 fn io_err(name: &str, path: &Path, e: io::Error, s: Span) -> Diagnostic {
+    if e.kind() == io::ErrorKind::OutOfMemory {
+        return crate::value::too_long(s).with_subject(path.display().to_string());
+    }
     runtime(format!("{name}: {}: {}", path.display(), describe_io(&e)))
         .code("E508")
         .at(s)
@@ -239,12 +242,22 @@ pub(crate) fn ghost_kind(i: &Interp, p: &Path) -> Option<Option<bool>> {
 const AT_ONCE: u64 = 1 << 30;
 
 /// All that `from` still has, as a text that is read to where it stays. `expected` is how
-/// much that is, or 0 where nobody knows. The errors are those of `read_to_string`.
+/// much that is, or 0 where nobody knows. The errors are those of `read_to_string`, and
+/// `OutOfMemory` where there is no memory for more of it ([`crate::value::has_room`]).
 pub(crate) fn text_from(mut from: impl io::Read, expected: u64) -> io::Result<Text> {
     let expected = usize::try_from(expected.min(AT_ONCE)).unwrap_or(0);
+    let mut long = 0;
     let made = Text::from_reader(expected, |room| loop {
         match from.read(room) {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            // It gets twice the room next.
+            Ok(n) if n == room.len() && !crate::value::has_room(2 * (long + n as u128)) => {
+                return Err(io::ErrorKind::OutOfMemory.into());
+            }
+            Ok(n) => {
+                long += n as u128;
+                return Ok(n);
+            }
             said => return said,
         }
     })?;
@@ -301,7 +314,7 @@ fn read_lines(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic>
             text_at(&p).map_err(|e| io_err("fs.read_lines", &p, e, s))?
         }
     };
-    Ok(super::pieces::lines(&text))
+    super::pieces::lines(&text, "fs.read_lines", s)
 }
 
 fn exists(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {

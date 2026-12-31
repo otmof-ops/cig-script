@@ -4,8 +4,12 @@
 # cig's own sides of the board (issue #388): nothing here is fetched.
 #
 # The format is versions.toml's. {ours} is the folder given as `--ours DIR` (CIG_FIELD_OURS): it holds
-# the build that is measured, by these names: cig, cig-cherry, cigcompile, cig-runtime, cigar. A file
-# `commits` beside them (`cig 40 hex digits`, a line a side) puts the commit behind each version.
+# the build that is measured, by these names: cig, cig-cherry, cigcompile, cigar. A file `commits`
+# beside them (`cig 40 hex digits`, a line a side) puts the commit behind each version.
+#
+# A compiled program is made of the script and of cig itself, as it's released: that's what a user's
+# compiler takes. The compiler's own tree builds one more, `cig-runtime`, and nobody ships it.
+#
 # Beside versions.toml's keys:
 #   bar         the tier a side is held against (SPEC.md A1): `dynamic` for CigScript, `compiled` for CigarScript
 #   beside      a further tier it's held against by the same rules: a loss is published, and closes or opens no cell
@@ -23,7 +27,7 @@ tier = "ours"
 bar = "dynamic"
 source = "cig"
 licence = "FSL-1.1-ALv2"
-ours = ["cig", "cig-cherry", "cigcompile", "cig-runtime"]
+ours = ["cig", "cig-cherry", "cigcompile"]
 version_of = ["{ours}/cig", "--version"]
 runtime = ["cig", "cig-cherry"]      # `cig run` starts cig-cherry, its compiler, as a process of its own
 
@@ -43,7 +47,7 @@ answers = "native code: came while the script ran"
 [[cig.mode]]                         # the board's row "time, compiled"
 name = "compiled"
 judged = ["warmed"]
-build = ["{ours}/cigcompile", "build", "{program}", "-o", "{exe}", "--runtime", "{ours}/cig-runtime"]
+build = ["{ours}/cigcompile", "build", "{program}", "-o", "{exe}", "--runtime", "{ours}/cig"]
 run = ["{exe}"]
 
 [cigar]
@@ -53,9 +57,9 @@ bar = "compiled"
 beside = "reference"
 source = "cigar"
 licence = "FSL-1.1-ALv2"
-ours = ["cigar", "cigcompile", "cig-runtime"]
+ours = ["cigar", "cigcompile", "cig"]
 version_of = ["{ours}/cigar", "--version"]
-runtime = ["cig-runtime"]            # what a built program is made from
+runtime = ["cig"]                    # what a built program is made from
 
 [cigar.env]
 CIG_MAX_STEPS = "0"
@@ -69,7 +73,7 @@ XDG_CONFIG_HOME = "{home}/.config"
 [[cigar.mode]]
 name = "compiled"
 judged = "all"
-build = ["{ours}/cigcompile", "build", "{program}", "-o", "{exe}", "--runtime", "{ours}/cig-runtime"]
+build = ["{ours}/cigcompile", "build", "{program}", "-o", "{exe}", "--runtime", "{ours}/cig"]
 run = ["{exe}"]
 
 [[cigar.mode]]                       # shown beside, not judged

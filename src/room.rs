@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
 // SPDX-License-Identifier: FSL-1.1-ALv2
 
-//! How much memory there is for a compiler beside a run (decision 0015, section 5).
+//! How much memory there is: for a compiler beside a run (decision 0015, section 5), and for a
+//! value that is larger than most ([`has`]).
 //!
 //! A script may have a container to itself that is hardly larger than it is, and the compiler
 //! its run asks for machine code takes as much memory as the script, or more. When a container
@@ -54,51 +55,136 @@ pub(crate) fn room() -> Room {
     }
 }
 
+/// What a system that doesn't say how much is left is taken to have. No text of this length was
+/// ever built there in one go: a buffer that grows has twice as much for a moment.
+const UNTOLD: u64 = 8 << 30;
+
+/// So much stays for everything else that the process does.
+const SPARE: u64 = 64 << 20;
+
+/// Whether this process may take `bytes` more for one value. Somebody who asks has more than
+/// [`crate::value::max_alloc`] in mind, so it's asked a few times in a run at the most.
+///
+/// It's what could be there at the best, with all that's kept of files gone and what lies in
+/// the swap file counted: who is told no here wouldn't have got it.
+pub(crate) fn has(bytes: u128) -> bool {
+    #[cfg(target_os = "linux")]
+    let left = left_by("/proc".as_ref(), "/sys/fs/cgroup".as_ref(), bytes);
+    #[cfg(not(target_os = "linux"))]
+    let left = UNTOLD;
+    bytes.saturating_add(u128::from(SPARE)) <= u128::from(left)
+}
+
+/// How much `proc` and `groups` say is left for this process, at the best ([`has`]).
+#[cfg(any(test, target_os = "linux"))]
+fn left_by(proc: &std::path::Path, groups: &std::path::Path, wanted: u128) -> u64 {
+    let known = read(proc.join("meminfo"));
+    let kb = |name: &str| named(&known, name).map(|kb| kb.saturating_mul(1024));
+    let machine = kb("MemAvailable:").map(|left| left.saturating_add(kb("SwapFree:").unwrap_or(0)));
+    let mut left = machine.unwrap_or(UNTOLD);
+    // What a shell has set by `ulimit -v` and `ulimit -d`.
+    let (limits, own) = (
+        read(proc.join("self/limits")),
+        read(proc.join("self/status")),
+    );
+    for (limit, used) in [
+        ("Max address space", "VmSize:"),
+        ("Max data size", "VmData:"),
+    ] {
+        let set = limits.lines().find_map(|line| line.strip_prefix(limit));
+        let set = set.and_then(|said| number(said.split_whitespace().next()?));
+        if let Some(set) = set {
+            let used = named(&own, used).unwrap_or(0).saturating_mul(1024);
+            left = left.min(set.saturating_sub(used));
+        }
+    }
+    let own = own_group(proc, groups);
+    for group in around(&own, groups) {
+        let limit = number(&read(group.join("memory.max")));
+        let Some((limit, used)) = limit.zip(number(&read(group.join("memory.current")))) else {
+            continue;
+        };
+        let mut here = limit.saturating_sub(used);
+        if u128::from(here) < wanted.saturating_add(u128::from(SPARE)) {
+            let stat = read(group.join("memory.stat"));
+            let files =
+                ["inactive_file", "active_file"].map(|name| named(&stat, name).unwrap_or(0));
+            here = limit.saturating_sub(used.saturating_sub(files[0].saturating_add(files[1])));
+        }
+        left = left.min(here);
+    }
+    left
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn read(file: std::path::PathBuf) -> String {
+    std::fs::read_to_string(file).unwrap_or_default()
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn number(text: &str) -> Option<u64> {
+    text.trim().parse::<u64>().ok()
+}
+
+/// The number behind a name, in a list of them.
+#[cfg(any(test, target_os = "linux"))]
+fn named(text: &str, name: &str) -> Option<u64> {
+    let mut lines = text.lines().map(str::split_whitespace);
+    let line = lines.find_map(|mut words| (words.next()? == name).then_some(words));
+    line?.next()?.parse::<u64>().ok()
+}
+
+/// The control group that this process is in.
+///
+/// The second version of control groups has one line, `0::/path/of/the/group`. In a container
+/// that is the root of what it sees. One outside of that has `..` in its path, and then only the
+/// root is looked at.
+#[cfg(any(test, target_os = "linux"))]
+fn own_group(proc: &std::path::Path, groups: &std::path::Path) -> std::path::PathBuf {
+    let own = read(proc.join("self/cgroup"));
+    let own = own.lines().find_map(|line| line.strip_prefix("0::/"));
+    let own = own.filter(|path| !path.split('/').any(|part| part == ".."));
+    groups.join(own.unwrap_or_default())
+}
+
+/// `own` and every group around it, whose limits hold for it too.
+#[cfg(any(test, target_os = "linux"))]
+fn around<'a>(
+    own: &'a std::path::Path,
+    groups: &'a std::path::Path,
+) -> impl Iterator<Item = &'a std::path::Path> {
+    own.ancestors()
+        .take_while(move |group| group.starts_with(groups))
+}
+
 /// What `proc` and the control groups under `groups` say: the least of what the machine has
 /// available and what each group this process is in may still take. A group's files count
 /// against its limit too, but those nobody uses go by themselves.
 #[cfg(any(test, target_os = "linux"))]
 fn room_by(proc: &std::path::Path, groups: &std::path::Path) -> Room {
-    let read = |file: std::path::PathBuf| std::fs::read_to_string(file).unwrap_or_default();
-    let number = |text: String| text.trim().parse::<u64>().ok();
-    // The number behind a name, in a list of them.
-    let named = |text: String, name: &str| {
-        let mut lines = text.lines().map(str::split_whitespace);
-        let line = lines.find_map(|mut words| (words.next()? == name).then_some(words));
-        line?.next()?.parse::<u64>().ok()
-    };
-    let machine = named(read(proc.join("meminfo")), "MemAvailable:");
+    let machine = named(&read(proc.join("meminfo")), "MemAvailable:");
     let mut left = machine.map_or(u64::MAX, |kb| kb.saturating_mul(1024));
-    // The second version of control groups has one line, `0::/path/of/the/group`. In a
-    // container that is the root of what it sees. One outside of that has `..` in its path,
-    // and then only the root is looked at.
-    let own = read(proc.join("self/cgroup"));
-    let own = own.lines().find_map(|line| line.strip_prefix("0::/"));
-    let own = own.filter(|path| !path.split('/').any(|part| part == ".."));
-    let own = groups.join(own.unwrap_or_default());
-    let all = || {
-        own.ancestors()
-            .take_while(|group| group.starts_with(groups))
-    };
+    let own = own_group(proc, groups);
+    let all = || around(&own, groups);
     // Each of these files is some work for the kernel, and a question waits for it. So nobody
     // asks what a group without a limit uses, or for the files of one that has enough left.
     for group in all() {
-        let Some(limit) = number(read(group.join("memory.max"))) else {
+        let Some(limit) = number(&read(group.join("memory.max"))) else {
             continue;
         };
-        let Some(used) = number(read(group.join("memory.current"))) else {
+        let Some(used) = number(&read(group.join("memory.current"))) else {
             continue;
         };
         let mut here = limit.saturating_sub(used);
         if here < SIDE_BY_SIDE {
-            let files = named(read(group.join("memory.stat")), "inactive_file").unwrap_or(0);
+            let files = named(&read(group.join("memory.stat")), "inactive_file").unwrap_or(0);
             here = limit.saturating_sub(used.saturating_sub(files));
         }
         left = left.min(here);
     }
     // When the machine itself is full, a group without a limit ends as one as well.
     let ends_as_one = |group: &std::path::Path| {
-        let one = number(read(group.join("memory.oom.group")));
+        let one = number(&read(group.join("memory.oom.group")));
         one == Some(1)
     };
     match left {
@@ -275,6 +361,54 @@ mod tests {
             Room::None,
             "and its root holds all the same"
         );
+    }
+
+    /// What one large value may take: the machine's memory and its swap file, or what a
+    /// container's limit leaves when all that it keeps of files is gone.
+    #[test]
+    fn a_large_value_gets_what_could_be_there_at_the_best() {
+        let left = |machine: &Machine, wanted: u64| {
+            let wanted = u128::from(wanted * MB);
+            left_by(&machine.at("proc"), &machine.at("groups"), wanted) / MB
+        };
+        let machine = Machine::new(9000, "0::/\n");
+        assert_eq!(left(&machine, 300), 9000);
+        let said = "MemAvailable: 1024000 kB\nSwapTotal: 9 kB\nSwapFree: 2048000 kB\n";
+        machine.write("proc/meminfo", said);
+        assert_eq!(left(&machine, 300), 3000);
+        // A shell's own limits.
+        let limits = |space: &str, data: &str| {
+            let said = format!(
+                "Limit                     Soft Limit           Hard Limit           Units     \n\
+                 Max cpu time              unlimited            unlimited            seconds   \n\
+                 Max data size             {data:<20} unlimited            bytes     \n\
+                 Max address space         {space:<20} unlimited            bytes     \n"
+            );
+            machine.write("proc/self/limits", &said);
+        };
+        machine.write(
+            "proc/self/status",
+            "Name: cig\nVmSize: 512000 kB\nVmData: 1024 kB\n",
+        );
+        limits("2097152000", "unlimited");
+        assert_eq!(left(&machine, 300), 1500);
+        limits("2097152000", "1048576000");
+        assert_eq!(left(&machine, 300), 999);
+        limits("unlimited", "unlimited");
+        // `Machine::group` says of three bytes more that they're a file's which is in use.
+        machine.group("", Some(2000), 1900, 1000);
+        assert_eq!(
+            left(&machine, 20),
+            100,
+            "enough without a look at the files"
+        );
+        assert_eq!(left(&machine, 300), 1100);
+        machine.group("", None, 1900, 1000);
+        assert_eq!(left(&machine, 300), 3000);
+        let nothing = tempfile::tempdir().expect("a folder");
+        let nobody_says = left_by(&nothing.path().join("a"), &nothing.path().join("b"), 1);
+        assert_eq!(nobody_says, UNTOLD);
+        assert!(!has(u128::MAX) && !has(u128::from(u64::MAX)));
     }
 
     /// The real files, which nobody can say anything about but that they are read.

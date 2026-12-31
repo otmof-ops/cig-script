@@ -41,7 +41,8 @@ KNOWN_OFF = 2           # percent the memory reading may be off the known amount
 BUSY_MOST = 0.5         # of one processor, over the whole machine
 CORE_BUSY_MOST = 0.05   # of the pinned core
 OUT = 2                 # after the look: out of the running where the smallest value is over this times the best's largest
-STARTS = {"first": ("first", "peak", "energy"), "rounds": ("warmed",)}     # what each start reads that is judged
+# What each start reads that is judged.
+STARTS = {"first": ("first", "peak", "energy"), "short": ("short",), "piped": ("piped",), "rounds": ("warmed",)}
 REPORT = ("wall_ns", "user_us", "sys_us", "own_kb", "minor_faults", "major_faults", "status",
           "instructions", "cycles", "cache_misses", "branch_misses", "energy_before", "energy_after",
           "after_ns", "tree_kb", "processes", "ended")
@@ -293,6 +294,8 @@ class Session:
         read_now = {}
         if row["reading"] == "first":
             read_now = {"first": row["wall_ns"], "peak": row["peak_kb"], "energy": row.get("energy_uj")}
+        elif row["reading"] in ("short", "piped"):
+            read_now = {row["reading"]: row["wall_ns"]}
         elif row["reading"] == "rounds":
             read_now = {"warmed": board.settle(row["rounds_ns"])[2]}
         for dim, value in read_now.items():
@@ -369,11 +372,12 @@ class Session:
             tools[name] = exe
         return tools
 
-    def launch(self, cmd, env, tag, seconds, count=1, cwd=None, memory=True, limit=None, given=None):
+    def launch(self, cmd, env, tag, seconds, count=1, cwd=None, memory=True, limit=None, given=None, piped=False):
         """`cmd` through the ceiling (CIG_FIELD_UNDER) and the launcher. Returns (reports, out, err, why):
         one report a run, the files' text, and why there is no report where there is none. Without `memory` nobody
         looks at what the processes of a run hold together: a start whose memory isn't read runs undisturbed.
-        `limit` is the megabytes that the launcher and all of the run get together, `given` a file for standard input."""
+        `limit` is the megabytes that the launcher and all of the run get together, `given` a file for standard input.
+        `piped` standard output goes into a pipe that the launcher reads, and otherwise into a file."""
         base = os.path.join(self.runs, tag)
         out, err, report = base + ".out", base + ".err", base + ".report"
         for path in (out, err, report):
@@ -383,6 +387,8 @@ class Session:
                 "-n", str(count), "-t", str(seconds), "-w", str(LEFT_MOST), "-p", *(["-m"] if memory else [])]
         if given:
             argv += ["-i", given]
+        if piped:
+            argv += ["-R"]
         if self.energy:
             argv += ["-j", RAPL]
         for key, value in env.items():
@@ -529,8 +535,8 @@ class Session:
 
     # ---- build and check
 
-    def commands(self, suite, prog, name, mode, rounds=None, at=None, source_at=None):
-        return F.side_commands(self.field, self.suites[suite], prog, name, mode, self.a.size, rounds, at, source_at, self.files_of(suite))
+    def commands(self, suite, prog, name, mode, rounds=None, at=None, source_at=None, size=None):
+        return F.side_commands(self.field, self.suites[suite], prog, name, mode, size or self.a.size, rounds, at, source_at, self.files_of(suite))
 
     # ---- files that programs read and write (SPEC.md A2)
 
@@ -567,7 +573,7 @@ class Session:
         return self.launch(c["run"], c["env"], tag, seconds, cwd=c["places"]["home"],
                            given=os.path.join(files, given) if given else None, **more)
 
-    def no_right_run(self, suite, prog, name, status, out, err, rounds=None):
+    def no_right_run(self, suite, prog, name, status, out, err, rounds=None, size=None):
         """Why a start is not a right run of the program, or None: what it printed, and what it wrote."""
         source = self.field.tables[name].get("source", name)
         s, files = self.suites[suite], self.files_of(suite)
@@ -575,7 +581,7 @@ class Session:
         told = s.sides.get(source, {}).get("tells", {}).get(prog)
         if told and re.fullmatch(told, err):
             err = ""
-        why = wrong(status, out, err, s.expect(prog, self.a.size, files), rounds)
+        why = wrong(status, out, err, s.expect(prog, size or self.a.size, files), rounds)
         for name, like in s.programs[prog].get("writes", {}).items():
             why = why or wrote(os.path.join(files, "out", name), os.path.join(files, "expect", like))
         return why
@@ -670,17 +676,22 @@ class Session:
         return self.said[key]
 
     def check(self, suite, prog, name, mode):
-        """One start at the measured size, one with two rounds: only a pair that passes both is measured."""
+        """One start at the measured size, one with two rounds, and where the program has them one of the short job and one
+        into a pipe: only a pair that passes all is measured."""
         key = (name, mode["name"], suite, prog)
         why = self.is_not(name, mode) or (None if self.build(suite, prog, name, mode) else "its build failed")
-        for rounds in (None, 2):
-            if why or (rounds and self.suites[suite].kind in F.WHOLE):   # such a program has no rounds
+        of = self.suites[suite].programs[prog]
+        for rounds, size, piped in ((None, None, False), (2, None, False), (None, "short", False), (None, None, True)):
+            if why:
                 break
-            c = self.commands(suite, prog, name, mode, rounds)
+            # A program of whole runs has no rounds, and not every one has a short job or much to say.
+            if (rounds and self.suites[suite].kind in F.WHOLE) or (size and size not in of) or (piped and not of.get("piped")):
+                continue
+            c = self.commands(suite, prog, name, mode, rounds, size=size)
             self.field.home(name, c["places"], fresh=True)
-            reports, out, err, why = self.start(suite, prog, c, "check", self.a.seconds)
+            reports, out, err, why = self.start(suite, prog, c, "check", self.a.seconds, piped=piped)
             if why is None:
-                why = self.no_right_run(suite, prog, name, reports[0]["status"], out, err, rounds)
+                why = self.no_right_run(suite, prog, name, reports[0]["status"], out, err, rounds, size)
         self.checked[key] = why is None
         self.row("check", **self.unit(suite, prog, name, mode), status="ok" if why is None else "failed", why=why)
         return why
@@ -707,7 +718,7 @@ class Session:
         return {"program": os.path.join(folder, os.path.basename(c["program"]))}
 
     def measure(self, number, order, suite, prog, name, mode, starts=tuple(STARTS), look=True):
-        """One pair in one pass: first, second, rounds, or those of them the look has left. False when it
+        """One pair in one pass: first, second, short, piped, rounds, or those of them the look has left. False when it
         may not be measured any more."""
         self.quiet()
         s = self.suites[suite]
@@ -718,15 +729,20 @@ class Session:
         common = dict(self.unit(suite, prog, name, mode), **{"pass": number}, order=order, pad=pad)
         # The second run is shown and not judged, but in a suite of whole runs: the look reads it often enough.
         outside = [r for r in ("first", "second") if "first" in starts and (r == "first" or look or s.kind in F.WHOLE)]
+        outside += ["short"] if "short" in starts and "short" in s.programs[prog] else []
+        outside += ["piped"] if "piped" in starts and s.programs[prog].get("piped") else []
         for reading in outside:
-            c = self.commands(suite, prog, name, mode, at=at)
-            self.field.home(name, c["places"], fresh=reading == "first")
-            reports, out, err, why = self.start(suite, prog, c, "time", self.a.seconds)
+            size = "short" if reading == "short" else None
+            c = self.commands(suite, prog, name, mode, at=at, size=size)
+            self.field.home(name, c["places"], fresh=reading != "second")
+            reports, out, err, why = self.start(suite, prog, c, "time", self.a.seconds, piped=reading == "piped")
             if why is None:
-                why = self.no_right_run(suite, prog, name, reports[0]["status"], out, err)
+                why = self.no_right_run(suite, prog, name, reports[0]["status"], out, err, size=size)
             values = {k: v for k, v in (reports[0] if reports else {}).items() if k != "status"}
             if reading == "second":
                 values["home_bytes"] = weigh(c["places"]["home"])
+            if size:
+                values["args"] = c["args"]
             row = self.row("time", **common, reading=reading, clock="CLOCK_MONOTONIC, by the launcher",
                            status="ok" if why is None else "failed", why=why, **values)
             if why:
