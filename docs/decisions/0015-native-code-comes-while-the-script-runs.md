@@ -60,9 +60,24 @@ A question takes 30 million cycles, and 1,500 more for each byte of the script; 
 
     (30,000,000 + 1,500 x bytes) / (16,381 x 50) samples
 
-which is 40 for a script of 2 kB, 7 ms into its run, and 1,900 for one of a megabyte. How much longer a run will go on nobody knows. This way a question never doubles what a run costs, whenever the run ends; and a run that goes on for as long again has its answer for most of that time.
+which is 40 samples of 16,381 steps for a script of 2 kB, 7 ms into its run, and 1,900 for one of a megabyte. How much longer a run will go on nobody knows. This way a question never doubles what a run costs, whenever the run ends; and a run that goes on for as long again has its answer for most of that time.
 
-**With a processor to spare it's 36 samples for any script** (amended on 30 December 2026), 7 ms of an ordinary one. What a question takes is that other processor's time, and the run pays 0.2 ms for asking. The part for the script's bytes made a long script wait for its code for nothing: Json of Are We Fast Yet, 54 kB, asked after 83 ms. An answer isn't lost where the run ends first, since the next run starts with it. The formula stands where the run pays for the compile itself (section 3).
+**With a processor to spare it's 225,000 steps for any script** (amended on 30 and 31 December 2026), some three milliseconds. What a question takes is that other processor's time. So the formula stands only where the run pays for the compile itself (section 3), and here it's a measured number. Whole first runs on one machine with four processors, in homes that know their compiler, 18 of each in turns (31 December 2026; geometric means against the build before, which asked after 590,000 steps):
+
+| asks after | five everyday scripts, long and short | the twelve ports | 15 programs of `bench/compute` |
+|---|---:|---:|---:|
+| 73,000 steps | 0.98 | 0.99 | 0.96 |
+| 150,000 | 0.98 | 0.98 | 0.96 |
+| **225,000** | **0.99** | **0.96** | **0.94** |
+| 300,000 | 1.00 | 0.97 | 0.95 |
+| 590,000 | 1.03 | 1.01 | 0.98 |
+
+- **Too soon costs a round trip.** A compiler weighs what has run so far. After 73,000 or 150,000 steps some scripts haven't done enough to pay for the compile of what's hot in them: the answer is no, and the next question comes later than one that had waited. Towers takes 1.50 then, `nbody` 1.27 to 1.38 and Json 1.27. After 225,000 none of the 37 programs takes more than 1.18.
+- **What gains most is a script that lasts:** `spectral` takes 0.75 of the time, `sieve` 0.78, Json 0.84, the longer ones of the everyday scripts 0.85 to 0.97.
+- **What loses is a script that ends just after it asked:** a log of 19 ms takes 22, and eight others 3 to 8% more. Its next run starts with the answer.
+- **The clock has no say in it.** A step that asks a builtin for much takes ten times as long as another, so a script that puts texts together asks later by the clock. It was tried, to ask by either, whichever came first. It won nothing over the steps alone. And where the start of the process counted in it, some runs asked at their very first sample, with nothing recorded: Bounce took 1.5 of the time.
+
+**It knows more by then:** a run's first samples lie eight times as close together (record 0004), so that its first question names nearly all that is hot, and not one loop or two.
 
 A run that ends before is what it was: it keeps its profile, and the second that agrees asks (decision 0009).
 
@@ -70,7 +85,7 @@ A run that ends before is what it was: it keeps its profile, and the second that
 
 **It says what it is in.** A compiler gives a function no body where every call of it goes to a typed entry, since nothing would enter one. But the frame that is in such a function's loop makes no call any more: with an entry alone it stayed on its bytecode to the loop's end, for ever in a script that has one loop. So the question names the functions the run has a frame of (`--running`), and the compiler gives each of them a way in at every loop's head. It is told so only where it says that it takes that (`running 1` in its `--versions`). The first run of a loop of 60 million turns in a function called once takes 213 ms, where it took 628; with its code from the start it takes 204.
 
-**It asks again** when it has run as much bytecode again as it had by the last question, and only where there is something new: a function without native code that turned warm or hotter, a place or a type it had not seen, a guess that lost. That is how code follows a program whose work changes. A run takes eight builds at the most. One that started with kept native code asks when it has run sixteen times as much on its bytecode, since what it has was asked for by the runs before it.
+**It asks again** when it has run as much bytecode again as it had by the last question, and only where there is something new (or where nothing came of that one): a function without native code that turned warm or hotter, a place or a type it had not seen, a guess that lost. That is how code follows a program whose work changes. A run takes eight builds at the most. One that started with kept native code asks when it has run sixteen times as much on its bytecode, since what it has was asked for by the runs before it.
 
 **The first few come one after another** (amended on 30 December 2026). A run asks first about what was hot in its first milliseconds, and much of the rest turns warm while that is compiled. But a run that has machine code for its hottest functions takes few samples of bytecode, so "as much again" could be the rest of it: Json asked once, had ten functions, and went on without the others to its end. So with a processor to spare it asks at the sample after an answer if there's something new, and looks again soon if there isn't, until it has had three builds. The five after them come as the bytecode doubles, so that a run whose work changes much later has some left.
 
@@ -142,9 +157,16 @@ Code that was there before stays until the run ends, since a frame may be in it.
 ### 5. The end of the run
 
 - What the run found is kept, as before. It usually found more than it had asked about, since it ran on: the profile is then a new one, and a later run that agrees with it asks once more. So a long script is compiled twice in its first runs, in the background, and then no more.
-- Where a process is at work still, the run starts no other.
+- **What turned warm after its last question a run asks about once more, at its end** (31 December 2026). Until then the next runs went without that function's machine code until two of them agreed. A script with many short functions agrees late, since each run finds another one just warm. CD of Are We Fast Yet did after eight or nine runs. Its second run, from six new homes, took 1.34 to 1.37 of the compiled program's cycles. Now it's 1.01 to 1.22: what a first run knows of its functions hangs on where the samples fell.
+  - **Once for a script's build:** only a run that began without native code does it, and only for a function that is warm now, or calls machine code all the time, and wasn't in what it last asked about, or for one whose machine code has lost since. A run whose profile agrees asks as before, and nothing more.
+  - **It has all in it that took a sample.** A run looks for functions with four samples, since one with fewer is another one each time. But the native code came halfway through this run. What is hot in the next one from its beginning may have had two samples here, so the question at the end has each function that took one.
+  - **A run that began with native code asks nothing more,** though it may be the first that can say who calls it from the bytecode (decision 0004, section 2). That's in the profile for when two runs agree. Tried and not taken: asked about at once, the compiles of a script's first five runs took 1.11 of the time over 47 programs, since each build moves such a call one function further out.
+  - **Nobody waits for it.** The process is left behind like the one of any other question, and everything that keeps a run from asking keeps it from this: the `warm` setting, a compiler's verdict, a profile that can't be written, too little memory. From the last line of output to the end of the process it was 1.3 milliseconds without it and is 1.9 with it (medians of 200 starts each, in turns). Starting a process takes that.
+  - **Where the process that the run asked with is at work still,** the new one waits for it to end, and then looks at the profile as the run left it. Two runs of one script that end together ask once: one process works at a time in a home, and a profile that has its verdict isn't asked about.
+  - **Only behind a script that came to its own end.** One that was cut short, by an error, by `exit`, by Ctrl-C or another signal, starts nothing for what it found last. What it asked while it ran goes on.
+  - **What it costs:** in the first five runs of 47 programs all compiles together take 1.04 times the processor time they took. CD's take three times as much and Towers' twice, and 41 programs have as many compiles as before.
 - **Its time is no sample** of either path (decision 0012): it was on both.
-- A script whose first run got its code this way has no run on the bytecode to hold the next ones to. The fifth run after it is one: three on the native code are held to it, and where they are plainly faster that is all.
+- A script whose first run got its code this way has no run on the bytecode to hold the next ones to. They are held to parts of themselves for which their code was off, and short ones to how this run began, before its code came (decision 0012, section 1, amended on 30 December 2026). Until then the fifth run after it was on the bytecode for that.
 
 **Where memory is short** (added on 30 December 2026). The table above says of a compiler that eats all the memory there is that it costs a run its compile. In a container that wasn't so. The container has a limit for all of its processes together, and when they reach it the kernel ends the largest one, which can be the run: Bounce and Json of Are We Fast Yet ran in 16 and 32 MB with no compiler there, and with one they were ended in 32 and 128. So
 
@@ -193,8 +215,9 @@ First runs, in homes that never saw the script, on the build with the change aga
 
 ## Weighed and not taken
 
+- **The question before it's known who answers.** (Built and measured on 31 December 2026.) A home that trusts no compiler learns first which one it has: it takes the hash of the compiler's file, and asks it what it was made from. The run's question could go beside those two, with its answer held back until they are over. In homes that are new, first runs of a tenth of a second and more came out 5 to 15 ms sooner on two machines with four processors each: 0.92 to 0.96 of the time over twelve ports. But a run that is over before any answer comes got slower by it, by 2 to 8 ms of 15 to 50, since what went on beside it shared its two cores. With less at a time it lost the same and gained less. A home is new once, and most often where a machine is made for one job and runs a short script in it.
 - **Asking at once,** when the first function is warm. It wins a few milliseconds in a run that goes on, and a script that ends sooner has paid for a compile it might never use.
-- **Going by the clock.** Steps say how much bytecode there is to save; time spent waiting or in a builtin does not.
+- **Going by the clock.** Steps say how much bytecode there is to save; time spent waiting or in a builtin does not. (Tried again on 31 December 2026, for time in a builtin: section 2.)
 - **Compiling the hottest function first and the others after it.** The plan compiles what pays by the profile, which this early is one function or two.
 - **Leaving a frame where it is and entering native code at calls alone.** A script's main loop is entered once.
 

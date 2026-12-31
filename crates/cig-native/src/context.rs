@@ -58,9 +58,8 @@ pub struct Context {
     /// Bodies: what the helpers find their host by; native code never
     /// reads it. Null for an entry.
     pub host: *mut core::ffi::c_void,
-    /// Bodies: the frame's loop nesting, as the last `steps` instruction
-    /// set it. Zero for an entry.
-    pub nest: u32,
+    /// Nobody's: how many loops a frame is in the runtime reads from its pc.
+    pub free: u32,
     /// Bodies: the call in place the body is in, by its place among the
     /// body's calls counted from 1 ([`Placed`](crate::Placed)); 0 in the
     /// body's own function, and at every entry.
@@ -96,9 +95,11 @@ pub struct Context {
     /// shape. In a cell, the shape
     /// ([`layout::FIELD_SHAPE`](crate::layout::FIELD_SHAPE)); how far the
     /// field's value lies from the map's first, in bytes
-    /// ([`layout::FIELD_OFFSET`](crate::layout::FIELD_OFFSET)); and the field's
-    /// place, which is the runtime's own. Zero until the runtime has found one
-    /// there. Native code reads the cells; only the runtime writes them.
+    /// ([`layout::FIELD_OFFSET`](crate::layout::FIELD_OFFSET)); and where the
+    /// instruction writes, the shape before a map got the field
+    /// ([`layout::FIELD_FROM`](crate::layout::FIELD_FROM)). Zero until the
+    /// runtime has found one there. Native code reads the cells; only the
+    /// runtime writes them.
     ///
     /// Null for an entry.
     pub functions: *const u64,
@@ -179,7 +180,7 @@ impl Context {
             frame: core::ptr::null_mut(),
             helpers: core::ptr::null(),
             host: core::ptr::null_mut(),
-            nest: 0,
+            free: 0,
             within: 0,
             ways: core::ptr::null(),
             functions: core::ptr::null(),
@@ -217,7 +218,6 @@ const _: () = {
     assert!(core::mem::offset_of!(Context, frame) == layout::CONTEXT_FRAME);
     assert!(core::mem::offset_of!(Context, helpers) == layout::CONTEXT_HELPERS);
     assert!(core::mem::offset_of!(Context, host) == layout::CONTEXT_HOST);
-    assert!(core::mem::offset_of!(Context, nest) == layout::CONTEXT_NEST);
     assert!(core::mem::offset_of!(Context, within) == layout::CONTEXT_WITHIN);
     assert!(core::mem::offset_of!(Context, ways) == layout::CONTEXT_WAYS);
     assert!(core::mem::offset_of!(Context, functions) == layout::CONTEXT_FUNCTIONS);
@@ -241,7 +241,7 @@ const _: () = {
             frame: _,
             helpers: _,
             host: _,
-            nest: _,
+            free: _,
             within: _,
             ways: _,
             functions: _,
@@ -266,7 +266,7 @@ mod tests {
         assert!(c.frame.is_null());
         assert!(c.helpers.is_null());
         assert!(c.host.is_null());
-        assert_eq!((c.nest, c.within), (0, 0));
+        assert_eq!(c.within, 0);
         assert!(c.ways.is_null() && c.functions.is_null());
         assert!(c.top.is_null() && c.top_end.is_null() && c.regs_end.is_null());
         assert_eq!(c.slots, [0; 9]);

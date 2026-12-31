@@ -1010,3 +1010,84 @@ fn a_range_runs_the_turns_the_tree_walker_runs_whatever_starts_it() {
         }
     }
 }
+
+/// The program of `source`, with each of its functions loaded, where cig takes it.
+fn with_all_loaded(source: &str) -> Option<Rc<Program>> {
+    let ast = crate::syntax::parse(source).ok()?;
+    let bytes = crate::lower::module_bytes(&ast, "t.cig").ok()?;
+    let p = super::super::open(bytes).ok()?;
+    let all = (0..p.funcs.0.len()).all(|func| p.ready(func, Span::default()).is_ok());
+    all.then_some(p)
+}
+
+/// In how many loops a function is at an instruction the code says. Machine code doesn't, and
+/// nobody knows which way a run took. So all ways to an instruction have to say the same:
+/// [`Proto::nest_at`] holds each to the first one here.
+#[test]
+fn every_way_to_an_instruction_is_in_as_many_loops() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let folders = [
+        "tests/corpus",
+        "examples",
+        "bench/compute",
+        "bench/field/programs/awfy/cig",
+    ];
+    let files = folders.iter().flat_map(|folder| {
+        let entries = std::fs::read_dir(root.join(folder)).expect("a folder of scripts");
+        entries.map(|entry| entry.expect("an entry").path())
+    });
+    let scripts = files.filter(|file| file.extension().is_some_and(|x| x == "cig"));
+    let mut sources: Vec<String> = scripts
+        .map(|file| std::fs::read_to_string(file).expect("a script"))
+        .collect();
+    // A `finally` stands once on each way out, some of them in the middle of a loop.
+    sources.push(
+        "pull f(n) {
+           roll s = 0
+           for i in 0..n {
+             for j in 0..n {
+               try {
+                 if j == 1 { continue }
+                 if i == 2 { break }
+                 if i == 3 { snuff s }
+                 while s < i * j { try { s += 1 } finally { if s > 90 { break } } }
+               } ashtray e {
+                 for k in 0..j { s += k }
+               } finally {
+                 for k in 0..2 { if k == i { continue }; s += k }
+               }
+             }
+           }
+           snuff s
+         }
+         exhale f(5)"
+            .to_string(),
+    );
+    let (mut programs, mut deepest) = (0, 0);
+    for p in sources.iter().filter_map(|source| with_all_loaded(source)) {
+        programs += 1;
+        for proto in p.funcs.0.iter().filter_map(OnceCell::get) {
+            let each = proto.count_loops_or(|pc| panic!("two ways to {pc}"));
+            deepest = deepest.max(each.iter().copied().max().unwrap_or(0));
+        }
+    }
+    assert!(programs > 40, "{programs} programs");
+    assert!(deepest > 2, "{deepest} loops in one another");
+}
+
+/// A run ends with its steps wherever it is, and says whether that is in a loop. Here it ends
+/// at each of its steps, in functions with loops that are called in loops.
+#[test]
+fn a_run_that_ends_in_a_function_says_whether_it_was_in_a_loop() {
+    let source = "pull inner(n) { roll s = 0; for i in 0..n { s += i }; s += 1; snuff s }
+         pull outer(n) {
+           roll s = inner(n)
+           for i in 0..n { s += inner(i); while s > 9 { s -= inner(2) } }
+           snuff s
+         }
+         exhale outer(3)
+         for i in 0..2 { exhale outer(i), inner(i) }";
+    for budget in 1..160 {
+        script_agrees_under_bodies(source, budget);
+    }
+}
