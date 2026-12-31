@@ -1,8 +1,8 @@
 [
     {
-        "name": "s26-key",
+        "name": "s27-writer",
         "repository": "cig-compile",
-        "commit": "33586327cda81062e2f8c3d3f869500d0fd3fbf7",
+        "commit": "7017629ed5e83c5617ea5c2f44079b5aa32abc0c",
         "bins": "cigcompile cig-runtime cig-cherry",
         "trained": false
     }
