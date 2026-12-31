@@ -333,8 +333,11 @@ jobs:
           CIG_MMAP_BIN="$PWD/target/release/cig" cargo test --workspace --doc
           cargo build --workspace --examples
           CIG_MMAP_BIN="$PWD/target/release/cig" cargo test --workspace --test 'l*'
+        # One level of optimizing, as `test` has it for its unit tests: without it they took 20
+        # minutes here, and on a slow runner more than the job's 25. FreeBSD's stay as they are.
         env:
           CIG_REQUIRE_MMAP_GATE: "1"
+          CARGO_PROFILE_DEV_OPT_LEVEL: 1
       - if: matrix.part == 'tests-rest'
         run: |
           . "$HOME/.cargo/env"
@@ -528,7 +531,10 @@ jobs:
           # FreeBSD names a descriptor past the first three only through fdescfs, which its
           # shells need for `<(...)`. tests/stream.rs gives a script by such a name.
           mount -t fdescfs fdescfs /dev/fd
-          cargo test --workspace < /dev/null
+          # The unit tests are most of this step, and a slow machine needed 18 minutes for them.
+          # So they're built with a little optimization here. (The other systems have them as
+          # `cargo test` builds them, where a stack frame that has grown too large shows.)
+          CARGO_PROFILE_DEV_OPT_LEVEL=1 cargo test --workspace < /dev/null
       - name: cargo build --release, the portability probe
         id: release
         timeout-minutes: 15
