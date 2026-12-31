@@ -53,7 +53,9 @@ What is remembered, so that nothing which holds itself through a function is mis
 
 A thing that ends or is remembered earns credit: 16, and 2 for each value it holds. A search that lets something go is free, for what goes was made once and goes once. One that finds nothing is charged for the values it looked at, and none is begun without credit.
 
-A new closure earns 16 when it is made, and by what it holds when its first while is over and it is still there. Most are gone by then, and what they were over they didn't make. They wait in a queue of their own, as long as they always did: the clock they go by runs on as if each had earned it all. So nothing that is gone waits longer, and one that is gone by itself costs no more than a place in that queue.
+A new closure earns 16 when it is made, and by what it holds when its first while is over and it is still there. Most are gone by then, and what they were over they didn't make. They wait as long as they always did: the clock they go by runs on as if each had earned it all. So nothing that is gone waits longer.
+
+(Since 31 December 2026.) Where they wait is a ring of 32 places, twice as many as can come in one while, and each closure knows its own. When it goes it strikes itself out. So nothing of it waits, and its block is free for the next one at once. It used to have an entry in a queue, which kept the block until the entry's turn came, and that took 158 instructions. @YOUNG@
 
 One that is still there gets a glance first: is each hold on it one from the list or the map that it captured, an object whose method it is? If not, somebody has it just now, mostly a call that hasn't returned, and it goes on waiting without a search. What holds itself by a longer way looks the same, and goes at its next look. Of a map with more than 64 fields a glance can't say it, and it gets its search.
 
@@ -71,6 +73,22 @@ Six designs before this one fell to a program each:
 ### 6. An interpreter takes its script's names with it
 
 The functions of a script's top level hold its globals. In a process that ends with the run nobody takes those apart, as before. In one that goes on (an embedding, a test that runs many scripts) they go with the interpreter, unless the host still has a value that leads there.
+
+### 7. An object goes with its last holder
+
+(Since 31 December 2026.) The ring that most programs make is an object with its functions: `self.get = pack() => self.n`. An object with two of them took two entries among what is looked at again, and a search of its own. That was half of all the instructions that it took from its `{}` to its end.
+
+Now a map counts the functions that captured it by themselves (`held.rs`, `captured_once_more`). They aren't in the count of its holders. So that one comes to nothing as soon as nobody but functions has the object, and that is when somebody looks at it (`only_functions_hold`): one pass over its fields says how many of the functions are in there that nobody else has. If those are all, nobody can ask for the object again. The functions go, and it goes with them.
+
+- **If somebody has one of the functions still,** nothing goes: a method that was handed on, a callback that outlives its object, another object that knows this one. The functions are counted among the others from then on, so an object is asked once. What holds itself then is found as in sections 1 to 5. Each function is remembered when it is made, as before.
+- **Whoever asks how many hold a map gets both counts** (`Held::strong_count`), since that is how one asks whether somebody else can see it.
+- **Native code asks nothing new.** Where a thing has other holders it counts one less by itself, and it hands the last one to the runtime. That is where the functions are asked for.
+- **A function that runs is held.** Its frame has it. In native code a function can run in the place of its call and has no frame. But before a register lets go of something there, whatever was lent from it gets a holder of its own, and so does the function. The pass finds a function that somebody else has then, and leaves the object alone.
+- **A map of more than 32 fields is a table, and nobody goes through that for this.** It is found as before. So the pass looks at 32 values at most.
+- **There is room for 65,534 functions over one map.** Any more are counted among the others, and that map is found as before, too.
+- **Nobody sees the moment.** The ring used to go at a later look, and goes at once now. No kind of value does anything when it goes but give its memory back: none is a file, a process or a lock.
+
+@RINGS@
 
 ## Why this is no garbage collector
 

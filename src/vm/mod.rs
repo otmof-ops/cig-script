@@ -88,7 +88,7 @@ use crate::interp::{
 use crate::shape::{self, Entries};
 use crate::syntax::ast::BinOp;
 use crate::syntax::span::Span;
-use crate::value::{takes_items, text_of, Builtin, FnBody, Function, List, Text, Value};
+use crate::value::{takes_items, text_of, Builtin, FnBody, Function, List, Map, Text, Value};
 use cig_bytecode::opcode::{note, Fmt};
 use cig_bytecode::quiet::Takes;
 use cig_bytecode::{
@@ -645,16 +645,6 @@ type Fault = Box<Diagnostic>;
 /// A variable a closure shares with the function that made it.
 pub(crate) type Cell = Rc<Shared>;
 
-/// `f` has a copy of a map or a list, which can come to hold `f`: an object and
-/// its method.
-#[cold]
-#[inline(never)]
-fn closure_of_a_map(f: &Value) {
-    if let Value::Func(f) = f {
-        crate::holds::is_made(f);
-    }
-}
-
 /// `cells` go from their registers, and closures hold some of them still.
 #[cold]
 #[inline(never)]
@@ -841,20 +831,50 @@ pub struct CompiledFn {
     /// The function's place in the program.
     index: u32,
     /// How many arguments it takes. The value has no parameter names.
-    arity: u32,
+    arity: u16,
+    /// Its place among the closures over a list or a map that were made last
+    /// ([`crate::holds::is_made`]). Zero for one that captured neither by itself.
+    place: std::cell::Cell<u16>,
     captures: Captures,
+}
+
+/// One that captured a list or a map by itself leaves its place among the young, and those maps
+/// are told that a function that captured them is one of their other holders from now on.
+impl Drop for CompiledFn {
+    #[inline(always)]
+    fn drop(&mut self) {
+        let place = self.place.get();
+        if place == 0 {
+            return;
+        }
+        crate::holds::leaves(place);
+        for captured in self.captures.all() {
+            if let Capture::Value(Value::Map(map)) = captured {
+                Map::captured_once_less(map);
+            }
+        }
+    }
 }
 
 impl CompiledFn {
     /// How many arguments the function takes.
     #[inline(always)]
     pub(crate) fn arity(&self) -> usize {
-        self.arity as usize
+        usize::from(self.arity)
     }
 
     #[inline(always)]
     fn index(&self) -> usize {
         self.index as usize
+    }
+}
+
+/// Where the closure `f` keeps its place among the closures that were made last.
+#[inline(always)]
+pub(crate) fn place_of(f: &Function) -> Option<&std::cell::Cell<u16>> {
+    match &f.body {
+        FnBody::Compiled(cf) => Some(&cf.place),
+        FnBody::Walked(_) => None,
     }
 }
 
@@ -5650,24 +5670,37 @@ impl<T: Tier> Machine<'_, T> {
         let room = crate::value::Room::new();
         // A list or a map can come to hold the closure that captured it. A
         // cell can too, and there its frame sees to it when it ends.
-        let mut may_be_held = false;
+        let (mut may_be_held, mut values) = (false, of.upvalues.len());
         let captures = Captures::of(&of.upvalues, |u| {
             let c = self.capture(base, u);
-            may_be_held |= matches!(&c, Capture::Value(Value::Map(_) | Value::List(_)));
+            if let Capture::Value(v @ (Value::Map(_) | Value::List(_))) = &c {
+                may_be_held = true;
+                values += crate::holds::values_in(v);
+                if let Value::Map(map) = v {
+                    Map::captured_once_more(map);
+                }
+            }
             c
         });
+        // (Among the young it gets its place when it's there.)
+        let place = if may_be_held {
+            crate::holds::GROWN_UP
+        } else {
+            0
+        };
         let f = Value::Func(room.with(Function {
             row: program.functions.row(child),
             name: of.label.clone(),
             body: FnBody::Compiled(CompiledFn {
                 program: Rc::clone(program),
                 index: child as u32,
-                arity: of.arity as u32,
+                arity: of.arity as u16,
+                place: std::cell::Cell::new(place),
                 captures,
             }),
         }));
-        if may_be_held {
-            closure_of_a_map(&f);
+        if let (true, Value::Func(f)) = (may_be_held, &f) {
+            crate::holds::is_made(f, values);
         }
         f
     }

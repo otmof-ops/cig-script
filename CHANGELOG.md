@@ -33,6 +33,17 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **An object goes with its last holder, and its functions with it** (#388, decision 0027,
+  section 7). `self.get = pack() => self.n` makes a ring: the object has the function, and the
+  function has the object. cig found such rings by searching for them now and then, and with an
+  object of two functions that was half of all the work. Now a map knows how many functions
+  captured it, so it sees at once when nobody else has it. Making an object with two functions,
+  calling both and letting it go takes @CLASS@ of the time on the VM and @CLASSC@ compiled. An
+  object is gone at that moment and not some time later.
+- **A function over a list or a map costs less to make** (#388, decision 0027, section 5), like
+  the one in `rows.filter(pack(r) => r.id == wanted.id)`. cig wrote down each of them for the
+  search. Now a new one has a place of its own, and strikes itself out when it goes. Made,
+  called and gone it takes @YOUNGC@ of the time.
 - **A loop that catches errors keeps nothing of the calls they came from** (#388, decision
   0029). Where a script called a function that it was handed, or gave one to `map`, and what
   that called raised an error, the function stayed in memory with all that it had captured,
