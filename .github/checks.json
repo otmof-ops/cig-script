@@ -2,8 +2,8 @@
   {
     "name": "gate",
     "repository": "cig-compile",
-    "commit": "73999e36df3b3380ed77ce81969e8f5933b7bb0c",
-    "os": "ubuntu-latest",
+    "commit": "d8511ac3704ebb624e804e62b09314a5193da03a",
+    "os": "ubuntu-24.04-arm",
     "minutes": 60,
     "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; sudo apt-get update -qq; sudo apt-get install -y -qq musl-tools > /dev/null; export T=$(uname -m)-unknown-linux-musl CC_x86_64_unknown_linux_musl=musl-gcc CC_aarch64_unknown_linux_musl=musl-gcc; rustup target add $T; lscpu | grep \"Model name:\"; cargo build --release --locked --bins --target $T; (cd $CIGSCRIPT_SRC; rustup target add $T; CARGO_TARGET_DIR=/tmp/cig-target cargo build --release --locked --target $T --bin cig); cp /tmp/cig-target/$T/release/cig target/$T/release/cig-runtime; for i in 1 2 3; do target/$T/release/cigcompile bench --auto --runs 10 --markdown --json --only loop,fib,lists,maps,strings > /tmp/auto-$i.json 2> /tmp/auto-$i.md && echo \"GATE $i passes\" || echo \"GATE $i RED $?\"; head -40 /tmp/auto-$i.md | cut -c1-400; done"
   }
