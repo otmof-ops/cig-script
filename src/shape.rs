@@ -1051,7 +1051,7 @@ impl Beside {
 
     /// The word that says the shape.
     #[inline(always)]
-    fn word(&self) -> &Word {
+    pub(crate) fn word(&self) -> &Word {
         match self {
             Beside::Shape { word } | Beside::Keys { word, .. } | Beside::Table { word, .. } => word,
         }

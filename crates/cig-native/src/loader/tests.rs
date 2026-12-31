@@ -2524,6 +2524,11 @@ pub(crate) mod on_linux {
             asked_for("room", list.word << 8 | u64::from(list.tag));
             0x6000 + list.word
         }
+        fn stored(receiver: &Held, given: &Held, by_its_holder: bool) {
+            asked_for("into", receiver.word << 8 | u64::from(receiver.tag));
+            asked_for("given", given.word << 8 | u64::from(given.tag));
+            asked_for("its own", u64::from(by_its_holder));
+        }
         fn new_function(&mut self, which: u32, laid: LaidDown<'_, Held>) -> Option<Held> {
             asked_for("function", u64::from(which) << 8 | laid.count() as u64);
             for it in laid.each() {
@@ -2805,6 +2810,33 @@ pub(crate) mod on_linux {
             let stop = code.enter(0, 0, &mut Context::new(100, 10), &mut host);
             assert!(stop.is_some() && host.calls() == 0);
             assert_eq!((places[3].tag, places[3].word), (6, 0x5044));
+        }
+    }
+
+    /// The host hears what a body has put where, and is only lent the two. A receiver is a list or a
+    /// map, and the given is of any kind that can hold others.
+    #[test]
+    fn a_body_says_what_it_has_put_into_a_list_or_a_map() {
+        use crate::value::{FUNC, LIST, MAP};
+        let tell = |what: u32, receiver: u64, given: u64| {
+            ASKED.with(|all| all.borrow_mut().clear());
+            let mut ctx = Context::new(100, 10);
+            // SAFETY: the glue looks at no context, and the two are values of the host's.
+            unsafe { (glue::stored_c::<Making>)(&mut ctx, what, receiver, given) };
+            ASKED.with(|all| all.borrow_mut().drain(..).collect::<Vec<_>>())
+        };
+        for given in [LIST, MAP, FUNC] {
+            for (to, is_a_map) in [(LIST, 0), (MAP, layout::STORED_IN_A_MAP)] {
+                for own in [0, layout::STORED_BY_ITS_HOLDER] {
+                    let what = u32::from(given) << layout::STORED_KIND | is_a_map | own;
+                    let heard = [
+                        ("into", 0x5500 | u64::from(to)),
+                        ("given", 0x6600 | u64::from(given)),
+                        ("its own", u64::from(own != 0)),
+                    ];
+                    assert_eq!(tell(what, 0x55, 0x66), heard);
+                }
+            }
         }
     }
 
