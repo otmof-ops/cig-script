@@ -991,6 +991,35 @@ mod tests {
 
     struct Sum(u8, u64);
 
+    /// Two keys may have one hash and be alike in all but one word of them, or in all but their
+    /// length. One look tells them from each other, as the walk does.
+    #[test]
+    fn one_look_tells_keys_of_one_hash_from_each_other() {
+        let mut keys: Vec<String> = (4..=17).map(|n| "a".repeat(n)).collect();
+        for key in [
+            "order 1",
+            "order 2",
+            "customer 1",
+            "customer 2",
+            "Customer 1",
+        ] {
+            keys.push(key.to_string());
+        }
+        for there in &keys {
+            let mut t = Table {
+                hasher: Chosen(ONE),
+                ..Table::with_capacity(0)
+            };
+            t.insert(Key::from(there.as_str()), Value::Null);
+            for key in &keys {
+                let (is, said) = (key == there, format!("{key} where {there} is"));
+                assert_eq!(t.get(key).is_some(), is, "{said}");
+                assert_eq!(t.get_index_of(key), is.then_some(0), "{said}");
+                assert_eq!(t.get_at_once(key).is_ok(), is && key.len() <= 16, "{said}");
+            }
+        }
+    }
+
     /// How many pages the system has made for this thread.
     #[cfg(target_os = "linux")]
     fn pages_made() -> u64 {

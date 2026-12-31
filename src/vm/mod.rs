@@ -2545,25 +2545,32 @@ impl<'p> $Host<'_, '_, 'p> {
         Some(())
     }
 
-    /// `getfield A, B, K`, as the fast path runs it.
+    /// `getfield A, B, K`, as the fast path runs it. But a map from data that nobody asked for
+    /// its shape yet gets it here, where the fast path leaves that to the general one. Native
+    /// code would be left for each such map, as if a guess had failed.
     #[inline(always)]
     fn quick_getfield(&mut self, ctx: &mut NativeCtx, at: usize, w: Word) -> Option<()> {
         let proto = self.proto;
         let (slot, object) = self.two(w.a(), w.b())?;
-        let Value::Map(map) = object else {
+        let Value::Map(object) = object else {
             return None;
         };
-        let map = map.try_borrow().ok()?;
+        let map = object.try_borrow().ok()?;
         let site = proto.sites.get(at)?;
         // A map of the site's shape is a row: its field by the place.
-        let found = match shaped(&map, site) {
-            Some(i) => map.field(i)?,
-            None => {
-                let found = field_elsewhere(proto, at, &map, w.c())?;
-                ctx.ways = proto.ways.start();
-                found
-            }
+        if let Some(i) = shaped(&map, site) {
+            copy_into(slot, map.field(i)?);
+            return Some(());
+        }
+        let map = if map.shape() == shape::NONE && map.is_unasked() {
+            drop(map);
+            ask_for_shape(object);
+            object.try_borrow().ok()?
+        } else {
+            map
         };
+        let found = field_elsewhere(proto, at, &map, w.c())?;
+        ctx.ways = proto.ways.start();
         copy_into(slot, found);
         Some(())
     }
@@ -2581,6 +2588,10 @@ impl<'p> $Host<'_, '_, 'p> {
         let mut map = map.plain_mut()?;
         let site = proto.sites.get(at)?;
         let Some(i) = shaped(&map, site) else {
+            // One from data gets its shape, as in `quick_getfield`.
+            if map.shape() == shape::NONE {
+                map.read_by_name();
+            }
             let written = write_elsewhere(proto, at, &mut map, w.b(), value);
             ctx.ways = proto.ways.start();
             drop(map);

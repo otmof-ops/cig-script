@@ -78,6 +78,41 @@ Now the loop is a function (`scalars` in `reader.rs`). The functions for the rar
 
 In builds as they ship, a document of 300 people is read in 0.94 of the cycles, with 1.02 of the instructions. What falls is the time in which the processor has instructions and none that can begin: by a fifth. A program that reads, changes and writes that document takes 0.94 to 0.97, on two cores. Small objects take between 0.93 and 1.00, for the call that each of them needs now. A quick build shows nothing of all this, since it packs the large function another way.
 
+### 10. Short values are written by loops of their own
+
+(Since 31 December 2026.) To write a document of 300 people took 510 cycles a person: 210 for the two objects that a person is, 119 for the one float, 65 for a list of words, 60 for a text with three escapes, and 60 for all other values together. So most of the time went for something else than writing.
+
+- **There are bytes behind the text that are nobody's yet** (`out.rs`). A short piece is written as so many bytes at once, however many it has, and only the place where the text ends says how many they were. Behind a `Vec` each piece asked for room, was copied by as many bytes as it had, and said the new length. A long text has no more than 64 KB behind it that nobody asked for.
+- **Short values one after another go by a loop of their own,** one for the fields of a record and one for the items of a list (`plain_fields`, `plain_items`). It has the place in the text in a register. A field takes one look for room: 24 bytes for its key, as they are kept, and 40 for its value. Short is a text of up to 32 bytes, which are asked for special ones in two halves that overlap, any whole number, and most floats. The first value that isn't short ends the loop. Whoever has the map writes that one and goes on behind it. Where a list or another map comes next, the loop isn't asked at all.
+- **A map is looked at once.** Its keys and its values come from one look at its shape. And that the walk isn't inside of it already needs no search: the walk reads all that it is inside of, and a map says whether anybody reads it just now. Only then the walk looks through them.
+- **A float with up to three digits behind the point goes a short way** (`short_float`), if it has no more than twelve in front of it, and so it does for any text that a script makes of one. It's a whole number of thousandths, if that divided by a thousand gives the float again. Two numbers of so few digits never read back as the same float, so this is the shortest one, which is what everybody writes. Below ten thousand its digits and the point are one word, and that takes 24 cycles. Above it takes 41 to 54. The library's way takes 55 to 69, and a float with more digits pays 5 to 7 for having been asked.
+- **Sixteen bytes with an escape among them go byte by byte,** each as a table has it. The place of the next one is added up, and no jump hangs on where in a text the escapes lie.
+
+What the bytes behind the text hold is never part of it. They go when the writer does, whether it wrote the whole value or came to one that has no JSON.
+
+As they ship, by turns, medians of 12 runs on a performance core of an Intel Core Ultra 7:
+
+| what is written | cycles before | now | ratio | instructions |
+|---|---:|---:|---:|---:|
+| a document of 300 people | 145,757 | 112,588 | 0.77 | 0.80 |
+| the same, read and changed before | 434,601 | 395,699 | 0.91 | 0.94 |
+| a record of a number and a bool | 69 | 65 | 0.95 | 0.90 |
+| of two numbers | 79 | 72 | 0.92 | 0.88 |
+| of a number and a text of ten characters | 78 | 69 | 0.88 | 0.80 |
+| a text of twenty | 88 | 71 | 0.81 | 0.67 |
+| a text of twenty with three escapes | 116 | 114 | 0.99 | 0.93 |
+| a float | 141 | 94 | 0.67 | 0.76 |
+| another record of two | 128 | 115 | 0.90 | 0.92 |
+| a list of one number | 100 | 103 | 1.03 | 1.02 |
+| `"${x} EUR"` with a float like 12.99 | 245 | 192 | 0.78 | 0.88 |
+| `"${x}"` with one like 250000.0 | 219 | 161 | 0.74 | 0.88 |
+| `str(x)` of one like 31250.625 | 161 | 132 | 0.82 | 0.86 |
+| `"${x}"` with one of sixteen digits or more | 260 | 254 | 0.98 | 1.01 |
+
+Only a list with next to nothing in it takes longer, for the call of its loop. Where a whole document is written, half of the guesses that failed are gone, and nearly all loads that had to wait for a store.
+
+**A form before this one was a quarter faster in a quick build and 5% slower in what ships.** It put the last bytes of a text into memory in parts, and read them back as one word. Such a load waits until the parts are written, 1,400 times a pass. It ran as many instructions as before. What told was the processor's own count of those waits.
+
 ## What it gives
 
 The interpreter in builds as they ship, beside the one before, on a slow core of a hybrid x86-64 processor. Each number is a ratio of medians over five runs of each side by turns. It is of the parses alone: reading the texts and dropping the values.
@@ -127,6 +162,7 @@ A parse holds as much memory at its peak as before or less, 2 to 4 MB less for a
 - A million levels, right and wrong.
 - `chunk.rs`: every byte at every place, by the processor's instructions and by words. A text that ends where the memory ends, at every place among sixteen bytes.
 - 44 planted mistakes, each seen by a test.
+- Section 10: `serde_json` writes the same values, and every byte has to be the same. Each ASCII byte stands at every place of texts of up to 70 characters, two special ones wherever they lie around the ends of sixteen bytes, and characters of several bytes beside them. Short values of each length go behind keys of each length. Records of up to three times as many kinds as the writer keeps go through it a thousand at a time, and a list that is in itself on both sides of level 32. Of the floats there are all thousandths up to 20, the first and the last of each number of digits, others between them, and for each the two floats beside it, which have more digits and mustn't go the short way. Another 350 million went through a program written for that, 167 million of them the short way. 15 more planted mistakes, each seen by a test.
 
 ## What would undo it
 

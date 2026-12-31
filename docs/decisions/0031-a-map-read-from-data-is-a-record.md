@@ -28,6 +28,19 @@ A map asks once. One that's used as a dictionary, whose keys come and go, loses 
 
 On the general path, not the fast one. The fast paths leave a map that nobody has asked yet, and the general path gives it its shape and reads the field. After that the map is like any other. The VM's hot loop has no new test in it: the check sits in the function that is called when a site doesn't know a shape.
 
+**Machine code asks and goes on** (since 2026-12-31). It has the runtime read a field of a map whose shape it doesn't know. That took the fast path's way, so for a map that nobody had asked yet the answer was "not here". Machine code took that for a guess that had failed, and left. It did so once for every such map: for each line of a file that is read as JSON line by line, say. After 64 of them the way into the loop was closed for that run. The next build asked the same and lost again, and after that the function got no machine code any more. What a script printed was right all along, so no test that compares output could see it.
+
+The two functions that read and write a field for machine code give the map its shape themselves now. 500 lines, each parsed by itself, are gone over ten times, and all of that twenty times (`total` adds up one field if another is true):
+
+| steps of `total` | first run | second | third |
+|---|---:|---:|---:|
+| in machine code, before | 54,287 | 0 | 0 |
+| on the bytecode, before | 224,290 | 301,772 | 301,772 |
+| in machine code, now | 59,905 | 300,800 | 300,800 |
+| on the bytecode, now | 218,173 | 0 | 0 |
+
+(A first run waits for its machine code while it goes on as bytecode. The steps on the bytecode are counted by samples.) A later run takes 0.58 of the instructions and 0.70 of the cycles, parsing the 10,000 lines and all, in two builds made alike but not as they ship. A map that has a shape is asked nothing new.
+
 ### 3. What data may not do
 
 Whatever a script is fed, the tree stays small:
@@ -81,4 +94,4 @@ Parsing 2,000 rows with nested objects and 2,000 objects that differ, 400 times 
 
 - `shape.rs`: a map from data asks once, a copy asks for itself, a map that lost its shape goes without; a tree filled by data to its limits still takes a script's shapes.
 - `json.rs` and `csv.rs`: which objects are records from the start, and that the value read in one pass is the parsed document's.
-- `vm/tests.rs`: `a_field_of_data_is_looked_for_by_its_name_once` counts the lookups by name in a loop over parsed rows. There are three, one for each place in the code.
+- `vm/tests.rs`: `a_field_of_data_is_looked_for_by_its_name_once` counts the lookups by name in a loop over parsed rows. There are three, one for each place in the code. `native_code_asks_a_map_from_data_for_its_shape_and_goes_on` holds that a read, a write and a new field of a map from `json.parse` are done where machine code asks for them.

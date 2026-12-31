@@ -440,7 +440,7 @@ jobs:
     needs: [changes, reuse]
     if: needs.changes.outputs.code_changed == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
@@ -460,8 +460,14 @@ jobs:
           NIGHTLY: nightly-2026-12-22  # not `MIRI`: cargo-miri reads that as the path to its interpreter
         run: |
           rustup toolchain install "$NIGHTLY" --profile minimal --component miri --component rust-src
-          cargo "+$NIGHTLY" miri test --lib text::
-          MIRIFLAGS=-Zmiri-tree-borrows cargo "+$NIGHTLY" miri test --lib text::
+          cargo "+$NIGHTLY" miri setup
+          # Both models at a time, since each runs on one processor. One after the other they took
+          # nine minutes on a slow machine, and the job its limit.
+          cargo "+$NIGHTLY" miri test --lib text:: & first=$!
+          CARGO_TARGET_DIR=target/tree-borrows MIRIFLAGS=-Zmiri-tree-borrows \
+            cargo "+$NIGHTLY" miri test --lib text:: & second=$!
+          wait "$first"
+          wait "$second"
 
   # No hosted runner: a VM. It must not hold a merge back when the VM itself
   # misbehaves, so its failure is reported, not fatal; the log says.

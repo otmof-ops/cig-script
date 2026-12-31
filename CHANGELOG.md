@@ -33,6 +33,18 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **An internal error always ends with cig's report.** A panic that came while a value of some
+  tens of thousands of levels went took the whole process with it: a segmentation fault, and
+  no report. What a deep value leaves to be dropped later was dropped at the thread's end with
+  no such place left, one level inside the other, until the stack ended. It stays where it is
+  now. No script gets there without a fault of cig's own. **1.26.0 has this.**
+- **Machine code stays in a loop over records that were parsed one by one** (#388, decision
+  0031, section 2). A map out of `json.parse` gets its shape when a script first names one of
+  its fields. Where machine code read that field, it left for each such map. After 64 of them
+  the loop went on as bytecode, and from the script's second run on it had no machine code at
+  all. Now the map gets its shape there and then. In a script that goes over 500 parsed lines
+  again and again, the function that does it runs all of its steps in machine code from the
+  second run on, where it ran none. What it printed was right. No release has this.
 - **A loop that catches errors keeps nothing of the calls they came from** (#388, decision
   0029). Where a script called a function that it was handed, or gave one to `map`, and what
   that called raised an error, the function stayed in memory with all that it had captured,
@@ -148,11 +160,17 @@ the release does not publish without one (`tests/release_corpus.rs`,
   and compiled 0.41. Of ten everyday programs `sort` takes 0.66 of the cycles, and all of
   them 0.93 in the mean. What the function sees of the list, errors, `E506` and the step
   budget are what they were.
-- **`json.stringify` writes records in two thirds of the time** (#388, decision 0035, amended).
+- **`json.stringify` writes records in half of the time** (#388, decision 0035, amended).
   Most JSON is records with the same keys, one after another. cig put each key in quotes
   anew. Now it keeps the keys of a kind of record as they're written, from its second record
-  on, and it holds nothing while it walks the first 32 levels of a value. A document of 300
-  people takes 43 microseconds where it took 66. Not a byte of any output is another.
+  on, and it holds nothing while it walks the first 32 levels of a value. The plain values of
+  a record are written by one small loop, each together with its key. A document of 300
+  people takes 33 microseconds where it took 66. Not a byte of any output is another.
+- **Most floats become a text much sooner** (#388, decision 0035, section 10). A float with
+  up to three digits behind the point, like `12.99` or `250000.0`, is a whole number of
+  thousandths, and its digits are written straight from that. `str(x)`, `"${x} EUR"` and JSON
+  all go that way. A price in a text takes 0.78 of the cycles. The text is the one it always
+  was: checked for more than 160 million floats.
 - **A loop that hands a function to `map` gets better while it runs** (#388, decision 0017,
   amended). A run that lasts tries whether its native code is faster than its bytecode, and
   takes a better build when there is one. In a loop that has `map`, `filter`, `sort` or
