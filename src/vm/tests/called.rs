@@ -544,6 +544,82 @@ fn is_open(p: &Rc<Program>, func: usize) -> bool {
     p.functions.is_open(func)
 }
 
+/// Machine code runs on registers and records that stay where they are. A machine that the
+/// system has no such memory for runs the bytecode, and comes to the same.
+#[test]
+fn a_machine_whose_registers_can_not_stay_runs_the_bytecode() {
+    let ran = |has_no_room: bool| {
+        let (p, mut i) = (incs(50), interp());
+        super::super::ROOM_FOR.set(if has_no_room { 0 } else { usize::MAX });
+        let (end, (calls, _)) = counted(|| in_style(PLAIN, || run(&mut i, &p)));
+        super::super::ROOM_FOR.set(usize::MAX);
+        let stayed = i.vm_regs.iter().any(|kept| kept.stack.stay());
+        let why = p.native_unloaded().map(|why| why.to_string());
+        (end.expect("ran").repr(), i.steps(), calls, stayed, why)
+    };
+    let (with, without) = (ran(false), ran(true));
+    assert_eq!((&with.0, with.1), (&without.0, without.1));
+    assert!(with.2[0] >= 48 && with.3 && with.4.is_none(), "{with:?}");
+    assert_eq!((without.2, without.3), ([0; 3], false));
+    let why = "the system has no 171 MiB of addresses for the registers that native code runs on";
+    assert_eq!(without.4.as_deref(), Some(why));
+}
+
+/// Where the room is smaller than what a script may have, machine code makes as many calls as
+/// it has places for, and the VM the others. Where there's no room for those either it's an
+/// error like that of any value for which there's no memory, and a script can catch it.
+#[test]
+fn a_room_that_is_full_is_an_error_that_a_script_can_catch() {
+    let src = "pull deep(n) {\n  if n == 0 { snuff 0 }\n  snuff 1 + deep(n - 1)\n}\n\
+               try { exhale deep(2000) } ashtray e { exhale e.message }\n";
+    let ran = |places: usize| {
+        super::super::ROOM_FOR.set(places * layout::REGISTERS as usize);
+        let (said, (calls, _)) = called(src, PLAIN);
+        super::super::ROOM_FOR.set(usize::MAX);
+        (said, calls[0])
+    };
+    // Fewer places than calls, and room enough for the registers that they have.
+    for places in [3000, 80] {
+        let (said, calls) = ran(places);
+        assert_eq!(said, "2000\n", "{places} places");
+        assert!(calls > 0, "{places} places");
+    }
+    // And no room for those.
+    let (said, _) = ran(2);
+    let why = "the VM's registers would need more than there is memory for\n";
+    assert_eq!(said, why);
+}
+
+/// What a call is made with is written to its place before the call can be refused. So behind the
+/// last call that machine code may make there is a place for one more. And the first register
+/// behind the ones that a body takes is the VM's too: a function that's called by its value lies
+/// there.
+#[test]
+fn behind_the_last_call_there_is_room_for_what_the_next_is_made_with() {
+    // Fewer than bodies fit on the machine's own stack.
+    const PLACES: usize = 8;
+    let (p, mut i) = (incs(1), interp());
+    let place = layout::REGISTERS as usize;
+    super::super::ROOM_FOR.set(PLACES * place);
+    let mut m = super::super::Machine::<super::super::Bodied>::start(&mut i, false);
+    let mut calls_from = |end: usize| {
+        let most = m.room_for_calls(&p, end)?;
+        assert!(m.stack.len() > end, "{end}");
+        Some(most - m.frames.len())
+    };
+    for (end, calls) in [
+        (0, Some(PLACES - 1)),
+        (1, Some(PLACES - 2)),
+        (place, Some(PLACES - 2)),
+        ((PLACES - 2) * place, Some(1)),
+        ((PLACES - 1) * place, Some(0)),
+        ((PLACES - 1) * place + 1, None),
+    ] {
+        assert_eq!(calls_from(end), calls, "{end}");
+    }
+    super::super::ROOM_FOR.set(usize::MAX);
+}
+
 #[test]
 fn a_function_whose_guesses_keep_failing_is_the_vms_to_call_again() {
     // Every instruction of `inc`'s that is no step and no return is a guess that

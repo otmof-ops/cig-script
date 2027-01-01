@@ -718,17 +718,18 @@ def made_rows(machine="x86-64 test", session="s1", passes=11, dry=False, slower=
 
 
 class Boards(Case):
-    def files(self, rows, name="rows", gaps=None, least=None, spent="", about=()):
+    def files(self, rows, name="rows", gaps=None, least=None, spent="", about=(), objected=None):
         folder = self.folder(name)
         path = self.write(os.path.join(folder, "rows", "made.jsonl"), "".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
         holdout = self.write(os.path.join(folder, "holdout.toml"), 'seed = 1\n[[draw]]\nnumber = 1\nnames = ["t/alpha", "t/beta"]\nheld = ["t/beta"]\n' + spent)
         gaps = self.write(os.path.join(folder, "gaps.toml"), gaps) if gaps else os.path.join(folder, "none.toml")
-        made = board.make([os.path.dirname(path)], os.path.join(folder, "out"), holdout, gaps, least, about)
+        objected = self.write(os.path.join(folder, "objections.toml"), objected) if objected else os.path.join(folder, "none.toml")
+        made = board.make([os.path.dirname(path)], os.path.join(folder, "out"), holdout, gaps, least, about, objected)
         mine = {}
         for full in made:
             with open(full, encoding="utf-8", newline="") as f:
                 mine[os.path.relpath(full, os.path.join(folder, "out"))] = f.read()
-        theirs = check_board.three([os.path.dirname(path)], holdout, gaps, least, about)
+        theirs = check_board.three([os.path.dirname(path)], holdout, gaps, least, about, objected)
         return mine, theirs
 
     def cells(self, text):
@@ -754,6 +755,7 @@ class Boards(Case):
         self.assertEqual(c[(x, "alpha", "cig", "compiled", "first")]["verdict"], "shown")     # judged on "time, compiled" alone
         self.assertEqual(c[(x, "alpha", "cig", "run", "second")]["verdict"], "shown")
         self.assertEqual(c[(x, "alpha", "cig", "run", "energy")]["verdict"], "not readable")
+        self.assertIn("energy: measured privately, on a machine that lets us read it.", mine["docs/field/BOARD.md"])
         self.assertEqual(c[(x, "alpha", "cig", "run", "instructions")]["verdict"], "not readable")
         self.assertEqual((c[(x, "alpha", "cig", "run", "build_time")]["verdict"], c[(x, "alpha", "cig", "run", "build_time")]["judged"]),
                          ("no reading", "no"), "nobody builds a script, so nobody is judged on it")
@@ -786,6 +788,73 @@ class Boards(Case):
         first_gap = gaps.split("|---|---|---|---|---|---|---|---|---|\n")[1].split("\n")[0]
         self.assertIn("| 1 | aarch64 test | cig run | t/alpha | time, first run | 249.", first_gap)   # the largest ratio leads
         self.assertIn("| 249.255 | 248.759 to 249.754 | luajit jit |", first_gap)
+
+    def test_an_objection_marks_its_cells_until_it_is_settled(self):
+        one = ('[[objection]]\nabout = "luajit jit/t/alpha"\ndimension = "first"\nby = "A | B"\non = 2027-01-15\n'
+               'says = """it isn\'t\n  given its flag"""\nwhere = "https://example.org/12"\n')
+        two = '[[objection]]\nabout = "cig run/t/gamma"\nby = "C"\non = "2027-01-16"\nsays = "the port sorts twice"\n'
+        mine, theirs = self.files(made_rows(), objected=one + two)
+        self.assertEqual(mine, theirs)
+        page, gaps = mine["docs/field/BOARD.md"], mine["docs/field/GAPS.md"]
+        table = self.table_with(page, "`cig run`")
+        marked = {(program, side) for program, cells in table.items() for side, text in cells.items() if text.endswith(" ?")}
+        self.assertEqual({side for program, side in marked if program == "t/alpha"}, {"time, first run (`cig run`)"},
+                         "the side that this cell is held against, in this dimension alone")
+        self.assertEqual({side for program, side in marked if program == "t/gamma +"},
+                         {side for side, text in table["t/gamma +"].items() if "`cig run`" in side and text}, "every cell of this side")
+        self.assertEqual({program for program, _ in marked}, {"t/alpha", "t/gamma +"})
+        self.assertIn("| t/gamma + | time, first run ? | 1.030", gaps)
+        self.assertIn("**Somebody objects.** 2 of the objections at the end of this page are not settled.", page)
+        self.assertIn("| 1 | 2027-01-15 | luajit jit/t/alpha, time, first run | A \\| B | it isn't given its flag ([more](https://example.org/12)) | open |  |", page)
+        settled = one + 'settled = 2027-01-20\noutcome = "right: it has the flag now"\n'
+        mine, theirs = self.files(made_rows(), "settled", objected=settled)
+        self.assertEqual(mine, theirs)
+        page = mine["docs/field/BOARD.md"]
+        self.assertNotIn(" ? |", page + mine["docs/field/GAPS.md"])
+        self.assertNotIn("Somebody objects", page)
+        self.assertIn("| 2027-01-20 | right: it has the flag now |", page)
+        self.assertIn("Nobody has objected to anything yet.", self.files(made_rows(), "nobody")[0]["docs/field/BOARD.md"])
+        # A whole language, whatever the program: its cells and those that it's the best rival of, sizes too.
+        mine, theirs = self.files(made_rows(), "language", about=["luajit"], objected='[[objection]]\nabout = "lua"\nby = "D"\non = "2027-01-17"\nsays = "an old release"\n')
+        self.assertEqual(mine, theirs)
+        self.assertIn("lua default: 1000000 | 2.000 | behind ? |", mine["docs/field/BOARD.md"])
+        with self.assertRaisesRegex(SystemExit, "objection 1 has no says"):
+            self.files(made_rows(), "silent", objected='[[objection]]\nabout = "lua"\nby = "D"\non = "2027-01-17"\n')
+        with self.assertRaisesRegex(SystemExit, "objection 1 has no outcome"):
+            self.files(made_rows(), "unsaid", objected=two + 'settled = "2027-01-18"\n')
+        with self.assertRaisesRegex(SystemExit, "no such dimension"):
+            self.files(made_rows(), "unknown", objected=two + 'dimension = "speed"\n')
+
+    def table_with(self, page, column):
+        """The first table with such a column: program -> column -> text."""
+        lines = page.splitlines()
+        at = next(n for n, line in enumerate(lines) if line.startswith("| program | ") and column in line)
+        split = lambda line: [text.strip() for text in line.strip("|").split("|")]
+        heads, rows = split(lines[at])[1:], itertools.takewhile(lambda line: line.startswith("| "), lines[at + 2:])
+        return {name: dict(zip(heads, texts)) for name, *texts in map(split, rows)}
+
+    def test_one_program_measured_again_is_held_against_the_boards_rows(self):
+        sides = ["cig run", "luajit"]
+        old = field.beside(made_rows(), sides, "t", "alpha")
+        self.assertEqual(old[("x86-64 test", "cig run", "luajit jit", "first")], ("0.501", "0.499", "0.504", 11, 11))
+        self.assertNotIn(("x86-64 test", "cig run", "luajit jit", "size_runtime"), old, "a program alone")
+        text, apart = field.told_again(old, field.beside(made_rows(session="s2"), sides, "t", "alpha"), "t", "alpha")
+        self.assertEqual(apart, 0, text)
+        self.assertNotIn("don't agree\n", text)
+        self.assertIn("t/alpha, cig run over luajit jit on x86-64 test: under 1.000 cig run is the smaller", text)
+        slow = field.beside(made_rows(session="s2", slower="alpha"), sides, "t", "alpha")
+        text, apart = field.told_again(old, slow, "t", "alpha")
+        self.assertEqual(apart, 2, text)                        # the first run and the second one
+        first = next(line for line in text.splitlines() if "time, first run " in line)
+        self.assertRegex(first, r"0\.501 \(0\.499 to 0\.504\) +249\.\d+ \(.*\)   they don't agree$")
+        # Another class of machine: said, and held against the board's only one.
+        text, _ = field.told_again(old, field.beside(made_rows("laptop", "s3"), sides, "t", "alpha"), "t", "alpha")
+        self.assertIn("the board (x86-64 test)", text)
+        text, apart = field.told_again({}, slow, "t", "alpha")
+        self.assertIn("No reading of the board's can be held against these", text)
+        # Seven values aren't enough for a verdict, so they agree with nothing and differ from nothing.
+        text, apart = field.told_again(old, field.beside(made_rows(session="s4", passes=5), sides, "t", "alpha"), "t", "alpha")
+        self.assertIn("too few values: 5 and 5", text)
 
     def test_a_board_is_about_any_side(self):
         rows, x, csv_file, page = made_rows(), "x86-64 test", "data/field/board.csv", "docs/field/BOARD.md"
@@ -909,6 +978,7 @@ class Boards(Case):
         self.assertEqual({r["dry"] for r in c.values()}, {"yes"})
         self.assertEqual(c[("x86-64 test", "alpha", "cig", "run", "first")]["verdict"], "ahead")     # 7 values a side are enough
         self.assertEqual(c[("x86-64 test", "alpha", "cig", "run", "energy")]["verdict"], "shown")   # it says what time says
+        self.assertIn("energy: read.", mine["docs/field/BOARD.md"])
 
     def test_builds_are_judged_where_each_holds_one_program(self):
         # Rows of before 30 December 2026: a build says nothing of what it holds, and is shown.
@@ -1272,6 +1342,27 @@ class Runner(Case):
                               "--holdout", holdout, "--against", out], capture_output=True, text=True)
         self.assertEqual(got.returncode, 1)
         self.assertIn("BOARD.md is not what the rows give", got.stdout)
+
+    @unittest.skipUnless(shutil.which("cc") or shutil.which("gcc"), "the launcher needs a C compiler")
+    def test_anybody_can_run_one_cell_again(self):
+        base, root, _ = self.a_field_of_shell_scripts()
+        quick = ["--dry", "--passes", "7", "--rounds", "6", "--machine", "test machine"]
+        status, said = run_field(*base, "again", "made/good", "cig run", "shell", *quick, "--session", "once")
+        self.assertEqual(status, 0, said)
+        self.assertIn("made/good, cig run over shell default on test machine: under 1.000 cig run is the smaller", said)
+        self.assertIn("No reading of the board's can be held against these", said)
+        with open(os.path.join(root, "run", "again", "once.jsonl"), encoding="utf-8") as f:
+            rows = [json.loads(line) for line in f]
+        firsts = [(r["language"], r["pass"]) for r in rows if r["part"] == "time" and r["reading"] == "first" and not r.get("again")]
+        self.assertEqual(sorted(firsts), sorted((side, p) for side in ("cig", "shell") for p in range(1, 8)), "nobody is out after a look")
+        self.assertFalse(os.path.exists(os.path.join(root, "run", "rows", "once.jsonl")), "a board isn't made of these")
+        status, said = run_field(*base, "again", "good", "shell", "cig", *quick, "--session", "twice", "--rows", os.path.join(root, "run", "again", "once.jsonl"))
+        self.assertEqual(status, 0, said)
+        self.assertRegex(said, r"\d+ readings can be held against the board's, and \d+ of them don't agree\.")
+        for words, why in ((["good", "cig run"], "two sides or more"), (["nothing", "cig", "shell"], "no program"), (["good", "cig", "cobol"], "no language `cobol`")):
+            status, said = run_field(*base, "again", *words, *quick)
+            self.assertEqual(status, 2, said)
+            self.assertIn(why, said)
 
     @unittest.skipUnless(shutil.which("cc") or shutil.which("gcc"), "the launcher needs a C compiler")
     def test_a_side_that_is_wrong_at_the_short_job_alone_is_not_measured(self):
