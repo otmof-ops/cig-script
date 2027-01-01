@@ -16,6 +16,8 @@ installed as a normal user, started, measured and put on the board by one comman
     check     every program of every side against the output its suite expects (measure.py)
     measure   the passes: both clocks, memory, counters, energy; rows into run/rows/ (measure.py)
     board     board.csv, BOARD.md and GAPS.md from the rows, then held to check_board.py byte for byte
+    again     one program of some sides once more, and whether it says what a board's rows say:
+              field.py again awfy/Bounce "node jit" python --rows FOLDER
     programs  the names of the programs (--json: as a list)
     holdout   the hold-out draw of holdout.toml made again and compared; --draw adds new programs,
               --spent WHY marks what is held out as worked on
@@ -1182,11 +1184,11 @@ def board_files(a, field):
     out = os.path.abspath(a.out or os.path.join(HERE, "..", ".."))
     if a.about:                             # beside the makers' own, never in its place
         out = os.path.join(out, "about", "-".join(name.replace(" ", "-") for name in a.about))
-    made = board.make(rows, out, a.holdout, a.gaps, a.least, a.about)
+    made = board.make(rows, out, a.holdout, a.gaps, a.least, a.about, a.objections)
     again = tempfile.mkdtemp(prefix="check-board-", dir=field.tmp)
     try:
         cmd = [sys.executable, os.path.join(HERE, "check_board.py"), "--out", again, "--holdout", a.holdout,
-               "--gaps", a.gaps, *(["--least", str(a.least)] if a.least else []), *(f"--about={name}" for name in a.about), "--rows", *rows]
+               "--gaps", a.gaps, "--objections", a.objections, *(["--least", str(a.least)] if a.least else []), *(f"--about={name}" for name in a.about), "--rows", *rows]
         got = subprocess.run(cmd, capture_output=True, text=True)
         if got.returncode != 0:
             raise Refuse(f"check_board.py did not make the board: {got.stderr.strip()[-600:]}")
@@ -1209,6 +1211,88 @@ def board_files(a, field):
         shutil.rmtree(again, ignore_errors=True)
 
 
+def beside(rows, sides, suite, program):
+    """What some rows say about one program: (machine class, side, other side, dimension) -> (its ratio, the ends of the interval)
+    of the first side over each other one, by the board's own rules. A side is a language, with a mode or with all of them."""
+    import board
+    b = board.Board(rows, (set(), []), {}, None)
+    found, out = {}, {}
+    for (machine, s, p, language, mode, dim), values in b.values.items():
+        if (s, p) == (suite, program) and board.RULE[dim] in ("gate", "startup", "builds", "exact"):
+            found[(machine, language, mode, dim)] = values
+    whose = [sorted({k[1:3] for k in found if side in (k[1], f"{k[1]} {k[2]}")}) for side in sides]
+    for machine in sorted({k[0] for k in found}):
+        for own in whose[0]:
+            for other in (o for those in whose[1:] for o in those if o != own):
+                for dim in board.ORDER:
+                    mine, theirs = found.get((machine, *own, dim)), found.get((machine, *other, dim))
+                    if mine and theirs and board.median(theirs) > 0:
+                        ratio = board.thousandths(board.median(mine), board.median(theirs))
+                        low = high = ratio                      # a size is what it is
+                        if board.RULE[dim] != "exact":
+                            _, low, high = board.judge(mine, theirs, "gate", b.least)
+                        out[(machine, " ".join(own), " ".join(other), dim)] = (ratio, low, high, len(mine), len(theirs))
+    return out
+
+
+def told_again(old, new, suite, program):
+    """The two beside each other, as text, and how many readings don't agree: whose intervals don't touch."""
+    import board
+    lines, apart, both = [], 0, 0
+    text = lambda x: "-" if x is None else x[0] + (f" ({x[1]} to {x[2]})" if x[1] else f" (too few values: {x[3]} and {x[4]})")
+    machines = sorted({k[0] for k in old})
+    for machine, own, other in dict.fromkeys(k[:3] for k in new):
+        there = machine if machine in machines else machines[0] if len(machines) == 1 else None
+        lines += ["", f"{suite}/{program}, {own} over {other} on {machine}: under 1.000 {own} is the smaller",
+                  f"  {'':34} {'the board' + (f' ({there})' if there and there != machine else ''):28} now"]
+        for dim in board.ORDER:
+            now, then = new.get((machine, own, other, dim)), old.get((there, own, other, dim))
+            if now is None:
+                continue
+            word = ""
+            if then and then[1] and now[1]:
+                both += 1
+                touch = float(then[1]) <= float(now[2]) and float(now[1]) <= float(then[2])
+                apart += not touch
+                word = "" if touch else "   they don't agree"
+            lines.append(f"  {board.TITLE[dim]:34} {text(then):28} {text(now)}{word}".rstrip())
+    lines += ["", f"{both} readings can be held against the board's, and {apart} of them don't agree." if both else
+              "No reading of the board's can be held against these: its rows don't have this program of these sides, or too few values."]
+    return "\n".join(lines).strip("\n"), apart
+
+
+def again(field, suites, a):
+    """One program of some sides measured once more, by whoever doubts what a board says of it."""
+    import board
+    import measure
+    found = named(suites, a.program)
+    if len(found) != 1:
+        raise Refuse(f"`{a.program}` is {len(found)} programs: name one, such as awfy/Bounce")
+    suite, program = found[0]
+    sides, a.language = a.language, list(dict.fromkeys(side.partition(" ")[0] for side in a.language))
+    if len(sides) < 2:
+        raise Refuse("name two sides or more: what a board says is one side over another")
+    for name in field.names(a.language):
+        if not field.installed(name) and not build(field, field.owner(name)):
+            raise Refuse(f"{name} can't be had on this machine")
+    suite_source(field, suites[suite])
+    # Every side goes through every pass: nobody is out of the running where two are held against each other.
+    a.only, a.rows_in, a.size, a.look = f"{suite}/{program}", "again", "full", 0
+    a.session = a.session or f"{program.lower()}-{datetime.datetime.now(datetime.timezone.utc):%Y%m%dT%H%M%SZ}"
+    status = measure.run(field, suites, a, ["check", "measure"])
+    path = os.path.join(field.root, "run", a.rows_in, a.session + ".jsonl")
+    new = beside(board.load([path]), sides, suite, program)
+    if status or not new:
+        say(f"again: there is nothing to hold against the board (see above); the rows are {path}")
+        return status or 1
+    rows = a.rows or [r for r in [os.path.join(field.root, "run", "rows")] if os.path.isdir(r)]
+    text, apart = told_again(beside(board.load(rows), sides, suite, program) if rows else {}, new, suite, program)
+    say(f"{text}\nThe rows: {path}")
+    if apart:
+        say("If the board is wrong there, say so: README.md, \"If something here is wrong\".")
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
@@ -1221,10 +1305,13 @@ def main(argv=None):
     ap.add_argument("--programs", action="append", default=[], metavar="DIR",
                     help="a further folder with a suite.toml; its programs join the suite of the same name (repeatable)")
     sub = ap.add_subparsers(dest="command", required=True)
-    for word in ("list", "fetch", "verify", "build", "modes", "sizes", "clean", "check", "measure", "limits", "board", "programs", "holdout", "all"):
+    for word in ("list", "fetch", "verify", "build", "modes", "sizes", "clean", "check", "measure", "limits", "board", "programs", "holdout", "all", "again"):
         p = sub.add_parser(word)
+        if word == "again":
+            p.add_argument("program", help="one program, by name or suite/name")
+            p.add_argument("--rows", nargs="+", help="the board's rows, files or folders (default: <field>/run/rows)")
         if word not in ("board", "programs", "holdout"):
-            p.add_argument("language", nargs="*")
+            p.add_argument("language", nargs="*" if word != "again" else "+", metavar="SIDE" if word == "again" else "LANGUAGE")
         if word in ("build", "all"):
             p.add_argument("--force", action="store_true", help="build again; the old install comes back if it fails")
             p.add_argument("--keep", action="store_true", help="keep the build folder")
@@ -1240,6 +1327,7 @@ def main(argv=None):
         if word in ("check", "measure", "limits", "all"):
             p.add_argument("--only", help="programs, by name or suite/name, with commas")
             p.add_argument("--size", choices=("small", "full"), default="small" if word == "check" else "full")
+        if word in ("check", "measure", "limits", "all", "again"):
             p.add_argument("--machine", default=os.environ.get("CIG_FIELD_MACHINE"),
                            help="the machine's class, such as `x86-64 laptop`: never its name (CIG_FIELD_MACHINE)")
             p.add_argument("--session", help="the rows' file name; an old name goes on after its last pass")
@@ -1271,6 +1359,7 @@ def main(argv=None):
             p.add_argument("--rows", nargs="+", help="files or folders of rows (default: <field>/run/rows)")
             p.add_argument("--out", help="where data/field and docs/field are written (default: the repository)")
             p.add_argument("--gaps", default=os.path.join(HERE, "gaps.toml"))
+            p.add_argument("--objections", default=os.path.join(HERE, "objections.toml"))
             p.add_argument("--least", type=int, help="values a side a verdict needs (11; 5 in a dry run)")
             p.add_argument("--about", action="append", default=[], metavar="SIDE",
                            help="a board about this side (`node`, or `\"node jit\"`; several times for several) and not about the makers' own: "
@@ -1292,6 +1381,8 @@ def main(argv=None):
             found = [f"{s}/{p}" for s, p in named(load_suites(args.programs), args.only)]
             say(json.dumps(found) if args.json else "\n".join(found))
             return 0
+        if args.command == "again":
+            return again(field, load_suites(args.programs), args)
         names = field.names(args.language)
         if args.command == "list":
             return 0 if listing(field, names) else 1
