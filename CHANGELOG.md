@@ -33,6 +33,12 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A program that has just outgrown the first 4 MB of its heap holds 2 MB less** (#388, decision
+  0055). In the static builds those are in small pages, and what comes behind them was in huge ones
+  of 2 MB. The allocator takes half a megabyte of addresses for each size of block from 8 to 64 KB,
+  so a program with blocks of nine sizes had a huge page for the ninth, however little it held.
+  Now the first 2 MB behind them go by what begins them. Five of the ten everyday programs hold 2 MB
+  less of their 9 to 12, and none of those takes longer.
 - **Functions call each other for less in machine code** (#388, decision 0053). A call hands over
   what the caller has in registers, and the registers and records of a run lie where they stay
   until it's over, so nobody asks where they are. cig reserves up to 171 MiB of addresses for
