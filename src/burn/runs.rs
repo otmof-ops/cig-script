@@ -164,8 +164,10 @@ impl RunRecord {
         salt.update(std::process::id().to_le_bytes());
         salt.update(script.to_string_lossy().as_bytes());
         let salt = hex::encode(salt.finalize());
+        // Joined, as `Config::get` joins its names: every run begins here.
+        let day = now.format("%Y%m%dT%H%M%S").to_string();
         Self {
-            id: format!("{}-{}", now.format("%Y%m%dT%H%M%S"), &salt[..6]),
+            id: [&day, "-", &salt[..6]].concat(),
             format: RECORD_FORMAT,
             version: crate::VERSION.to_string(),
             script: script.to_string_lossy().to_string(),
@@ -491,14 +493,14 @@ pub(crate) fn process_identity(pid: u32) -> Option<(String, String)> {
         // in pieces of 32 bytes, 64, 128.
         use std::io::Read as _;
         let mut stat = String::with_capacity(1024);
-        let file = fs::File::open(format!("/proc/{pid}/stat")).ok()?;
+        let file = fs::File::open(["/proc/", &pid.to_string(), "/stat"].concat()).ok()?;
         file.take(1 << 16).read_to_string(&mut stat).ok()?;
         // The name stands in parentheses, and may itself hold parentheses,
         // spaces and line ends; field 22 (starttime) comes after it.
         let (before, after) = stat.rsplit_once(')')?;
         let name = before.split_once('(')?.1.trim().to_string();
         let started = after.split_whitespace().nth(19)?;
-        Some((name, format!("ticks:{started}")))
+        Some((name, ["ticks:", started].concat()))
     }
     #[cfg(all(unix, not(target_os = "linux")))]
     {
