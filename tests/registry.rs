@@ -30,11 +30,13 @@ const TAGS: &[&str] = &[
     "compiler",
 ];
 
-/// Every `Eddd` and `Edddd` token in the Rust sources, comments stripped.
+/// Every `Eddd` and `Edddd` token in the Rust sources, comments stripped: cig's own, and those of the
+/// crate that says an error before cig could (`E811`).
 fn emitted_codes() -> BTreeSet<String> {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let folders = ["src", "crates/cig-cold/src"].map(|folder| root.join(folder));
     let mut out = BTreeSet::new();
-    for entry in walkdir::WalkDir::new(&src) {
+    for entry in folders.iter().flat_map(walkdir::WalkDir::new) {
         let entry = entry.unwrap();
         if entry.path().extension().is_none_or(|e| e != "rs") {
             continue;

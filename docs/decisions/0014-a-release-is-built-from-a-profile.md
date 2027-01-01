@@ -41,6 +41,8 @@ What a linker may merge is apart from that: numbers, and texts that end in a zer
 
 **The names of its functions are packed** (the same day). A crash report says which function it was, so a release keeps its names. The linker's table of them is 2.5 MB, a seventh of cig and of every program made with it. `scripts/pack_names.py` puts them into a section of the file that's never loaded, 15,521 names in 188 KB, and `src/crash/names.rs` reads that when cig has crashed. The loaded parts are held to be the same, byte for byte.
 
+**What was counted and never ran is packed** (the same day): [decision 0059](0059-what-no-run-of-the-training-comes-to-is-packed.md). It's the last step of a release's build, and the training has three scripts more for it, in `scripts/training`.
+
 Without `CIG_COMPILER` a build from this script is what it was.
 
 ## What was measured

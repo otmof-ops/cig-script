@@ -41,6 +41,23 @@ the release does not publish without one (`tests/release_corpus.rs`,
   reads them. Over 49 programs the peak is 0.60 of what it was and the cycles 0.96: Sieve of Are We
   Fast Yet holds 2.2 MB and had 4.5. A start of `cig run` holds 1.2 MB and had 1.7. That goes for the
   static releases for Linux, on x86-64 and on 64-bit ARM.
+- **cig is 10.8 MB, and was 15.8** (#388, decision 0059). So is every program that `cigcompile build`
+  makes. Half of a release's code is for what hardly any run does, and the scripts that a release is
+  trained on never ran it. That part is packed in the file now, and the tables that are read when
+  something panics. They keep their addresses, and a block of 64 KB comes out when a run first comes
+  there, which costs 120 microseconds. A start never does. No page can ever be written and run. Where a
+  system lets nothing run that a program has written, cig says so (`E811`). That goes for the
+  static releases for Linux; on ARM cig is 9.9 MB for 13.8. A build of one's own packs
+  nothing.
+- **A release is trained with scripts that change files** (#388, decision 0059). Nothing in the
+  training ever wrote over a file that was there, put a failed run back, or was longer than 273
+  lines, so what cig does then was compiled as if it never ran. `scripts/training` has three scripts
+  for that.
+- **What was relocated can't be written any more in a static cig** (#388, decision 0059). 277 KB of
+  pointers, tables of functions among them, could be written as long as cig ran, in the static
+  releases for Linux and in every compiled program. Their headers ask that they can't (RELRO), and
+  `cigcompile audit` reads it there, but on musl nobody did it. cig does it itself now, before
+  anything else runs.
 - **cig is 2.3 MB smaller, and so is every compiled program** (#388, decision 0014). The linker's
   table of the names of cig's functions was a seventh of the file. They're there for crash reports,
   and a release on Linux has them packed now: 0.19 MB, in a section that's never loaded and that a
