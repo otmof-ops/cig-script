@@ -588,11 +588,43 @@ fn a_loop_that_runs_again_writes_its_snapshot_over_its_last_one() {
     }
 }
 
+/// Whoever compiles a loop goes by the list for how its items lie, and can't know whether the loop walks a
+/// copy. So the copy of a list of numbers has them as such, whichever way the loop begins, and that of
+/// a list of values has values. A walk writes over the numbers of the one before it.
+#[test]
+fn the_copy_that_a_loop_walks_lies_as_its_list_does() {
+    let (prog, d) = start_walk();
+    let proto = prog.funcs.get(0).expect("loaded");
+    let numbers = |many: usize| Value::list(vec![Value::Int(4); many]);
+    for (had, now, is_kept) in [
+        (3, 2, true),
+        (40, 1, true),
+        (2, 40, false),
+        (ROOM_KEPT * 8, ROOM_KEPT, true),
+        (ROOM_KEPT * 100, 3, false),
+    ] {
+        let mut w: Box<Window> = Box::new(std::array::from_fn(|_| Value::Null));
+        (w[0], w[1]) = (numbers(now), numbers(had));
+        let was = List::address(&list_of_value(&w[1]));
+        assert_eq!(second_tier(&mut *w, proto, &d), Some(1));
+        let (copy, list) = (list_of_value(&w[1]), list_of_value(&w[0]));
+        assert!(copy.has_numbers() && !List::ptr_eq(&copy, &list));
+        assert_eq!((copy.len(), w[2].repr().as_str()), (now, "0"));
+        assert_eq!(List::address(&copy) == was, is_kept, "{now} over {had}");
+    }
+    // The general way does the same.
+    let src = "roll all = []\nfor list in [[1, 2], [0.5], [true], [\"a\", 1]] {\n  for x in list {\n    if all.len() < 9 { list.push(x) }\n    all.push(x)\n  }\n}\nexhale all\n";
+    assert_eq!(
+        script_agrees_under_bodies(src, 0),
+        "[1, 2, 0.5, true, \"a\", 1]\n"
+    );
+}
+
 #[test]
 fn a_loops_list_gives_back_the_room_of_a_walk_far_longer_than_this_one() {
     let (prog, d) = start_walk();
     let proto = prog.funcs.get(0).expect("loaded");
-    let ints = |n: usize| Value::list(vec![Value::Int(1); n]);
+    let texts = |n: usize| Value::list(vec![Value::str("t"); n]);
     // The room the list had, what is walked now, and the room it has
     // after: all it had where the walk fills an eighth of it or where it
     // is little, and no more than is kept otherwise.
@@ -606,7 +638,7 @@ fn a_loops_list_gives_back_the_room_of_a_walk_far_longer_than_this_one() {
         (40, 1, 40),
     ] {
         let mut w: Box<Window> = Box::new(std::array::from_fn(|_| Value::Null));
-        (w[0], w[1]) = (ints(now), ints(had));
+        (w[0], w[1]) = (texts(now), texts(had));
         let was = List::address(&list_of_value(&w[1]));
         assert_eq!(second_tier(&mut *w, proto, &d), Some(1));
         let kept = list_of_value(&w[1]);
@@ -619,7 +651,7 @@ fn a_loops_list_gives_back_the_room_of_a_walk_far_longer_than_this_one() {
     m.insert("k".to_string(), Value::Int(1));
     for source in [Value::str("ab"), Value::str("\u{e9}b"), Value::map(m)] {
         let mut w: Box<Window> = Box::new(std::array::from_fn(|_| Value::Null));
-        (w[0], w[1]) = (source, ints(ROOM_KEPT * 100));
+        (w[0], w[1]) = (source, texts(ROOM_KEPT * 100));
         assert_eq!(second_tier(&mut *w, proto, &d), Some(1));
         assert_eq!(list_of_value(&w[1]).borrow().capacity(), ROOM_KEPT);
     }

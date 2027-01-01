@@ -11,7 +11,7 @@ use crate::held::New;
 use crate::shape::{Entries, Key, Named, NONE};
 use crate::syntax::ast::*;
 use crate::syntax::span::Span;
-use crate::value::{AList, FnBody, FnCode, Function, Text, Value, Walked};
+use crate::value::{AList, FnBody, FnCode, Function, List, Text, Value, Walked};
 use crate::vm::{Makes, Walk};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -676,7 +676,7 @@ impl Interp {
                 for item in items {
                     out.push(self.eval(item, env)?);
                 }
-                Ok(Value::List(out.into()))
+                Ok(Value::List(List::made(out)))
             }
             ExprKind::Map(entries) => {
                 let mut map = Entries::of_literal(entries.len());
@@ -852,19 +852,16 @@ impl Interp {
     #[inline(never)]
     pub(crate) fn index(&mut self, obj: Value, idx: Value, span: Span, idx_span: Span) -> Eval {
         match (&obj, &idx) {
-            (Value::List(list), Value::Int(i)) => {
-                let list = list.borrow();
-                normalize_index(*i, list.len())
-                    .map(|p| list[p].clone())
-                    .ok_or_else(|| {
-                        runtime(format!(
-                            "index {i} is out of range for a list of {}",
-                            list.len()
-                        ))
-                        .code("E504")
-                        .at(span)
-                    })
-            }
+            (Value::List(list), Value::Int(i)) => normalize_index(*i, list.len())
+                .and_then(|p| list.item(p))
+                .ok_or_else(|| {
+                    runtime(format!(
+                        "index {i} is out of range for a list of {}",
+                        list.len()
+                    ))
+                    .code("E504")
+                    .at(span)
+                }),
             (Value::Str(s), Value::Int(i)) => char_at(s, *i).ok_or_else(|| {
                 let count = Text::characters(s);
                 runtime(format!(
@@ -898,7 +895,7 @@ impl Interp {
 
     pub(crate) fn iterate(&mut self, v: Value, span: Span) -> Result<Vec<Value>, Diagnostic> {
         match v {
-            Value::List(l) => Ok(l.borrow().to_vec()),
+            Value::List(l) => Ok(l.copied()),
             Value::Map(m) => {
                 let mut keys = Vec::new();
                 keys_into(&m.borrow(), &mut keys);
@@ -1405,9 +1402,8 @@ pub(crate) fn stored_at(
 ) -> Result<Value, Diagnostic> {
     match (obj, idx) {
         (Value::List(list), Value::Int(i)) => {
-            let list = list.borrow();
             let pos = list_slot(*i, list.len(), span)?;
-            Ok(list[pos].clone())
+            Ok(list.item(pos).unwrap_or(Value::Null))
         }
         (Value::Map(map), Value::Str(key)) => map.borrow().get(key).cloned().ok_or_else(|| {
             runtime(format!("map has no key `{key}`"))
@@ -1429,9 +1425,10 @@ pub(crate) fn set_index(
 ) -> Result<(), Diagnostic> {
     match (obj, idx) {
         (Value::List(list), Value::Int(i)) => {
-            let mut list = list.borrow_mut();
             let pos = list_slot(*i, list.len(), span)?;
-            list[pos] = new;
+            if !list.put_item(pos, &new) {
+                list.borrow_mut()[pos] = new;
+            }
             Ok(())
         }
         (Value::Map(map), Value::Str(key)) => {

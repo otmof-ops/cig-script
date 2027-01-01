@@ -187,6 +187,10 @@ pub fn agrees<T>(null: &T, yes: &T, int: (&T, i64), float: (&T, f64)) -> bool {
 /// Whether a value of the runtime's lies in a register as this module says: as
 /// large as one, and with its word where a word may lie. It is not so where a
 /// pointer has 32 bits, and no machine code is made for such a processor.
+///
+/// Every door that hands over a value asks this, and the answer is the same for all of a build.
+/// So nobody is called for it.
+#[inline(always)]
 pub(crate) const fn is_laid_out<T>() -> bool {
     core::mem::size_of::<T>() == SIZE && core::mem::align_of::<T>() <= PAYLOAD
 }
@@ -194,7 +198,7 @@ pub(crate) const fn is_laid_out<T>() -> bool {
 /// The tag and the word of a value, as a call hands it over. It goes on holding
 /// what it holds. A value of another layout ([`is_laid_out`]) is null.
 #[inline(always)]
-pub(crate) fn taken_apart<T>(v: &T) -> (u8, u64) {
+pub fn taken_apart<T>(v: &T) -> (u8, u64) {
     if !is_laid_out::<T>() {
         return (NULL, 0);
     }

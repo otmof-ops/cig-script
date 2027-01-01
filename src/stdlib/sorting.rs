@@ -90,6 +90,16 @@ fn alone(items: &[Value]) -> Option<Vec<Value>> {
     }
 }
 
+/// Floats that lie as such, put in their order. Those that are equal stay as they stood, which
+/// only shows where one of them is a NaN or minus zero.
+pub(super) fn sorts_floats(all: &mut [f64]) {
+    let is_one = |x: &f64| !x.is_nan() && x.to_bits() != (-0.0f64).to_bits();
+    match all.iter().all(is_one) {
+        true => all.sort_unstable_by(f64::total_cmp),
+        false => all.sort_by(|x, y| super::order::floats(*x, *y)),
+    }
+}
+
 /// `items` in the order of `keys`, one of them for each.
 pub(super) fn sorted_by(keys: Vec<Value>, mut items: Vec<Value>) -> Vec<Value> {
     let taken = |rows: &[u128]| {
@@ -281,47 +291,65 @@ fn place(row: u128) -> usize {
 
 /// What `f` makes of the [`row`]s of `keys` in their order, equal ones as they stand. `None`
 /// where there are very few, or where they aren't of one kind.
+///
+/// (`f` stands at one place alone, so that it's folded in there: it takes each of the items.)
 fn by_rows<T>(keys: &[Value], f: impl FnOnce(&[u128]) -> T) -> Option<T> {
-    let first = keys.first()?;
-    if keys.len() < KEYS || u32::try_from(keys.len()).is_err() {
+    let many = keys.len();
+    if many < KEYS || u32::try_from(many).is_err() {
         return None;
     }
-    let (one, several);
-    let columns: &[Column] = match first {
-        Value::List(first) => {
-            let width = first.borrow().len();
-            let fits =
-                |key: &Value| matches!(key, Value::List(parts) if parts.borrow().len() == width);
-            if width == 0 || width > PARTS || !keys.iter().all(fits) {
-                return None;
-            }
-            several = (0..width)
-                .map(|n| column(keys, |key, seen| with_part(key, n, |part| seen.add(part))))
-                .collect::<Option<Vec<_>>>()?;
-            &several
-        }
-        _ => {
-            one = [column(keys, |key, seen| Some(seen.add(key)))?];
-            &one
-        }
-    };
-    let keys = Keys { keys, columns };
-    let (mut few, mut many);
-    let rows = match keys.keys.len() <= FEW {
+    let (mut few, mut more);
+    let rows = match many <= FEW {
         true => {
             few = [0; FEW];
-            few.get_mut(..keys.keys.len())?
+            few.get_mut(..many)?
         }
         false => {
-            many = vec![0; keys.keys.len()];
-            &mut many[..]
+            more = vec![0; many];
+            &mut more[..]
         }
     };
-    for (at, to) in rows.iter_mut().enumerate() {
-        *to = keys.row(at, 0);
-    }
-    keys.order(rows, 0);
+    in_order(keys, rows)?;
     Some(f(rows))
+}
+
+/// The [`row`]s of `keys` in their order, written to `rows`, one for each.
+fn in_order(keys: &[Value], rows: &mut [u128]) -> Option<()> {
+    let Value::List(first) = keys.first()? else {
+        let one = [column(keys, |key, seen| Some(seen.add(key)))?];
+        Keys::<true>::of(keys, &one).fill(rows);
+        return Some(());
+    };
+    let (width, mut all_have_values) = (first.len(), true);
+    let fits = |key: &Value| match key {
+        Value::List(parts) => {
+            all_have_values &= !parts.has_numbers();
+            parts.len() == width
+        }
+        _ => false,
+    };
+    if width == 0 || width > PARTS || !keys.iter().all(fits) {
+        return None;
+    }
+    // Each part of each key is looked at twice and more. So it's found out once whether any of them
+    // has its numbers as such, and the code for keys that are all lists of values has no question
+    // about it.
+    match all_have_values {
+        true => by_parts::<true>(keys, width, rows),
+        false => by_parts::<false>(keys, width, rows),
+    }
+}
+
+/// [`in_order`] for keys that are lists, all of so many parts ([`with_part`]).
+fn by_parts<const VALUES: bool>(keys: &[Value], width: usize, rows: &mut [u128]) -> Option<()> {
+    let of = |n: usize| {
+        column(keys, |key, seen| {
+            with_part::<_, VALUES>(key, n, |part| seen.add(part))
+        })
+    };
+    let several = (0..width).map(of).collect::<Option<Vec<_>>>()?;
+    Keys::<VALUES>::of(keys, &several).fill(rows);
+    Some(())
 }
 
 /// What all of `keys` are, or one part of each, which `add` adds to what was seen.
@@ -335,26 +363,55 @@ fn column(
     seen.column()
 }
 
-/// What `f` says of part `n` of a key that is a list.
-fn with_part<T>(key: &Value, n: usize, f: impl FnOnce(&Value) -> T) -> Option<T> {
-    match key {
-        Value::List(parts) => parts.borrow().get(n).map(f),
-        _ => None,
+/// What `f` says of part `n` of a key that is a list. With `VALUES` each of the keys has its parts
+/// as values. Otherwise some have numbers as such, and of those a value is made for `f` alone. It
+/// owns nothing, so nobody has to drop it.
+#[inline(always)]
+fn with_part<T, const VALUES: bool>(
+    key: &Value,
+    n: usize,
+    f: impl FnOnce(&Value) -> T,
+) -> Option<T> {
+    let Value::List(parts) = key else {
+        return None;
+    };
+    if VALUES {
+        return parts.borrow().get(n).map(f);
+    }
+    match parts.plain() {
+        Some(parts) => parts.get(n).map(f),
+        None => {
+            let part = std::mem::ManuallyDrop::new(parts.item(n)?);
+            Some(f(&part))
+        }
     }
 }
 
 /// Keys, and what each part of them is: of one that is no list there is one.
-struct Keys<'a> {
+struct Keys<'a, const VALUES: bool> {
     keys: &'a [Value],
     columns: &'a [Column],
 }
 
-impl Keys<'_> {
+impl<'a, const VALUES: bool> Keys<'a, VALUES> {
+    fn of(keys: &'a [Value], columns: &'a [Column]) -> Self {
+        Keys { keys, columns }
+    }
+
+    /// The [`row`]s in their order.
+    fn fill(&self, rows: &mut [u128]) {
+        for (at, to) in rows.iter_mut().enumerate() {
+            *to = self.row(at, 0);
+        }
+        self.order(rows, 0);
+    }
+
     /// The row of the key at `place`, by its part `n`.
+    #[inline(always)]
     fn row(&self, place: usize, n: usize) -> u128 {
         let of = self.keys.get(place).zip(self.columns.get(n));
         let of = of.and_then(|(key, column)| match key {
-            Value::List(_) => with_part(key, n, |part| column.key(part)),
+            Value::List(_) => with_part::<_, VALUES>(key, n, |part| column.key(part)),
             _ => Some(column.key(key)),
         });
         row(of.unwrap_or_default(), place)
@@ -510,6 +567,35 @@ mod tests {
             Value::Float(x) => format!("{:?} {:x}", x.get(), x.get().to_bits()),
             Value::List(items) => items.borrow().iter().map(exactly).collect(),
             _ => v.repr(),
+        }
+    }
+
+    /// Some keys have their parts as numbers and some as values, wherever they stand. They're put in
+    /// order, and each lies as it did: who only reads a list never makes it another.
+    #[test]
+    fn keys_that_lie_one_way_and_another_stay_as_they_are() {
+        let key = |n: usize, has_floats: bool| {
+            let first = Value::Int((n * 7 % 5) as i64);
+            let second = match has_floats {
+                true => Value::float(n as f64 + 0.5),
+                false => Value::Int(20 - n as i64),
+            };
+            Value::list(vec![first, second])
+        };
+        let has_numbers = |key: &Value| match key {
+            Value::List(parts) => parts.has_numbers(),
+            _ => false,
+        };
+        for floats in [&[][..], &[0], &[11], &[0, 11], &[4, 5, 6]] {
+            let keys: Vec<Value> = (0..12).map(|n| key(n, floats.contains(&n))).collect();
+            let mut want = keys.clone();
+            want.sort_by(compare);
+            let sorted = sorted(&keys);
+            let of = |all: &[Value]| all.iter().map(Value::repr).collect::<Vec<_>>();
+            assert_eq!(of(&sorted), of(&want), "{floats:?}");
+            let lie: Vec<bool> = keys.iter().map(has_numbers).collect();
+            let did: Vec<bool> = (0..12).map(|n| !floats.contains(&n)).collect();
+            assert_eq!(lie, did, "{floats:?}");
         }
     }
 

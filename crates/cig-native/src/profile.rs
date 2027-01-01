@@ -26,7 +26,7 @@
 //! the header: 128 bytes
 //! offset  length  field
 //!      0       8  MAGIC      "cigprof\0"
-//!      8       2  FORMAT     4
+//!      8       2  FORMAT     5
 //!     10       2  flags      0: every bit is reserved
 //!     12      32  module     the module's own hash
 //!     44       4  quantum    the steps between two samples
@@ -50,9 +50,11 @@
 //!                            beside one, or alone: 5 loop, 6 left, 7 closed
 //!
 //! operands   left u16, right u16    a set's bits each
+//!            lists u8               how the lists on the left lay, a bit each
 //! field      count u8 (0, 1 or 2), more u8 (0 or 1), then `count` shapes
 //! call       count u8 (0 to 4), more u8 (0 or 1), then `count` callees u32
 //! method     receiver u16           a set's bits
+//!            lists u8               how the lists among them lay, a bit each
 //! loop       bucket u8 (0 to 31)
 //! left       count u8 (1 to 255)
 //! closed     nothing
@@ -63,6 +65,12 @@
 //! Every integer is little-endian, and nothing is padded. A set is
 //! [`TagSet`]'s own sixteen bits, the five reserved ones zero
 //! ([`TagSet::to_le_bytes`]).
+//!
+//! **How a list lay is a byte of its own** ([`Lists`]), with a bit for each way that lists have their
+//! items: as values, or as whole numbers, floats or bools as such. It's of the operand that an
+//! instruction looks into, the one on the left: the list of an index, of a method, and of a `for`.
+//! Only where that operand was a list can it have a bit on, and else it is refused. A list with no
+//! memory yet says nothing, so a set with a list in it may stand beside a byte of zero.
 //!
 //! **The header says which module, and what the numbers were measured
 //! with.** A function's index and a record's pc mean nothing for any
@@ -165,7 +173,7 @@
 //! which byte ([`Refused`]).
 //!
 //! **The writer refuses what the reader would.** These types can hold
-//! what format 4 has no bytes for (a third shape, a fifth callee, an empty
+//! what format 5 has no bytes for (a third shape, a fifth callee, an empty
 //! key, two sites of one pc, a fourth lost build, a fourth try with no
 //! answer, a maker over no mark), so
 //! [`Profile::to_bytes`] gives back a `Result`, and says of a profile
@@ -198,18 +206,21 @@
 //!
 //! The first two set the mark, where a run would have set it.
 //!
-//! **Formats 1, 2 and 3 are refused by their numbers.** Format 1 had a
+//! **Formats 1 to 4 are refused by their numbers.** Format 1 had a
 //! header of 64 bytes, a state that was 0 or 1 and the four kinds of site.
 //! In format 2 a call kept one callee. In format 3 a function's state had
-//! no `tried`, and its bits 3 to 5 were reserved. Their bytes are
+//! no `tried`, and its bits 3 to 5 were reserved. In format 4 nothing said
+//! how a list lay, since all lay alike. Their bytes are
 //! not read as this one's with the new fields left empty: a reader
 //! refuses them at the format's two bytes, as it refuses any number
-//! but its own, and the flags are not a way around that. What the
+//! but its own, and the flags are not a way around that. So nobody can
+//! take what a record of format 4 doesn't say for "as values". What the
 //! format gains next, it gains under a new [`FORMAT`].
 
 #![forbid(unsafe_code)]
 
-use crate::tagset::TagSet;
+use crate::tagset::{Lists, TagSet};
+use crate::value;
 use core::fmt;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -218,7 +229,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAGIC: [u8; 8] = *b"cigprof\0";
 
 /// The format of the profile this module writes and reads.
-pub const FORMAT: u16 = 4;
+pub const FORMAT: u16 = 5;
 
 /// The header's length.
 pub const HEADER_LEN: usize = 128;
@@ -313,6 +324,8 @@ const BAD_STATE: &str = "a reserved bit of a state is on";
 const BAD_TRIED: &str = "a state's trial is at no stage";
 const BAD_KIND: &str = "a record's kind is none of 1 to 7";
 const RESERVED_BIT: &str = "a reserved bit of a set is on";
+const RESERVED_WAY: &str = "a bit is on that names no way a list lies";
+const NO_LIST: &str = "a site says how a list lay and saw none";
 const BAD_MARK: &str = "a mark is neither 0 nor 1";
 const THIRD_SHAPE: &str = "a field site holds more than two shapes";
 const SAW_NOTHING: &str = "a site holds nothing it saw";
@@ -597,6 +610,9 @@ pub enum Seen {
         left: TagSet,
         /// Every tag the right operand had.
         right: TagSet,
+        /// How the lists lay that the left one was, where the instruction looks into it: an index,
+        /// and the list of a `for`, which has no right operand. Nothing for any other.
+        lists: Lists,
     },
     /// A field read or write.
     Field {
@@ -627,6 +643,8 @@ pub enum Seen {
     Method {
         /// Every tag the receiver had: one at the least.
         receiver: TagSet,
+        /// How the lists among them lay.
+        lists: Lists,
     },
 }
 
@@ -752,6 +770,20 @@ impl<'a> Reader<'a> {
         })
     }
 
+    /// How the lists lay among what a site has seen as `of`: refused with a bit on that names no
+    /// way, and with any on where there was no list.
+    fn lists(&mut self, of: TagSet, ends: &'static str) -> Result<Lists, Refused> {
+        let at = self.at;
+        let lists = Lists::from_bits(self.u8(ends)?).ok_or(Refused {
+            at,
+            why: RESERVED_WAY,
+        })?;
+        match lay_a_list(of, lists) {
+            true => Ok(lists),
+            false => Err(Refused { at, why: NO_LIST }),
+        }
+    }
+
     /// A byte that says one of two things: refused when it is neither,
     /// so that one meaning has one byte.
     fn mark(&mut self, ends: &'static str) -> Result<bool, Refused> {
@@ -825,10 +857,14 @@ impl<'a> Reader<'a> {
     /// What a site of `kind` saw: `kind` is one of the four.
     fn seen(&mut self, kind: u8) -> Result<Seen, Refused> {
         match kind {
-            KIND_OPERANDS => Ok(Seen::Operands {
-                left: self.set(ENDS_IN_RECORD)?,
-                right: self.set(ENDS_IN_RECORD)?,
-            }),
+            KIND_OPERANDS => {
+                let left = self.set(ENDS_IN_RECORD)?;
+                Ok(Seen::Operands {
+                    left,
+                    right: self.set(ENDS_IN_RECORD)?,
+                    lists: self.lists(left, ENDS_IN_RECORD)?,
+                })
+            }
             KIND_FIELD => {
                 let at = self.at;
                 let count = usize::from(self.u8(ENDS_IN_RECORD)?);
@@ -887,9 +923,13 @@ impl<'a> Reader<'a> {
                 }
                 Ok(Seen::Call { callees, more })
             }
-            _ => Ok(Seen::Method {
-                receiver: self.set(ENDS_IN_RECORD)?,
-            }),
+            _ => {
+                let receiver = self.set(ENDS_IN_RECORD)?;
+                Ok(Seen::Method {
+                    receiver,
+                    lists: self.lists(receiver, ENDS_IN_RECORD)?,
+                })
+            }
         }
     }
 
@@ -1031,17 +1071,17 @@ impl Seen {
     /// writer.
     fn nothing(&self) -> bool {
         match self {
-            Seen::Operands { left, right } => left.is_empty() && right.is_empty(),
+            Seen::Operands { left, right, .. } => left.is_empty() && right.is_empty(),
             Seen::Field { shapes, more } => shapes.is_empty() && !*more,
             Seen::Call { callees, more } => callees.is_empty() && !*more,
-            Seen::Method { receiver } => receiver.is_empty(),
+            Seen::Method { receiver, .. } => receiver.is_empty(),
         }
     }
 
     /// The bytes the site's record takes after its pc and its kind.
     fn encoded_len(&self) -> usize {
         match self {
-            Seen::Operands { .. } => 4,
+            Seen::Operands { .. } => 5,
             Seen::Field { shapes, .. } => {
                 let keys = |shape: &Vec<String>| -> usize {
                     shape.iter().map(|key| KEY_LEAST + key.len()).sum()
@@ -1049,7 +1089,7 @@ impl Seen {
                 2 + shapes.iter().map(|shape| 2 + keys(shape)).sum::<usize>()
             }
             Seen::Call { callees, .. } => 2 + 4 * callees.len(),
-            Seen::Method { .. } => 2,
+            Seen::Method { .. } => 3,
         }
     }
 
@@ -1063,9 +1103,17 @@ impl Seen {
             return;
         }
         match (self, other) {
-            (Seen::Operands { left, right }, Seen::Operands { left: l, right: r }) => {
+            (
+                Seen::Operands { left, right, lists },
+                Seen::Operands {
+                    left: l,
+                    right: r,
+                    lists: theirs,
+                },
+            ) => {
                 *left = left.join(*l);
                 *right = right.join(*r);
+                *lists = lists.join(*theirs);
             }
             (
                 Seen::Field { shapes, more },
@@ -1103,8 +1151,15 @@ impl Seen {
                 }
                 *more |= *m;
             }
-            (Seen::Method { receiver }, Seen::Method { receiver: theirs }) => {
+            (
+                Seen::Method { receiver, lists },
+                Seen::Method {
+                    receiver: theirs,
+                    lists: l,
+                },
+            ) => {
                 *receiver = receiver.join(*theirs);
+                *lists = lists.join(*l);
             }
             // Two kinds were settled above.
             _ => {}
@@ -1267,9 +1322,10 @@ fn put_seen(out: &mut Vec<u8>, seen: &Seen) -> Result<(), Refused> {
         });
     }
     match seen {
-        Seen::Operands { left, right } => {
+        Seen::Operands { left, right, lists } => {
             out.extend_from_slice(&left.to_le_bytes());
             out.extend_from_slice(&right.to_le_bytes());
+            put_lists(out, *left, *lists)?;
         }
         Seen::Field { shapes, more } => {
             let mut shapes: Vec<&Vec<String>> = shapes.iter().collect();
@@ -1318,8 +1374,28 @@ fn put_seen(out: &mut Vec<u8>, seen: &Seen) -> Result<(), Refused> {
                 out.extend_from_slice(&callee.to_le_bytes());
             }
         }
-        Seen::Method { receiver } => out.extend_from_slice(&receiver.to_le_bytes()),
+        Seen::Method { receiver, lists } => {
+            out.extend_from_slice(&receiver.to_le_bytes());
+            put_lists(out, *receiver, *lists)?;
+        }
     }
+    Ok(())
+}
+
+/// Whether a site that saw `of` can say of its lists that they lay as `lists` has it.
+const fn lay_a_list(of: TagSet, lists: Lists) -> bool {
+    lists.is_empty() || of.has(value::LIST)
+}
+
+/// How the lists lay among what a site has seen as `of`.
+fn put_lists(out: &mut Vec<u8>, of: TagSet, lists: Lists) -> Result<(), Refused> {
+    if !lay_a_list(of, lists) {
+        return Err(Refused {
+            at: out.len(),
+            why: NO_LIST,
+        });
+    }
+    out.push(lists.bits());
     Ok(())
 }
 

@@ -1,0 +1,89 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# Lists whose items are all whole numbers, all floats or all bools have just those in them
+# (decision 0050). No script can tell, and that is what this one holds: each list here gets
+# something of another kind sooner or later, in each way there is.
+
+pull show(name, xs) { exhale "${name}: ${xs}, ${xs.len()}" }
+
+# How a list comes to be.
+show("literal", [3, 1, 2])
+show("floats", [2.5, -0.0, 1.0])
+show("bools", [true, false])
+show("mixed", [1, 1.0, true])
+show("repeat", [0].repeat(5))
+show("range", range(3, 0, -1))
+show("map", [1, 2, 3].map(pack(x) => x * 0.5))
+show("filter", [1, 2, 3].filter(pack(x) => x != 2))
+show("json", json.parse("[1, 2, 3]"))
+show("json, mixed", json.parse("[1, 2.0, null]"))
+
+# The first push chooses, and an item of another kind goes in like any other.
+for first in [1, 0.5, true, "a", null] {
+  for then in [1, 0.5, true, "a", null, [1]] {
+    roll xs = []
+    xs.push(first)
+    xs.push(first)
+    xs.push(then)
+    xs[0] = then
+    xs.insert(1, first)
+    show("${str(first)} and ${str(then)}", xs)
+  }
+}
+
+# It runs empty, and gets something else.
+roll stack = [1, 2, 3]
+while stack.len() > 0 { exhale stack.pop() }
+stack.push("text")
+stack.push(4)
+show("stack", stack)
+
+# A queue that never holds many, and one that grows.
+roll queue = []
+roll sum = 0
+for i in 0..1000 {
+  queue.push(i)
+  queue.push(i * 2)
+  sum += queue.remove(0)
+  if queue.len() > 40 { sum += queue.remove(20) }
+}
+exhale sum, queue.len(), queue[0], queue[-1]
+queue.insert(0, "first")
+exhale queue.len(), queue[0], queue[1]
+
+# Two names for one list, a function that captured it, and a list in a record.
+stick numbers = [1, 2, 3]
+stick same = numbers
+stick total = pack() => numbers.sum()
+stick record = {numbers: numbers}
+same.push(4)
+exhale total(), numbers == same, record
+record.numbers[0] = 10
+exhale total(), numbers
+same.push("ten")
+try { exhale total() } ashtray e { exhale e.message }
+exhale numbers, same, record.numbers.len()
+
+# A loop sees the list as it was when it began.
+stick walked = [1, 2, 3]
+for x in walked {
+  walked.push(x * 1.5)
+  walked[0] = "changed"
+  exhale x
+}
+exhale walked
+
+# What compares, joins and looks for numbers takes ints and floats for the numbers that they are.
+exhale [1, 2] == [1.0, 2.0], [1, 2] == [1, 2, 3], [true] == [1], [0.0] == [-0.0]
+exhale [1, 2] + [3], [1, 2] + [0.5], [] + [true], [1.5] + []
+exhale [1, 2, 3].contains(2.0), [0.5, 2.0].index_of(2), [1, 1, 2].count(1.0), [true].contains(1)
+exhale [3, 1, 2].sort(), [2.5, -1.0, 0.0].sort(), [true, false].sort(), [3, 1.5, 2].sort()
+exhale [3, 1, 2].reverse(), [1, 2, 3, 4].slice(1, 3), [1, 2, 3].min(), [0.5, 2.5].max(), [].min()
+exhale [1, 1, 2].unique(), [1, 2, 3].chunks(2), [1, 2].zip([true, false]), [[1], [2, 3]].flatten()
+
+# The largest there are, and a sum that is no int any more.
+stick large = [9223372036854775807, -9223372036854775807]
+exhale large, large.sum()
+try { exhale (large + [2]).slice(0, 1).repeat(2).sum() } ashtray e { exhale e.message }
+try { exhale large[2] } ashtray e { exhale e.message }
+try { large["a"] = 1 } ashtray e { exhale e.message }

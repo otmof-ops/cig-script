@@ -186,7 +186,7 @@ impl Thing {
     /// How many values a list or a map holds: nothing for what is neither.
     fn values(&self) -> Option<usize> {
         match self {
-            Thing::List(items) => Some(items.try_borrow().map_or(0, |l| l.len())),
+            Thing::List(items) => Some(items.len()),
             Thing::Map(entries) => Some(entries.try_borrow().map_or(0, |m| m.len())),
             _ => None,
         }
@@ -199,8 +199,12 @@ impl Thing {
             Thing::Cell(cell) => drop(cell.replace(Value::Null)),
             // Nobody has it open any more when what was in it goes.
             Thing::List(items) => {
-                let gone = items.borrow_mut().let_go();
-                drop(gone);
+                // (One of numbers has nothing to let go of.)
+                if let Some(mut items) = items.plain_mut() {
+                    let gone = items.let_go();
+                    drop(items);
+                    drop(gone);
+                }
             }
             Thing::Map(entries) => {
                 let gone = entries.borrow_mut().let_go();
@@ -346,7 +350,7 @@ impl Search {
                 }
             }
             Thing::List(items) => {
-                if let Ok(items) = items.try_borrow() {
+                if let Some(items) = items.plain() {
                     let _ = items.iter().all(|v| self.value(v));
                 }
             }
@@ -442,7 +446,7 @@ const A_GLANCE: usize = 64;
 fn is_held_elsewhere(f: &Rc<Function>) -> bool {
     let is_it = |v: &&Value| matches!(v, Value::Func(g) if Rc::ptr_eq(g, f));
     let holds = |v: &Value| match v {
-        Value::List(items) => items.try_borrow().map_or(0, |items| {
+        Value::List(items) => items.plain().map_or(0, |items| {
             let few = items.iter().take(A_GLANCE);
             few.filter(is_it).count()
         }),
@@ -535,7 +539,7 @@ fn values_captured(f: &Function) -> usize {
 /// How many values `v` holds, if it is a list or a map.
 pub(crate) fn values_in(v: &Value) -> usize {
     match v {
-        Value::List(items) => items.try_borrow().map_or(0, |l| l.len()),
+        Value::List(items) => items.len(),
         Value::Map(entries) => entries.try_borrow().map_or(0, |m| m.len()),
         _ => 0,
     }
