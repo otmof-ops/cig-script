@@ -1,0 +1,13 @@
+#1 ann    11.05
+#2 bob     22.9
+-- cid  only 2 bread left (short)
+-- dee  no jam in the corner shop (unknown)
+#3 ann      6.4
+#4 eve      0.0
+orders 221, refused 23, takings 1619.35
+apples   sold  172 left  28
+milk     sold  163 left   7
+bread    sold  156 left  25
+tea      sold  152 left  18
+guest 4 201.8, guest 8 194.6, guest 3 191.25
+[{"number":1,"who":"ann","ok":true,"total":11.05,"lines":2},{"number":2,"who":"bob","ok":true,"total":22.9,"lines":3}]
