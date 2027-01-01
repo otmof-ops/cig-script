@@ -1,0 +1,127 @@
+name: freebsd-probe
+on:
+  push:
+    branches: ["probe/fbsd-*"]
+permissions:
+  contents: read
+jobs:
+  test-freebsd:
+    name: test (freebsd)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The work tree is copied into the VM and saved with its image: no token in it.
+          persist-credentials: false
+      # The image is also built again each month, so its `rust` follows FreeBSD's packages as
+      # the release job's does (release.yml installs the package fresh), at the cost of one
+      # fetch a month.
+      - name: the month, for the toolchain image's key
+        id: month
+        run: echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: the VM and its toolchain
+        id: vm
+        timeout-minutes: 25
+        # v1.6.1, by commit: the steps below rely on how this version syncs the work tree.
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915
+        with:
+          # FreeBSD's packages for 14 are built on 14.4 now, and pkg on 14.3 refuses their
+          # catalogue (package 1404000, userland 1403000). release.yml builds on the same.
+          release: "14.4"
+          copyback: false
+          cache-after-prepare: true
+          cache-after-prepare-key-suffix: ${{ steps.month.outputs.month }}-${{ hashFiles('.github/scripts/freebsd-toolchain.sh', 'rust-toolchain.toml') }}
+          prepare: sh .github/scripts/freebsd-toolchain.sh
+      - name: cargo test --workspace
+        id: test
+        timeout-minutes: 25
+        shell: freebsd {0}
+        run: |
+          set -eu
+          echo "::notice title=FreeBSD toolchain::$(pkg query '%n-%v' rust), $(rustc -V), $(cargo -V)"
+          # The package's cargo does not read rust-toolchain.toml: say when the two differ.
+          want=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          case "$(rustc -V)" in
+            *" $want "*) ;;
+            *) echo "::warning title=FreeBSD toolchain::rustc is not the $want that rust-toolchain.toml pins: $(rustc -V)" ;;
+          esac
+          # FreeBSD names a descriptor past the first three only through fdescfs, which its
+          # shells need for `<(...)`. tests/stream.rs gives a script by such a name.
+          mount -t fdescfs fdescfs /dev/fd
+          # The unit tests are most of this step, and a slow machine needed 18 minutes for them.
+          # So they're built with a little optimization here. (The other systems have them as
+          # `cargo test` builds them, where a stack frame that has grown too large shows.)
+          CARGO_PROFILE_DEV_OPT_LEVEL=1 cargo test --workspace < /dev/null
+      - name: cargo build --release, the portability probe
+        id: release
+        timeout-minutes: 15
+        shell: freebsd {0}
+        run: |
+          set -eu
+          cargo build --release < /dev/null
+          CIG="$PWD/target/release/cig" bash tests/portability/probe.sh < /dev/null | tee probe.txt
+          if grep -q '^FAIL' probe.txt; then
+            echo "the portability probe has FAIL lines"
+            exit 1
+          fi
+          # The pipeline's status is tee's: a probe that stopped early prints no FAIL line and no total.
+          if ! grep -q '^== [0-9]* passed, 0 failed' probe.txt; then
+            echo "the portability probe did not reach its total line"
+            exit 1
+          fi
+      # The run's summary says whether cig was tested here at all: a VM that never came up or a
+      # toolchain that never arrived is "not tested", and reads differently from a failed gate.
+      - name: say in the summary what was tested on FreeBSD
+        if: always()
+        env:
+          VM: ${{ steps.vm.outcome }}
+          CACHED: ${{ steps.vm.outputs.cache-after-prepare-hit }}
+          TEST: ${{ steps.test.outcome }}
+          RELEASE: ${{ steps.release.outcome }}
+        run: |
+          set -euo pipefail
+          case "$VM:$CACHED" in
+            success:true)  toolchain="from the cached VM image, nothing fetched" ;;
+            success:false) toolchain="fetched in this run, the image was not in the cache; it is saved for the next run when the cache takes it (the VM step's log names the mirror and the seconds)" ;;
+            *:true)        toolchain="the cached VM image was found, and the VM did not come up with it" ;;
+            *:false)       toolchain="not in the cache, and the fetch or the VM did not finish (the VM step's log names the mirror and the seconds)" ;;
+            *)             toolchain="unknown, the VM step reported no cache lookup" ;;
+          esac
+          if [ "$VM" = cancelled ]; then
+            verdict="not finished"
+            detail="The job was cancelled while the VM or its toolchain was being made (a newer run of the pull request, or the job's limit)."
+          elif [ "$VM" != success ]; then
+            verdict="not tested"
+            detail="The VM or its toolchain was not ready (that step: \`${VM:-not started}\`), so nothing of cig was built. This is not a result for cig on FreeBSD."
+          elif [ "$TEST" = success ] && [ "$RELEASE" = success ]; then
+            verdict="passed"
+            detail="\`cargo test --workspace\`, \`cargo build --release\` and the portability probe passed."
+          elif [ "$TEST" = failure ] || [ "$RELEASE" = failure ]; then
+            verdict="failed"
+            detail="The toolchain was ready and a gate failed, ran past its limit, or lost the VM mid-step; the step's log says which (a step that ran out of time carries the annotation \"has timed out\")."
+          else
+            verdict="not finished"
+            detail="The job was cancelled after the toolchain was ready."
+          fi
+          {
+            echo "### FreeBSD: $verdict"
+            echo
+            echo "$detail"
+            echo
+            echo "| step | outcome |"
+            echo "|---|---|"
+            echo "| the VM and its toolchain | ${VM:-not started} |"
+            echo "| cargo test --workspace | ${TEST:-not started} |"
+            echo "| cargo build --release, the portability probe | ${RELEASE:-not started} |"
+            echo
+            echo "Toolchain: $toolchain."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "FreeBSD: $verdict. Toolchain: $toolchain."
+          if [ "$verdict" = "not tested" ]; then
+            echo "::warning title=FreeBSD: not tested::the VM or its toolchain was not ready, so cig was not built; this is not a failure of cig"
+          fi
+
+  # The field's harness: its refusals, the hold-out draw and the board's arithmetic, with no
+  # network, and that every copy inside its programs is its source's.
