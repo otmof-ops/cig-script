@@ -1,22 +1,71 @@
 [
   {
-    "name": "rel15",
-    "commit": "c99a72930c7a0705d8bb21cda5f5736d818132ef",
-    "compiler": "3657dc2ae30b8fe54df873d08d2b142f11d0a0cb",
-    "compiler_for": "both",
+    "name": "r65-with-layouts",
     "repository": "cig-script",
-    "bins": "cig",
-    "trained": true
-  },
-  {
-    "name": "rel15-arm",
-    "commit": "c99a72930c7a0705d8bb21cda5f5736d818132ef",
-    "compiler": "3657dc2ae30b8fe54df873d08d2b142f11d0a0cb",
-    "compiler_for": "both",
-    "repository": "cig-script",
+    "commit": "cb5eb1389e3aef6b71f55b81390c991b45c1ec65",
     "bins": "cig",
     "trained": true,
-    "os": "ubuntu-24.04-arm",
-    "target": "aarch64-unknown-linux-musl"
+    "layouts": {
+      "plain": [],
+      "l64": [
+        "-Cllvm-args=-align-loops=64"
+      ],
+      "n16-l32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=4",
+        "-Cllvm-args=-align-loops=32"
+      ],
+      "n32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5"
+      ],
+      "n32-l64": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5",
+        "-Cllvm-args=-align-loops=64"
+      ]
+    }
+  },
+  {
+    "name": "r65-without-layouts",
+    "repository": "cig-script",
+    "commit": "a3e51f1fb7103c8324eff76abbba6d4819c3b252",
+    "bins": "cig",
+    "trained": true,
+    "layouts": {
+      "plain": [],
+      "l64": [
+        "-Cllvm-args=-align-loops=64"
+      ],
+      "n16-l32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=4",
+        "-Cllvm-args=-align-loops=32"
+      ],
+      "n32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5"
+      ],
+      "n32-l64": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5",
+        "-Cllvm-args=-align-loops=64"
+      ]
+    }
+  },
+  {
+    "name": "pair65",
+    "repository": "cig-compile",
+    "commit": "b80ef2e9cf0deae3304ef671a58774944d034330",
+    "bins": "cigcompile cig-runtime cig-cherry",
+    "trained": false
+  },
+  {
+    "name": "pair22w",
+    "repository": "cig-compile",
+    "commit": "03e53e01911c05a39ca9dca1d05b5532e073977e",
+    "bins": "cigcompile cig-runtime cig-cherry",
+    "trained": false
+  },
+  {
+    "name": "pair65s",
+    "repository": "cig-compile",
+    "commit": "9b2eacad37599e5847d42f773b50489148bea144",
+    "bins": "cigcompile cig-runtime cig-cherry",
+    "trained": false
   }
 ]
