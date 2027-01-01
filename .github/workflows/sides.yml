@@ -48,9 +48,24 @@ jobs:
         if: matrix.side.layouts
         with:
           path: own
+      # A side of cig may be trained with programs of machine code: `compiler` is a commit of cig-compile that makes them
+      # for this very cig, `compiler_for` what of it is wanted ("order": what programs come to, and no profile of them).
+      - uses: actions/checkout@v4
+        if: matrix.side.compiler
+        with:
+          repository: otmof-ops/cig-compile
+          ref: ${{ matrix.side.compiler }}
+          path: its-compiler
       - run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
       - run: rustup show active-toolchain || rustup toolchain install
       - run: rustup target add "$TARGET"
+      - name: its compiler
+        if: matrix.side.compiler
+        run: |
+          cd its-compiler && cargo build --locked --release --bin cigcompile
+          { echo "CIG_COMPILER=$PWD/target/release/cigcompile"; echo "CIG_COMPILER_FOR=${{ matrix.side.compiler_for }}"; } >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/kept" && mv "$PWD" "$RUNNER_TEMP/kept/its-compiler"
+          sed -i "s|^CIG_COMPILER=.*|CIG_COMPILER=$RUNNER_TEMP/kept/its-compiler/target/release/cigcompile|" "$GITHUB_ENV"
       - name: build
         run: |
           set -euo pipefail

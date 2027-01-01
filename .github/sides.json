@@ -1,9 +1,27 @@
 [
-    {
-        "name": "heaprules2",
-        "repository": "cig-compile",
-        "commit": "107d8060154f3640c9e61fc67549ab58c5030c59",
-        "bins": "cigcompile cig-runtime cig-cherry",
-        "trained": false
-    }
+  {
+    "name": "rel-base",
+    "repository": "cig-script",
+    "commit": "83532731d384f6335dcaca704e30da9dceaf40dd",
+    "bins": "cig",
+    "trained": true
+  },
+  {
+    "name": "rel-order",
+    "compiler": "fc03dd3bb5e99b588c7be1354217b636a0c11afb",
+    "compiler_for": "order",
+    "repository": "cig-script",
+    "commit": "83532731d384f6335dcaca704e30da9dceaf40dd",
+    "bins": "cig",
+    "trained": true
+  },
+  {
+    "name": "rel-both",
+    "compiler": "fc03dd3bb5e99b588c7be1354217b636a0c11afb",
+    "compiler_for": "both",
+    "repository": "cig-script",
+    "commit": "83532731d384f6335dcaca704e30da9dceaf40dd",
+    "bins": "cig",
+    "trained": true
+  }
 ]
