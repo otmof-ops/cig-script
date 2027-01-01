@@ -1706,8 +1706,9 @@ fn a_compiler_that_a_run_waits_for_has_its_turn_until_the_run_is_over() {
             assert!(began.elapsed() < Duration::from_secs(180), "it never ended");
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(place.ended(), ["Kept"], "what it made is the next run's");
-        assert_eq!(place.processes(), 1);
+        assert_eq!(place.ended()[0], "Kept", "what it made is the next run's");
+        // (A run that has found more by its end leaves a second, and a slow machine finds more.)
+        assert!(matches!(place.processes(), 1 | 2), "{:?}", place.ended());
     }
 }
 
@@ -2096,9 +2097,15 @@ fn a_process_stopped_each_time_is_started_three_times_and_no_more() {
     let direct = place.cig(&["cherry", "__warm", "s.cig"], &[]);
     assert_eq!(direct.status.code(), Some(0));
     assert_eq!(place.ended(), ["NotAsked(\"it was tried three times\")"]);
-    // (Once to say what it is, which the trust record then keeps, and
-    // once for each try's question.)
-    assert_eq!(place.started().len(), 4, "the compiler was started no more");
+    // (Once for each try's question. And once to say what it is, which the trust record then
+    // keeps. A try that was ended in front of that, or beside it, leaves it to the next one.)
+    let started = place.started();
+    let questions = started.iter().filter(|line| *line != "--versions").count();
+    assert_eq!(
+        questions, 3,
+        "the compiler was started no more: {started:?}"
+    );
+    assert!(started.len() <= 6, "{started:?}");
     assert_eq!(place.judged(), words[3]);
     // A person types it, and waits: the script is warmed, the word is a
     // verdict, and the doctor's line is gone.
@@ -3012,6 +3019,21 @@ impl Place {
         self.ended()
     }
 
+    /// What each `cig cherry __warm` came to, when `least` were started at the least, and all that
+    /// were are over. A slow machine has one more here and there: a run finds more on it, or
+    /// hasn't taken its answer yet when it goes on.
+    fn all_over(&self, least: usize) -> Vec<String> {
+        until("all of them over", || {
+            let started = self.processes();
+            let over = started >= least && self.ended().len() == started;
+            over && {
+                std::thread::sleep(Duration::from_millis(100));
+                self.processes() == started
+            }
+        });
+        self.ended()
+    }
+
     /// How often a compiler was asked for the bodies of a script.
     fn questions(&self) -> usize {
         let started = self.started();
@@ -3031,9 +3053,12 @@ fn a_run_that_ends_before_its_answer_leaves_one_that_waits_for_it() {
     place.stand_in_that_is_held(&source);
     let out = place.run_of("s.cig", LATER_SAYS, &[("CIG_WARM", "on")]);
     assert_eq!(text(&out.stderr), "");
-    assert!(place.after(2, 0).is_empty());
+    until("one more behind it", || place.processes() > 1);
+    assert!(place.ended().is_empty(), "{:?}", place.ended());
     place.let_go();
-    assert_eq!(place.after(2, 2), ["Kept", "Kept"]);
+    let came = place.all_over(2);
+    let kept = came.iter().filter(|came| *came == "Kept").count();
+    assert_eq!(kept, 2, "{came:?}");
     assert_eq!(place.questions(), 2, "{:?}", place.started());
 }
 
@@ -3063,9 +3088,12 @@ fn a_run_that_ends_while_the_process_is_at_its_end_asks_once_more_behind_it() {
     fs::write(place.at("kept"), "").expect("lets the run go on");
     let out = run.wait_with_output().expect("cig ends");
     assert_eq!(text(&out.stdout), LATER_SAYS, "{}", text(&out.stderr));
-    assert!(place.after(2, 0).is_empty());
+    until("one more behind it", || place.processes() > 1);
+    assert!(place.ended().is_empty(), "{:?}", place.ended());
     place.let_go();
-    assert_eq!(place.after(2, 2), ["Kept", "Kept"]);
+    let came = place.all_over(2);
+    let kept = came.iter().filter(|came| *came == "Kept").count();
+    assert_eq!(kept, 2, "{came:?}");
 }
 
 /// Two runs of one script, side by side. Each asks while it runs and has more to ask at its
@@ -3073,8 +3101,10 @@ fn a_run_that_ends_while_the_process_is_at_its_end_asks_once_more_behind_it() {
 /// comes behind it finds the verdict.
 #[test]
 fn two_runs_at_once_ask_once_more_between_them() {
-    // Each goes on when both have asked. A busy machine had the first at its end before the second
-    // had begun, and that one found nothing that it would have to ask for.
+    // Each goes on when both have asked and the compiler has the first question. A busy machine had
+    // the first at its end before the second had begun, and that one found nothing that it would
+    // have to ask for. And where the first process took its time, both were at their end before it
+    // read the profile, and there was one thing to ask and not two.
     let source = later_until_it_began("").replace("\"began\"", "\"both-asked\"");
     let place = Place::new(&source);
     place.stand_in_that_is_held(&source);
@@ -3084,15 +3114,16 @@ fn two_runs_at_once_ask_once_more_between_them() {
         run.spawn().expect("cig starts")
     };
     let both = [start(), start()];
-    place.after(2, 0);
+    until("one process each", || place.processes() > 1);
+    until("the first question", || place.questions() > 0);
     fs::write(place.at("both-asked"), "").expect("lets both go on");
     for run in both {
         let out = run.wait_with_output().expect("cig ends");
         assert_eq!(text(&out.stdout), LATER_SAYS, "{}", text(&out.stderr));
     }
-    place.after(4, 0);
+    until("one more each", || place.processes() > 3);
     place.let_go();
-    let came = place.after(4, 4);
+    let came = place.all_over(4);
     let kept = came.iter().filter(|came| *came == "Kept").count();
     assert_eq!((kept, place.questions()), (2, 2), "{came:?}");
 }
@@ -3985,7 +4016,13 @@ fn explain_tiers_says_what_a_compiler_made_of_the_script() {
     for _ in 0..2 {
         place.run();
     }
-    let maker: [u8; 32] = place.trusted().expect("trusted").0.try_into().expect("32");
+    let trusted = place.trusted();
+    let what = (place.ended(), place.started(), place.doctor());
+    let maker: [u8; 32] = trusted
+        .unwrap_or_else(|| panic!("nobody is trusted: {what:?}"))
+        .0
+        .try_into()
+        .expect("32");
     place.rewrite_kept(HOT, |kept| {
         kept.maker = maker;
         let sum = kept.functions.iter_mut().find(|f| f.index == 1);
