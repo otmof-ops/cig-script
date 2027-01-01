@@ -1,22 +1,9 @@
 [
-  {
-    "name": "rel22",
-    "commit": "8c7515d8682e9a63f337e3bf8d407999e0b7db7e",
-    "compiler": "3657dc2ae30b8fe54df873d08d2b142f11d0a0cb",
-    "compiler_for": "both",
-    "repository": "cig-script",
-    "bins": "cig",
-    "trained": true
-  },
-  {
-    "name": "rel22-arm",
-    "commit": "8c7515d8682e9a63f337e3bf8d407999e0b7db7e",
-    "compiler": "3657dc2ae30b8fe54df873d08d2b142f11d0a0cb",
-    "compiler_for": "both",
-    "repository": "cig-script",
-    "bins": "cig",
-    "trained": true,
-    "os": "ubuntu-24.04-arm",
-    "target": "aarch64-unknown-linux-musl"
-  }
+    {
+        "name": "cc23q",
+        "repository": "cig-compile",
+        "commit": "c59f441e5be83f8d9f13f483300ae5a73cd0c723",
+        "bins": "cigcompile cig-cherry",
+        "trained": true
+    }
 ]
