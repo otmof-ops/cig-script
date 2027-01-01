@@ -84,8 +84,9 @@ pull said(words) {
   for w in words {
     stick found = text.captures(w, '^--([a-z.]+)=(.*)$')
     if found == null { cough {message: "what is ${w}?", code: "usage"} }
-    roll value = found[2]
-    try { value = json.parse(found[2]) } ashtray e { value = found[2] }
+    stick text = found[2] ?? ""
+    roll value = text
+    try { value = json.parse(text) } ashtray e { value = text }
     put(out, found[1], value)
   }
   snuff out
