@@ -6,7 +6,7 @@
 //! A linker leaves them in a table of 2.5 MB: a seventh of cig, and of every
 //! program that is made with it. A release on Linux has them packed instead,
 //! 0.2 MB in a section of its file that nobody loads
-//! (`scripts/build-release.py`), and only a cig that crashes reads them, here.
+//! (`scripts/pack_names.py`), and only a cig that crashes reads them, here.
 //! Any other build has the linker's table, where std finds the names.
 
 use std::backtrace::Backtrace;
@@ -17,7 +17,7 @@ const TAKEN_BY: &str = "cigscript::crash::names::backtrace";
 /// Who called whom, down to the caller of this: std's own text, a number and
 /// a name on each line.
 #[inline(never)]
-pub(super) fn backtrace() -> String {
+pub fn backtrace() -> String {
     let taken = Backtrace::force_capture();
     let here = backtrace as fn() -> String as usize;
     // With `#` std says where each of them is, whether it has a name or not.

@@ -29,15 +29,13 @@ a profile (PLAIN) is built without one, and held to the same output.
 import json
 import os
 import pathlib
-import re
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
 import time
-import zlib
 
+import pack_names
 import start_first
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -89,22 +87,6 @@ def say(text):
 
 def fail(text):
     sys.exit(f"build-release: {text}")
-
-
-def rustc(*args):
-    return subprocess.run(["rustc", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
-
-
-def tool(name):
-    """One of LLVM's tools, the toolchain's own: it reads what this rustc's build writes."""
-    host = re.search(r"^host: (\S+)$", rustc("-vV"), re.M).group(1)
-    folder = pathlib.Path(rustc("--print", "sysroot").strip(), "lib", "rustlib", host, "bin")
-    for _ in range(2):
-        found = shutil.which(name, path=str(folder))
-        if found:
-            return found
-        subprocess.run(["rustup", "component", "add", "llvm-tools"], cwd=ROOT, check=True)
-    fail(f"no {name} in {folder}")
 
 
 def build(target, folder, flags, ordered=False):
@@ -301,44 +283,6 @@ def together(cig):
             fail(f"that is more than {start_first.PROGRAM_PIECES}")
 
 
-def loaded(path):
-    """What the system takes of the program at `path` into memory, and where it puts it."""
-    data = path.read_bytes()
-    entry, at = struct.unpack_from("<QQ", data, 24)
-    size, count = struct.unpack_from("<HH", data, 54)
-    parts = [struct.unpack_from("<IIQQQQQQ", data, at + n * size) for n in range(count)]
-    # The first 64 bytes say where the sections are, which nobody in there asks.
-    return entry, parts, [data[max(64, p[2]) : p[2] + p[5]] for p in parts if p[0] == 1]
-
-
-def pack_names(cig):
-    """Packs the names of `cig`'s functions, which its crash reports need, into a section of its file
-    that is never loaded (src/crash/names.rs): 0.2 MB in place of the linker's table of 2.5. That one
-    knows the half that was split off a function, where each panic is, by a name that std doesn't
-    take for a function's. The cig with the linker's table stays beside it, for a profiler."""
-    full, names, packed = (cig.with_name(f"cig.{what}") for what in ("symbols", "names", "packed"))
-    os.replace(cig, full)
-    listed = [tool("llvm-nm"), "--demangle", "--defined-only", "--numeric-sort", str(full)]
-    listed = subprocess.run(listed, check=True, capture_output=True, encoding="utf-8").stdout
-    table, last = "", 0
-    for line in listed.splitlines():
-        place, kind, name = line.split(" ", 2)
-        if kind in "tTwW" and int(place, 16) > last:
-            table += f"{int(place, 16) - last:x} {name}\n"
-            last = int(place, 16)
-    # Behind all code nothing has a name.
-    table += f"{max(s[3] + s[5] for s in start_first.Elf(full).sections if s[2] & 4) - last:x} \n"
-    names.write_bytes(zlib.compress(table.encode(), 9))
-    pack = [tool("llvm-objcopy"), "--strip-all", f"--add-section=.cig.names={names}", str(full), str(packed)]
-    subprocess.run(pack, check=True)
-    if loaded(packed) != loaded(full):
-        fail("with its names packed cig is another program")
-    os.replace(packed, cig)
-    sizes = [f"{f.stat().st_size / 1e6:.1f} MB" for f in (cig, full)]
-    say(f"the names of {table.count(chr(10))} functions take {names.stat().st_size // 1000} KB: {sizes[0]}, and {sizes[1]} before")
-    names.unlink()
-
-
 # The ways to have cig crash (`CIG_INTERNAL_PANIC`): with which engine, and a part of the name of the
 # function that it happens in.
 CRASHES = {
@@ -374,7 +318,7 @@ def main():
     if target in PLAIN:
         say(f"no profile for {target}: {PLAIN[target]}")
         return check(build(target, folder, []))
-    counts = Counts(tool("llvm-profdata"), folder / "counting" / "counts")
+    counts = Counts(pack_names.tool("llvm-profdata", ROOT), folder / "counting" / "counts")
     # Each run is told where its counts go. The folder is for one that is not.
     generate = f"-Cprofile-generate={counts.folder.as_posix()}"
     train(build(target, folder / "counting", [generate, "--cfg=cig_counts_itself"]), counts)
@@ -384,7 +328,7 @@ def main():
     check(cig)
     if ordered:
         together(cig)
-        pack_names(cig)
+        say(pack_names.pack(cig, ROOT))
         crashes(cig)
 
 
