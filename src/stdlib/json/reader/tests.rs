@@ -13,6 +13,49 @@ use crate::value::{AList, Value};
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::collections::HashSet;
 
+/// In a compiled program with machine code each list has its items as values. Under `cig run` one of
+/// numbers has them as such. A script can't tell, and the maps are the same either way.
+#[test]
+fn lists_have_values_where_a_compiled_program_reads_them() {
+    fn lists(of: &Value, all: &mut Vec<bool>) {
+        match of {
+            Value::List(list) => {
+                all.push(list.is_of_numbers());
+                list.items().iter().for_each(|item| lists(item, all));
+            }
+            Value::Map(map) => map.borrow().values().for_each(|item| lists(item, all)),
+            _ => {}
+        }
+    }
+    let long = (0..100)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let text =
+        format!("{{\"a\": [1, 2], \"b\": [[0.5, 1.5], [true], [], [1, \"x\"]], \"c\": [{long}]}}");
+    let read = |lists_have_values: bool| {
+        let mut reader = super::Reader {
+            lists_have_values,
+            ..Default::default()
+        };
+        // (The second text goes the way of the first.)
+        let _ = reader.all(&text);
+        reader.rest();
+        reader.all(&text).unwrap_or_else(|at| panic!("at {at}"))
+    };
+    let (run, compiled) = (read(false), read(true));
+    assert_eq!(run.repr(), compiled.repr());
+    assert!(run.equals(&compiled));
+    let kinds = |of: &Value| {
+        let mut all = Vec::new();
+        lists(of, &mut all);
+        all
+    };
+    // `a`, `b` and its four, and `c`.
+    assert_eq!(kinds(&run), [true, false, true, true, false, false, true]);
+    assert_eq!(kinds(&compiled), [false; 7]);
+}
+
 /// The reader that was here before, with no limit to its levels. It calls itself for each.
 fn before(text: &[u8]) -> Result<Value, serde_json::Error> {
     let mut de = serde_json::Deserializer::from_slice(text);

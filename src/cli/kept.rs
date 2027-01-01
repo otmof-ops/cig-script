@@ -38,6 +38,7 @@
 use super::{exit, run, Ctx};
 use cig_bytecode::{FuncKind, Reader};
 use cig_native::profile::{Bucket, Function, Profile, Seen, Tried, NOT_JUDGED, NO_MAKER};
+use cig_native::tagset::Lists;
 use std::io::Write;
 use std::path::Path;
 
@@ -206,7 +207,7 @@ fn print_function(
 /// as a string literal, between braces, and a method call has no slot.
 fn seen(seen: &Seen) -> String {
     match seen {
-        Seen::Operands { left, right } => format!("operands {left} {right}"),
+        Seen::Operands { left, right, lists } => format!("operands {left} {right}{}", how(*lists)),
         Seen::Field { shapes, more } => {
             let mut text = String::from("field");
             for shape in shapes {
@@ -231,7 +232,15 @@ fn seen(seen: &Seen) -> String {
             }
             text
         }
-        Seen::Method { receiver } => format!("method {receiver}"),
+        Seen::Method { receiver, lists } => format!("method {receiver}{}", how(*lists)),
+    }
+}
+
+/// How the lists lay that a site met, behind what else it holds.
+fn how(lists: Lists) -> String {
+    match lists.is_empty() {
+        true => String::new(),
+        false => format!(" lists {lists}"),
     }
 }
 

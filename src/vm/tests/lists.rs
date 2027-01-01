@@ -1028,6 +1028,78 @@ fn a_list_names_a_register_past_the_fast_loops_window() {
     assert_eq!(ok(&module(main)), "[2, 1]");
 }
 
+/// What is made of a list has its items as that list has them, and nobody looks what they are. A
+/// literal, a range and `map` make items of their own and go by those. The small lists that others
+/// make always have values: nobody can tell from a script's text what is in a pair of `enumerate`, so
+/// whoever compiles its reader takes it for one of values. To a script it's all one: the same words,
+/// and equal.
+#[test]
+fn what_is_made_of_a_list_lies_as_that_list_does() {
+    // A list that had a text once is one of values from then on, though all of it is numbers.
+    let source = "pull of(xs) {
+  roll grown = xs.copy()
+  grown.extend([5])
+  roll longer = xs.copy()
+  longer = longer + [6]
+  snuff {
+    slice: xs.slice(1, 3), copy: xs.copy(), reverse: xs.reverse(), sort: xs.sort(),
+    sort_by: xs.sort_by(pack(x) => 0 - x), filter: xs.filter(pack(x) => x > 1),
+    none: xs.filter(pack(x) => x > 9), unique: xs.unique(), repeat: xs.repeat(20),
+    plus: xs + [7], plus_nothing: xs + [], grown: grown, longer: longer
+  }
+}
+pull anew(xs) {
+  snuff {
+    map: xs.map(pack(x) => x * 2), literal: [xs[0], 9], range: (0..xs.len()),
+    flatten: [xs, [9]].flatten(), values: {a: xs[0], b: 2}.values(),
+    chunk: xs.chunks(2)[0], pair: xs.zip(xs)[1], place: xs.enumerate()[2], entry: {a: 1}.entries()[0]
+  }
+}
+stick numbers = [3, 1, 2, 3]
+stick values = [\"x\", 3, 1, 2, 3]
+values.remove(0)
+stick kept = [of(numbers), of(values)]
+stick made = [anew(numbers), anew(values)]
+stick alike = kept[0] == kept[1] and made[0] == made[1]
+";
+    let names = super::globals_of(source);
+    let two = |name: &str| match names.get(name) {
+        Some(Value::List(two)) => {
+            let two = two.items();
+            let of = |v: &Value| match v {
+                Value::Map(m) => m.borrow().copied().into_inner(),
+                other => panic!("{}", other.repr()),
+            };
+            [of(&two[0]), of(&two[1])]
+        }
+        _ => panic!("{name}"),
+    };
+    assert!(matches!(names.get("alike"), Some(Value::Bool(is)) if is.get()));
+    let numbers = |v: &Value| match v {
+        Value::List(list) => list.is_of_numbers(),
+        other => panic!("{}", other.repr()),
+    };
+    let [of_numbers, of_values] = two("kept");
+    assert_eq!(of_numbers.len(), 13);
+    for ((name, one), (_, other)) in of_numbers.iter().zip(of_values.iter()) {
+        // (One with nothing in it never had memory for anything.)
+        let has_some = !matches!(one, Value::List(l) if l.is_empty());
+        assert_eq!((numbers(one), numbers(other)), (has_some, false), "{name}");
+        assert_eq!(one.repr(), other.repr(), "{name}");
+    }
+    let [of_numbers, of_values] = two("made");
+    assert_eq!(of_numbers.len(), 9);
+    for ((name, one), (_, other)) in of_numbers.iter().zip(of_values.iter()) {
+        let goes_by_them = ["map", "literal", "range"].contains(&name.to_string().as_str());
+        assert_eq!(
+            (numbers(one), numbers(other)),
+            (goes_by_them, goes_by_them),
+            "{name}"
+        );
+        assert_eq!(one.repr(), other.repr(), "{name}");
+    }
+}
+
 #[test]
 fn a_recording_takes_the_receiver_of_a_callm_l() {
     // `xs.len()` and `"abc".len()` by list, and `xs.len()` by window: the
@@ -1052,8 +1124,8 @@ fn a_recording_takes_the_receiver_of_a_callm_l() {
     let listed = seen_at(proto, &[Op::CALLM_L]);
     let window = seen_at(proto, &[Op::CALLM]);
     let slot = |v: &Value| crate::stdlib::method_slot(v, "len");
-    let list = Seen::Nothing.method(TagSet::LIST, slot(&Value::list(Vec::new())));
-    let text = Seen::Nothing.method(TagSet::STR, slot(&Value::str("abc")));
+    let list = Seen::Nothing.method((TagSet::LIST, Lists::NONE), slot(&Value::list(Vec::new())));
+    let text = Seen::Nothing.method((TagSet::STR, Lists::NONE), slot(&Value::str("abc")));
     assert_ne!(list, Seen::Nothing);
     assert_eq!(listed, [list, text]);
     assert_eq!(window, [list], "as a `callm` of the same receiver");

@@ -40,11 +40,26 @@ use crate::shape::{DataKeys, Entries, Key};
 use crate::value::{AList, List, Map, Value};
 use scalar::{blanks, plain, scalar, string};
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use ways::{Ways, ROOM, START};
 
 thread_local! {
     /// This thread's reader, while it reads nothing.
     static READER: Cell<Option<Box<Reader>>> = const { Cell::new(None) };
+}
+
+/// Whether the lists in a text have their items as values, whatever they are.
+static LISTS_HAVE_VALUES: AtomicBool = AtomicBool::new(false);
+
+/// From here on the lists that are read out of a text have their items as values, numbers as well.
+///
+/// That is for a program that has machine code, compiled or kept from earlier runs. The code was made
+/// before anybody saw this text. What earlier ones had says little of it: rows of whole numbers come to
+/// the same place as rows of floats and rows with both. So the code takes them for lists of values, and
+/// would make each list of numbers one of those at first sight. (Where the bytecode is alone they have
+/// their numbers as such, in half the memory.)
+pub(crate) fn lists_have_values() {
+    LISTS_HAVE_VALUES.store(true, Ordering::Relaxed);
 }
 
 /// Where a text stops being JSON, or what this reader takes for JSON.
@@ -66,6 +81,7 @@ pub(super) fn read(text: &str) -> Result<Value, Stuck> {
     // (There is none the first time, and none while the thread ends.)
     let kept = READER.try_with(Cell::take).ok().flatten();
     let mut reader = kept.unwrap_or_default();
+    reader.lists_have_values = LISTS_HAVE_VALUES.load(Ordering::Relaxed);
     reader.ways.begin();
     let read = reader.all(text).map_err(|at| Stuck {
         at,
@@ -90,6 +106,8 @@ struct Reader {
     ways: Ways,
     /// A string with escapes is put together here.
     spare: String,
+    /// [`lists_have_values`].
+    lists_have_values: bool,
 }
 
 /// So many levels, and so many bytes of a string with escapes, a reader has room for from one text
@@ -105,6 +123,7 @@ impl Default for Reader {
             own: Vec::new(),
             ways: Ways::default(),
             spare: String::new(),
+            lists_have_values: false,
         }
     }
 }
@@ -518,7 +537,7 @@ impl Reader {
                     Some(b']') => {
                         *at += 1;
                         self.ways.fit_list(&mut items, place);
-                        return Ok(Some(Value::List(items.into())));
+                        return Ok(Some(self.list_of(items)));
                     }
                     _ => {
                         // (Whoever asks what is around the place finds the list.)
@@ -595,7 +614,7 @@ impl Reader {
     #[inline(never)]
     fn like_first(&self, open: &Open) -> (Option<Map>, Option<List>) {
         let like = self.like::<List>(open);
-        let like = like.as_ref().map(|list| list.borrow());
+        let like = like.as_ref().and_then(|list| list.plain());
         match like.as_ref().and_then(|list| list.first()) {
             Some(first) => (Map::of(first), List::of(first)),
             None => (None, None),
@@ -720,7 +739,16 @@ impl Reader {
         open.like = None;
         open.like_list = None;
         self.ways.fit_list(&mut items, open.place);
-        Some(Value::List(items.into()))
+        Some(self.list_of(items))
+    }
+
+    /// The list of these items, which all lie in it one way ([`lists_have_values`]).
+    #[inline(always)]
+    fn list_of(&self, items: New<AList>) -> Value {
+        Value::List(match self.lists_have_values {
+            true => items.into(),
+            false => List::made(items),
+        })
     }
 
     /// The map that ends here.

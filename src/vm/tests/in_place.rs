@@ -1033,6 +1033,7 @@ fn a_guess_missed_inside_a_call_in_place_is_in_the_functions_record() {
     let operands = |left| Seen::Operands {
         left,
         right: TagSet::INT,
+        lists: Lists::NONE,
     };
     assert_eq!(seen(1, 0), Some(operands(TagSet::INT)));
     assert_eq!(call(&mut i, Value::float(0.5)), "2.5");

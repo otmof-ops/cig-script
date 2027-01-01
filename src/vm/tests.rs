@@ -15,13 +15,15 @@ use cig_bytecode::{
     verify_module, wide_prefix, BurnRegion, HandlerEntry, Instr, Module, RegionLabel, RegionRow,
     UpvalDesc, UpvalKind, RESERVED_U32,
 };
-use cig_native::tagset::TagSet;
+use cig_native::tagset::{Lists, TagSet};
 use indexmap::IndexMap;
 
 /// Calls that a builtin makes.
 mod again;
 /// Calls a body makes by itself.
 mod called;
+/// Lists of numbers, which lie as such, and what is done with them held to lists of values.
+mod flat;
 /// Everyday forms in the second tier: two lists joined, and a method
 /// of a map by the shape its site keeps.
 mod forms;
@@ -135,11 +137,13 @@ fn driven<T>(m: &Module, mut f: impl FnMut(&Rc<Program>) -> T) -> Vec<T> {
 
 /// What a tests' body does each time it is entered: it hands the
 /// interpreter the rest of the function, or one instruction; it hands it
-/// one as a guess that failed; or it asks the host's `quick` for one.
+/// one as a guess that failed; or it asks the host's `quick` for one. In front of every fifth that it
+/// hands over it may make the lists that it can see lists of values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Turn {
     Whole,
     One,
+    Plain,
     Again,
     Quick,
 }
@@ -149,7 +153,7 @@ enum Turn {
 /// The four of them that leave a record are there again with recordings
 /// of two steps started wherever a driver can start one (decision 0003).
 type Style = (&'static str, Turn, bool, Option<TestPlan>, Place);
-const STYLES: [Style; 9] = [
+const STYLES: [Style; 10] = [
     (
         "the whole function, calls carried",
         Turn::Whole,
@@ -167,6 +171,13 @@ const STYLES: [Style; 9] = [
     (
         "one instruction at a time",
         Turn::One,
+        false,
+        None,
+        Place::Never,
+    ),
+    (
+        "one instruction at a time, and lists made lists of values",
+        Turn::Plain,
         false,
         None,
         Place::Never,
@@ -376,7 +387,9 @@ fn styles() -> impl Iterator<Item = Style> + Clone {
 /// `f` with the tests' bodies in `style`.
 fn in_style<T>(style: Style, f: impl FnOnce() -> T) -> T {
     let (_, turn, leave, plan, place) = style;
-    super::native::ONE_AT_A_TIME.with(|c| c.set(turn == Turn::One));
+    super::native::ONE_AT_A_TIME.with(|c| c.set(matches!(turn, Turn::One | Turn::Plain)));
+    let plain = if turn == Turn::Plain { 5 } else { 0 };
+    super::native::MAKES_PLAIN.set((plain, plain));
     super::native::THROUGH_AGAIN.with(|c| c.set(turn == Turn::Again));
     super::native::THROUGH_QUICK.with(|c| c.set(turn == Turn::Quick));
     super::native::LEAVE_AT_CALLS.with(|c| c.set(leave));
@@ -407,6 +420,7 @@ fn in_style<T>(style: Style, f: impl FnOnce() -> T) -> T {
     let out = f();
     super::native::PLACING.set(None);
     super::native::CALLING.set(None);
+    super::native::MAKES_PLAIN.set((0, 0));
     super::native::ONE_AT_A_TIME.with(|c| c.set(false));
     super::native::THROUGH_AGAIN.with(|c| c.set(false));
     super::native::THROUGH_QUICK.with(|c| c.set(false));
@@ -1053,6 +1067,7 @@ fn the_miss_that_gives_a_resume_point_up_is_reported_as_any_other() {
     let ints = Seen::Operands {
         left: TagSet::INT,
         right: TagSet::INT,
+        lists: Lists::NONE,
     };
     assert_eq!(seen(), Some(ints), "63 misses, every one on ints");
     // The 64th meets a float. Its count closes the point, and the
@@ -1062,6 +1077,7 @@ fn the_miss_that_gives_a_resume_point_up_is_reported_as_any_other() {
     let widened = Seen::Operands {
         left: TagSet::INT.join(TagSet::FLOAT),
         right: TagSet::INT,
+        lists: Lists::NONE,
     };
     assert_eq!(seen(), Some(widened), "the closing miss is reported");
     // It was the closing one: the body is not entered again.
@@ -1110,12 +1126,14 @@ fn again_reports_its_miss_to_the_observer_where_a_recording_is_open() {
     let ints = Seen::Operands {
         left: TagSet::INT,
         right: TagSet::INT,
+        lists: Lists::NONE,
     };
     assert_eq!(seen(&p), Some(ints));
     assert_eq!(add(&mut i, &p, Value::float(0.5), Value::Int(2)), "2.5");
     let widened = Seen::Operands {
         left: TagSet::INT.join(TagSet::FLOAT),
         right: TagSet::INT,
+        lists: Lists::NONE,
     };
     assert_eq!(seen(&p), Some(widened));
 
@@ -12396,7 +12414,7 @@ fn seen_at(proto: &Proto, ops: &[Op]) -> Vec<Seen> {
 /// An operand site that saw a float on either side.
 fn saw_float(seen: &Seen) -> bool {
     match seen {
-        Seen::Operands { left, right } => {
+        Seen::Operands { left, right, .. } => {
             TagSet::FLOAT.within(*left) || TagSet::FLOAT.within(*right)
         }
         _ => false,
@@ -12586,7 +12604,8 @@ fn a_recording_writes_what_each_kind_of_site_saw() {
         seen_at(add, &[Op::ADD]),
         vec![Seen::Operands {
             left: INT_FLOAT,
-            right: INT_FLOAT
+            right: INT_FLOAT,
+            lists: Lists::NONE,
         }]
     );
     let get = p.funcs.get(get_i).expect("get ran");
@@ -12622,7 +12641,8 @@ fn a_recording_writes_what_each_kind_of_site_saw() {
         seen_at(top, &[Op::GETINDEX]),
         vec![Seen::Operands {
             left: TagSet::LIST,
-            right: TagSet::INT
+            right: TagSet::INT,
+            lists: Lists::INTS,
         }]
     );
     let push =
@@ -12631,7 +12651,8 @@ fn a_recording_writes_what_each_kind_of_site_saw() {
         seen_at(top, &[Op::CALLM]),
         vec![Seen::Method {
             receiver: TagSet::LIST,
-            slot: push
+            slot: push,
+            lists: Lists::INTS,
         }]
     );
 }
@@ -12646,7 +12667,8 @@ fn a_site_that_saw_int_plus_float_is_told_from_one_that_saw_each_alone() {
         seen_at(mixed, &[Op::ADD]),
         vec![Seen::Operands {
             left: TagSet::INT,
-            right: TagSet::FLOAT
+            right: TagSet::FLOAT,
+            lists: Lists::NONE,
         }]
     );
     let alike = p.funcs.get(func_named(&p, "alike")).expect("alike ran");
@@ -12654,7 +12676,8 @@ fn a_site_that_saw_int_plus_float_is_told_from_one_that_saw_each_alone() {
         seen_at(alike, &[Op::ADD]),
         vec![Seen::Operands {
             left: INT_FLOAT,
-            right: INT_FLOAT
+            right: INT_FLOAT,
+            lists: Lists::NONE,
         }]
     );
 }
@@ -13056,13 +13079,17 @@ fn a_run_prints_what_each_site_saw_with_shapes_by_their_keys() {
         1,
         "{sites:#?}"
     );
-    assert_eq!(ending("getindex operands {list} {int}"), 1, "{sites:#?}");
+    assert_eq!(
+        ending("getindex operands {list} {int} lists [ints]"),
+        1,
+        "{sites:#?}"
+    );
     assert_eq!(ending(&format!("callf call fn{get}")), 1, "{sites:#?}");
     assert_eq!(ending(&format!("callf call fn{add}")), 2, "{sites:#?}");
     let push =
         crate::stdlib::method_slot(&Value::list(Vec::new()), "push").expect("a list has push");
     assert_eq!((push >> 16) & 0xff, 2);
-    let method = format!("callm method {{list}} 2:{}", push & 0xffff);
+    let method = format!("callm method {{list}} 2:{} lists [ints]", push & 0xffff);
     assert_eq!(ending(&method), 1, "{sites:#?}");
     assert!(!lines.iter().any(|l| l.contains("more")), "{lines:#?}");
 }

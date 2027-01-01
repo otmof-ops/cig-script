@@ -12,6 +12,7 @@
 use super::loops::{first_tier, mixed_items, second_tier, shown};
 use super::*;
 use crate::stdlib::{parts_behind_another, parts_by_their_number, Alone, Parts};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// `add R2, R0, R1` and a `ret`: the program and the instruction.
 fn sum() -> (Rc<Program>, DecodedInstr) {
@@ -578,6 +579,121 @@ fn the_value_under_a_key_lies_where_the_map_has_it() {
     // What is no map, and what is no text.
     assert_eq!(at_key(ByKey::Item, &key, &key), Err("another way"));
     assert_eq!(at_key(ByKey::Item, &on, &Value::Int(1)), Err("another way"));
+}
+
+/// An item is lent by the index that a script writes, from the end as well, however the list's items lie.
+/// Where the script gets an error there is none.
+#[test]
+fn an_item_is_lent_by_the_index_that_a_script_writes() {
+    let kinds = [
+        [Value::Int(4), Value::Int(-5), Value::Int(6)],
+        [Value::float(0.5), Value::float(-0.0), Value::float(2.25)],
+        [Value::bool(true), Value::bool(false), Value::bool(true)],
+        [Value::str("a text"), Value::Null, Value::Int(1)],
+    ];
+    for items in kinds {
+        let list = Value::list(items.to_vec());
+        let end = items.len() as i64;
+        for index in (-end - 1..=end).chain([i64::MIN, i64::MAX]) {
+            let is_there = (-end..end).contains(&index);
+            let item = is_there.then(|| &items[index.rem_euclid(end) as usize]);
+            let lent = <BodyHost<'_, '_, '_> as Host>::item_of(&list, index);
+            let item = item.map(cig_native::value::taken_apart);
+            assert_eq!(lent, item, "{} at {index}", list.repr());
+        }
+    }
+}
+
+/// A list that machine code takes for one of values is one from then on, with the room that it asks
+/// for, and has what it had.
+#[test]
+fn a_list_is_made_one_of_values_where_machine_code_asks_for_it() {
+    let before = crate::drops::alive();
+    let texts = vec![Value::str("a"), Value::Null];
+    let ints = (0..40).map(Value::Int).collect();
+    let floats = vec![Value::float(0.5), Value::float(-0.0)];
+    let bools = vec![Value::bool(true); 100];
+    for items in [Vec::new(), texts, ints, floats, bools] {
+        for more in [0, 1, 7, 200] {
+            let list = Value::list(items.clone());
+            let other = list.clone();
+            let (Value::List(held), said) = (&list, list.repr()) else {
+                unreachable!()
+            };
+            for _ in 0..2 {
+                let at = <BodyHost<'_, '_, '_> as Host>::made_plain(&list, more);
+                assert!(!held.is_of_numbers() && held.room() >= items.len() + more as usize);
+                assert_eq!(at, held.items().as_ptr() as u64);
+            }
+            assert_eq!((list.repr(), other.repr()), (said.clone(), said));
+        }
+    }
+    assert_eq!(crate::drops::alive(), before);
+}
+
+/// An item that machine code hands over goes behind the others, or in the place of one, as a script's
+/// would, whatever the list has by then. Where there is no such place it's given back.
+#[test]
+fn an_item_that_machine_code_hands_over_goes_where_a_scripts_would() {
+    let before = crate::drops::alive();
+    let one_of_each = || {
+        let list = Value::list(vec![Value::str("in a list")]);
+        let numbers = [Value::Int(3), Value::float(0.5), Value::bool(true)];
+        let others = [Value::str("a text"), Value::Null, list];
+        numbers.into_iter().chain(others).collect::<Vec<Value>>()
+    };
+    for (first, other) in (0..36).map(|n| (n / 6, n % 6)) {
+        let (list, mut twin) = (Value::list(Vec::new()), Vec::new());
+        for n in 0..40i64 {
+            let value = |every: i64| {
+                let is_other = n % every == every - 1;
+                one_of_each().swap_remove(if is_other { other } else { first })
+            };
+            <BodyHost<'_, '_, '_> as Host>::append(&list, value(7));
+            twin.push(value(7));
+            for index in [0, -1, n / 2, -n - 1, n + 1, -n - 2, i64::MIN] {
+                let at = normalize_index(index, twin.len());
+                let put = <BodyHost<'_, '_, '_> as Host>::put_over(&list, index, value(5));
+                match at.and_then(|at| twin.get_mut(at)) {
+                    Some(item) => {
+                        assert!(put.is_ok(), "{index} of {}", n + 1);
+                        *item = value(5);
+                    }
+                    None => assert!(put.is_err_and(|back| back.equals(&value(5)))),
+                }
+            }
+            assert_eq!(list.repr(), Value::list(twin.clone()).repr());
+        }
+        // Numbers of one kind lie as such as long as nothing else came.
+        let Value::List(held) = &list else {
+            unreachable!()
+        };
+        assert_eq!(held.is_of_numbers(), first < 3 && first == other);
+    }
+    // Nobody has a list open while a body runs. If somebody reads it all the same, this is the error
+    // that it is for everybody, and no item gets lost.
+    for list in [Value::Int(1), Value::Null].map(|item| Value::list(vec![item])) {
+        let Value::List(held) = &list else {
+            unreachable!()
+        };
+        let (reading, was) = (held.look(), list.repr());
+        let puts: [&dyn Fn(); 2] = [
+            &|| <BodyHost<'_, '_, '_> as Host>::append(&list, Value::str("more")),
+            &|| {
+                drop(<BodyHost<'_, '_, '_> as Host>::put_over(
+                    &list,
+                    0,
+                    Value::str("new"),
+                ))
+            },
+        ];
+        for puts in puts {
+            assert!(catch_unwind(AssertUnwindSafe(puts)).is_err());
+        }
+        drop(reading);
+        assert_eq!(list.repr(), was);
+    }
+    assert_eq!(crate::drops::alive(), before);
 }
 
 /// Machine code asks for room in a list and puts the item there itself. The items stay as they

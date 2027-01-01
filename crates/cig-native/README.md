@@ -54,7 +54,7 @@ footer         80 bytes, at the body's end
 | 0 | 8 | magic, ASCII `CIGNATV1` |
 | 8 | 4 | format version: `4` |
 | 12 | 4 | architecture: `1` x86-64, `2` aarch64 |
-| 16 | 4 | interface version: `22` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
+| 16 | 4 | interface version: `23` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
 | 20 | 4 | code length |
 | 24 | 4 | entry count |
 | 28 | 4 | site count |
@@ -380,7 +380,7 @@ where the stack has room for it.
 
 ## The helpers
 
-There are twenty-six helper functions a body calls, through its
+There are thirty-two helper functions a body calls, through its
 `ctx.helpers`:
 
 | offset | signature | what |
@@ -409,8 +409,14 @@ There are twenty-six helper functions a body calls, through its
 | 168 | `compares(ctx, how, tag_x, x, tag_y, y) -> u32` | whether two values are equal (`how` 0), or the first is less than the second (1), or no more than it (2): 1 or 0, or 2 where a script has an error there |
 | 176 | `builtin(ctx, which, tags, a, b, c) -> (u64, u64)` | what a builtin or a method gives that looks at nothing but its up to three arguments, which are lent: the tag and the word of the result; or `RAISED`, and the host keeps the error; or `ANOTHER_WAY`, with nothing done |
 | 184 | `at_key(ctx, how, map, key) -> u64` | the address of the value that the map at `map` has under the text at `key`; `NO_KEY` where it has none, and `NOT_BY_KEY` where the runtime can't say. For a write and for `inc` a key that isn't there is made |
-| 192 | `make_room(ctx, list) -> u64` | the list at `list` gets room for one item more, or for many: the address where its items lie from then on. The body puts the new one there and says that there is one more |
+| 192 | `make_room(ctx, list) -> u64` | the list at `list` gets room for one item more of its own kind, or for many: the address where its items lie from then on. The body puts the new one there and says that there is one more |
 | 200 | `new_function(ctx, which, n, at) -> u64` | the address of the block of a new value of the program's function `which`, held once by the body. The `n` variables that it captures are laid down from the address `at` on, two words each: a value, or `SHARED` and the address of the register that carries the cell. They are lent. 0 with nothing made where the runtime has no such function, or where a register carries no cell |
+| 208 | `item_of(ctx, list, index) -> (u64, u64)` | the tag and the word of the item at the place `index` of the list whose block is at `list`, however its items lie; an index below zero counts from the end, and `NO_ITEM` stands in the tag's place where there is none. No holder is counted for it |
+| 216 | `new_flat(ctx, kind, room) -> u64` | `new_list`, of a list whose memory is for `room` whole numbers, floats or bools that lie as such |
+| 224 | `settles(ctx, list)` | the list at `list`, which the body made and nobody else has, has its items as such from then on, if they are values and all of one such kind |
+| 232 | `append(ctx, list, tag, word)` | the value goes behind the last item of the list at `list`, in whatever form its items lie; the body's holder of it is the list's from then on, and where the items lie is to be read anew |
+| 240 | `put_over(ctx, list, index, tag, word) -> u64` | the same in place of the item at the place `index` (below zero from the end), which the list lets go of: 1. 0 where there is no such item: nothing has changed then, and the value is the body's still |
+| 248 | `made_plain(ctx, list, more) -> u64` | the list at `list` has its items as values from here on, whatever they were, and room for `more` behind them: the address where the first one lies. For code that nobody could tell how the items lie. What only looks at a list for a script never does this |
 
 **`run` may carry a call.** Where the range holds a `call`, the runtime
 makes it and runs the callee to its return under the body (on frames

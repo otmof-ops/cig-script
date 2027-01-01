@@ -125,7 +125,7 @@ fn action_arg(a: &[Value], i: usize, name: &str, s: Span) -> Result<Action, Diag
             }
             ("agent", Value::Str(n)) => act.agent = Some(n.to_string()),
             ("roots", Value::List(items)) => {
-                for r in items.borrow().iter() {
+                for r in items.items().iter() {
                     let p = std::path::PathBuf::from(r.said(s)?);
                     let abs = if p.is_absolute() {
                         p
@@ -203,8 +203,8 @@ fn opts_arg(a: &[Value], i: usize, name: &str, s: Span) -> Result<Opts, Diagnost
                 };
                 for (n, ver) in tm.borrow().iter() {
                     let (version, build) = match ver {
-                        Value::List(l) if l.borrow().len() == 2 => {
-                            let l = l.borrow();
+                        Value::List(l) if l.len() == 2 => {
+                            let l = l.items();
                             (l[0].said(s)?, l[1].said(s)?)
                         }
                         other => (other.said(s)?, String::new()),
