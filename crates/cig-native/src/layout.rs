@@ -32,8 +32,8 @@
 //! size of the runtime's own value type is no substitute: with narrower
 //! pointers it has another size.
 
-/// The context's size: 192 bytes, aligned to 8.
-pub const CONTEXT_SIZE: usize = 192;
+/// The context's size: 184 bytes, aligned to 8.
+pub const CONTEXT_SIZE: usize = 184;
 
 /// Where [`Context::steps_left`](crate::Context::steps_left) is: an
 /// `i64`.
@@ -68,6 +68,9 @@ pub const CONTEXT_HELPERS: usize = 48;
 /// name every field.
 pub const CONTEXT_HOST: usize = 56;
 
+/// Where [`Context::free`](crate::Context::free) is: a `u32`.
+pub const CONTEXT_FREE: usize = 64;
+
 /// Where [`Context::within`](crate::Context::within) is: a `u32`.
 pub const CONTEXT_WITHIN: usize = 68;
 
@@ -87,18 +90,14 @@ pub const CONTEXT_TOP: usize = 88;
 /// bytes.
 pub const CONTEXT_TOP_END: usize = 96;
 
-/// Where [`Context::regs_end`](crate::Context::regs_end) is: a pointer of
-/// eight bytes.
-pub const CONTEXT_REGS_END: usize = 104;
-
 /// Where [`Context::slots`](crate::Context::slots) start: a `u64` for each of
 /// [`MAX_ARGS`](crate::MAX_ARGS) arguments, and one for a result.
-pub const CONTEXT_SLOTS: usize = 112;
+pub const CONTEXT_SLOTS: usize = 104;
 
 /// Where [`Context::letters`](crate::Context::letters) is: a pointer of eight
 /// bytes, or null. What it points to is an address of eight bytes for each
 /// character of one byte.
-pub const CONTEXT_LETTERS: usize = 184;
+pub const CONTEXT_LETTERS: usize = 176;
 
 /// The size of a call's record ([`Frame`](crate::Frame)).
 pub const FRAME_SIZE: usize = 64;
@@ -112,8 +111,8 @@ pub const FRAME_ENTERED: usize = 56;
 /// The size of a function's row in the table at `functions`.
 pub const FUNCTION_SIZE: usize = 48;
 
-/// Where, in a row, the address of the function's body is: a `u64`, zero where
-/// the runtime makes the calls.
+/// Where, in a row, the address of the function's body is, [`DOOR`] bytes on: a `u64`. Where the
+/// runtime makes the calls it's that of code which refuses every call.
 pub const FUNCTION_CODE: usize = 0;
 
 /// Where, in a row, the address of the function's site cells is: a `u64`.
@@ -148,26 +147,54 @@ pub const FUNCTION_TAKES: usize = 36;
 /// the call: that comes to the same error, and raises it as the interpreter does.
 pub const FUNCTION_ENTRY: usize = 40;
 
+/// So many bytes behind its first one a body may have a way in for other bodies alone. They go in
+/// there by whatever convention the back end has that made them all, and a function's row has
+/// that address ([`FUNCTION_CODE`]). The runtime goes in at the first byte. So does a body
+/// whose back end has no other way: it takes as much away from what the row says.
+///
+/// The code that refuses every call does so at either of the two. By the second it leaves every
+/// register as it was, but for the two of the result.
+pub const DOOR: usize = 64;
+
+/// A body may read the cells of a function that isn't loaded yet, for as many pcs as this:
+/// they are zeros. For a pc behind that it has to know that the function is loaded.
+pub const CELLS_AT_LEAST: u32 = 1 << 16;
+
+/// A body that machine code calls has fewer registers than this with those of its calls
+/// in place. Nobody asks whether there is room for them: the runtime gives records
+/// ([`Context::top_end`](crate::Context::top_end)) for no more calls than it has so many
+/// registers for each, and it opens no row to a body that has more
+/// ([`Functions::open`](crate::frames::Functions::open)).
+pub const REGISTERS: u32 = 1024;
+
 /// How many arguments of a call come in registers of the machine's: the first
 /// ones. The others are in the function's own.
 ///
-/// A body is entered with a word that says how. Its lower half is a resume index
-/// where the runtime enters it. Where machine code calls its function that half is
-/// [`CALLED`] with the tags of these arguments, a byte each, the first one's lowest:
-/// so one comparison says that the function is called with values of such kinds. One
-/// that it doesn't take is null. The upper half is what goes into the call's record
-/// as [`Frame::marks`](crate::Frame::marks) then, and the word can be written there
-/// as it is ([`FRAME_HOW`]). A body that is called has more arguments behind the
-/// word: the address of the function's `R(0)`, and the words of the call's own first
-/// four.
+/// A body is one function ([`BodyFn`](crate::loader::BodyFn)) that is entered in two
+/// ways. The record it is handed says which:
 ///
-/// It looks whether there is room for the call
-/// ([`Context::top_end`](crate::Context::top_end),
-/// [`Context::regs_end`](crate::Context::regs_end)), and returns [`REFUSED`]
-/// where there is not. Otherwise it writes the record and goes on at the
-/// function's first instruction. Nothing lies in the function's registers then
+/// - **By the runtime, at a resume index:** there is no record, and the word behind the
+///   context is the index. The context has the steps that are left, where the frame is, and its
+///   record ([`Context::top`](crate::Context::top)).
+/// - **By another body, which calls its function.** The word behind the context is the
+///   address of the function's `R(0)`, and behind that come the steps that are left, the
+///   call's record, and the words of its own first four arguments. An argument that it
+///   doesn't take is null.
+///
+/// Whoever makes the call has written its record: the one after its own, or behind those of
+/// the calls in place that it makes the call in. It says how the function is called
+/// ([`FRAME_HOW`]) and how many steps were left then ([`FRAME_ENTERED`]).
+///
+/// The body that is called looks whether there may be so many records
+/// ([`Context::top_end`](crate::Context::top_end)), and returns [`REFUSED`] where not.
+/// Otherwise the record is the innermost from there on, and it goes on at the function's first
+/// instruction. Nothing lies in the function's registers then
 /// but a fifth argument and those behind it, and nothing behind them
 /// ([`mod@frames`](crate::frames) says who holds what).
+///
+/// **It gives back the same whoever entered it.** A function that gets to its return gives its
+/// result ([`RETURNED`]), and none of its registers has anything that the body kept there. A
+/// body that was entered at a resume index doesn't know that. Whoever did so ends the frame.
 pub const ARGUMENTS: usize = 4;
 
 /// Where a builtin's walk has its registers that a body has in place
@@ -194,30 +221,30 @@ pub const WALK_MADE: u32 = 4;
 /// The function's own `R(0)`: the item.
 pub const WALK_FIRST: u32 = 5;
 
-/// In the lower half of the word that a body is entered with: its function is
-/// called. No resume index has this bit, and no tag of the fourth argument.
-pub const CALLED: u32 = 1 << 31;
-
-/// How far up in that word the marks of the call's record are.
-pub const MARKS: u32 = 32;
-
-/// Where in a record that word goes: the marks lie where they have to then, and the
-/// rest where a record that the runtime has seen has its function.
+/// Where, in a call's record, whoever makes the call says how. The lower half of these eight
+/// bytes has the tags of the function's first four arguments, a byte each, the first one's
+/// lowest: so one comparison says that it is called with values of such kinds. The upper half
+/// is [`Frame::marks`](crate::Frame::marks). In a record that the runtime has seen the lower
+/// half says something else, so a body reads it before it asks the runtime for anything.
 pub const FRAME_HOW: usize = 0;
+
+/// How far up in that word the marks are.
+pub const MARKS: u32 = 32;
 
 /// What a body returns that was called and did nothing: the runtime makes the
 /// call. It lies right below [`RETURNED`], so one comparison says of a call whether
 /// the function has returned, with whatever.
 pub const REFUSED: u64 = RETURNED - 1;
 
-/// What a body returns that was called and has made its function's return: this
+/// What a body returns that has made its function's return: this
 /// and the tag of the result ([`returned`]), whose word comes with it.
 ///
-/// [`Context::top`](crate::Context::top) is the caller's record again then, and
-/// [`Context::frame`](crate::Context::frame) is where the function's `R(0)` was.
-/// None of the function's own registers owns anything any more, and the one below
-/// them is as the caller left it. No [`Stop`](crate::Stop) has such bits, nor has
+/// None of the function's own registers owns anything any more that the body had, and the one
+/// below them is as the caller left it. No [`Stop`](crate::Stop) has such bits, nor has
 /// [`REFUSED`], and what the runtime's helpers are told is never one of either.
+///
+/// However a body comes back, [`Context::steps_left`](crate::Context::steps_left) says how many
+/// steps are left.
 pub const RETURNED: u64 = u64::MAX - 0xF;
 
 /// The tag of the value that a function gave back whose body returned `what`.
@@ -472,14 +499,13 @@ const _: () = {
     assert!(CONTEXT_FRAME == CONTEXT_RIGHT + 8);
     assert!(CONTEXT_HELPERS == CONTEXT_FRAME + 8);
     assert!(CONTEXT_HOST == CONTEXT_HELPERS + 8);
-    // Four bytes between the two are nobody's.
-    assert!(CONTEXT_WITHIN == CONTEXT_HOST + 8 + 4);
+    assert!(CONTEXT_FREE == CONTEXT_HOST + 8);
+    assert!(CONTEXT_WITHIN == CONTEXT_FREE + 4);
     assert!(CONTEXT_WAYS == CONTEXT_WITHIN + 4);
     assert!(CONTEXT_FUNCTIONS == CONTEXT_WAYS + 8);
     assert!(CONTEXT_TOP == CONTEXT_FUNCTIONS + 8);
     assert!(CONTEXT_TOP_END == CONTEXT_TOP + 8);
-    assert!(CONTEXT_REGS_END == CONTEXT_TOP_END + 8);
-    assert!(CONTEXT_SLOTS == CONTEXT_REGS_END + 8);
+    assert!(CONTEXT_SLOTS == CONTEXT_TOP_END + 8);
     assert!(CONTEXT_LETTERS == CONTEXT_SLOTS + 8 * (crate::MAX_ARGS + 1));
     assert!(CONTEXT_SIZE == CONTEXT_LETTERS + 8);
 

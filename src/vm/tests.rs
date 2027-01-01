@@ -4982,18 +4982,25 @@ fn callbacks_reuse_one_set_of_registers_and_carry_nothing_over() {
         // Each callback's R1 starts null, never the last callback's value
         // or its cell.
         assert_eq!(got.repr(), "[null, null, null]", "cell: {cell}");
-        // The set the run gave back holds no value, cell, frame or try.
-        let kept = i.vm_regs.as_ref().expect("a kept set");
-        assert!(kept.stack.is_empty() && kept.cells.is_empty());
-        assert!(kept.frames.is_empty() && kept.tries.is_empty());
-        assert!(kept.burns.is_empty() && kept.closures.is_empty());
-        assert!(kept.stack.capacity() > 0);
-        // A second run takes it and gives it back.
-        assert_eq!(
-            run(&mut i, &program(&m)).unwrap().repr(),
-            "[null, null, null]"
-        );
-        assert!(i.vm_regs.is_some());
+        // The sets that were given back hold no value, cell, frame or try. There is one for the
+        // run and one for its callbacks, and a second run takes what there is.
+        let sets_are_empty = |i: &Interp| {
+            assert!((1..=2).contains(&i.vm_regs.len()), "{}", i.vm_regs.len());
+            for kept in &i.vm_regs {
+                assert!(kept.stack.is_empty() && kept.cells.is_empty());
+                assert!(kept.frames.is_empty() && kept.tries.is_empty());
+                assert!(kept.burns.is_empty() && kept.closures.is_empty());
+            }
+            assert!(i.vm_regs.iter().any(|kept| kept.stack.capacity() > 0));
+        };
+        sets_are_empty(&i);
+        for _ in 0..2 {
+            assert_eq!(
+                run(&mut i, &program(&m)).unwrap().repr(),
+                "[null, null, null]"
+            );
+            sets_are_empty(&i);
+        }
     }
 }
 
@@ -5008,7 +5015,7 @@ fn a_builtin_makes_all_its_calls_on_one_machine() {
         let mut i = interp();
         let before = super::AGAIN.with(std::cell::Cell::get);
         let ended = run(&mut i, &p).map(|_| ()).map_err(|e| e.message);
-        assert!(i.vm_regs.is_some(), "the registers came back: {src}");
+        assert!(!i.vm_regs.is_empty(), "the registers came back: {src}");
         assert_eq!(i.calls_left(), interp().calls_left(), "{src}");
         (super::AGAIN.with(std::cell::Cell::get) - before, ended)
     };
@@ -12831,7 +12838,7 @@ fn a_recorded_run_gives_back_what_a_run_gives_back() {
             0,
             "{src}: the depth is given back"
         );
-        assert!(i.vm_regs.is_some(), "{src}: the registers are given back");
+        assert!(!i.vm_regs.is_empty(), "{src}: the registers are given back");
         assert_eq!(made(&i), u32::from(plan.is_some()));
         r.err().map(|d| (d.code, d.message, d.line, d.col))
     };
@@ -13961,7 +13968,7 @@ fn a_recording_is_carried_on_the_plain_machine_and_the_frames_come_back() {
             .err()
             .map(|d| (d.code, d.message.clone(), d.line, d.col));
         let kept = (i.steps(), i.loop_depth, i.call_depth_for_tests());
-        assert!(i.vm_regs.is_some(), "{src}: the registers are given back");
+        assert!(!i.vm_regs.is_empty(), "{src}: the registers are given back");
         (r.ok(), buf.text(), end, kept, (quick().0 - before, i.left))
     };
     let (want, want_out, want_end, want_kept, (_, want_left)) = ran(S5, None);
