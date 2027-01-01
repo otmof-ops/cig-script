@@ -1371,7 +1371,7 @@ pub(crate) mod tests {
                 self.calls += 1;
                 std::ptr::null()
             }
-            fn step_in(&mut self, _ctx: &mut Context) -> bool {
+            fn step_in(&mut self, _ctx: &mut Context, _pc: u32) -> bool {
                 self.calls += 1;
                 false
             }
