@@ -12,6 +12,10 @@ cig_heap::take!();
 // to the system (`src/begin.rs`). `build.rs` names them to the linker.
 cigscript::begins_at_once!();
 
+// A function of the unwinder that would say things beside a crash's one line
+// (`src/unwinding.rs`). `build.rs` has the linker wrap it.
+cigscript::unwinds_quietly!();
+
 // musl's `memcpy` and `memmove` on x86_64 start slowly on the small sizes cig
 // copies most; the static x86_64 build takes both from `crates/cig-copy`
 // (cig-script#243, step 0). `build.rs` has the linker wrap the two names for
