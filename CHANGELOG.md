@@ -33,12 +33,18 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
-- **Functions call each other for less in machine code** (#388, decision 0053). A call hands over
-  what the caller has in registers, and the registers and records of a run lie where they stay
-  until it's over, so nobody asks where they are. cig reserves up to 171 MiB of addresses for
-  that, and no memory for them. Under `ulimit -v` it's 16 MiB, or a 64th of the limit if that is
-  more, and a program that needs all of its limit but for that much may be refused memory now that
-  it got before.
+- **Compiled programs hold a quarter less memory and take 3% fewer cycles** (#388, decision 0014).
+  What only machine code calls had no profile in a release of cig, and lay all over the binary: a
+  compiled Sieve had 3.5 MB of it in memory to run 750 KB. A release builds a compiler for itself
+  first now. Programs of machine code train it beside the scripts, and what they come to lies
+  together, right behind what a start does. Over 49 programs the peak is 0.73 of what it was, and the
+  cycles 0.97: Sieve of Are We Fast Yet holds 3.2 MB and had 4.6, and small programs 2.0 to 2.4 where
+  they had 4.0 to 4.4. Behind that lies what the first run of a script does, which touches 40 pieces of the
+  binary where it touched 53 to 82.
+- **cig is 2.3 MB smaller, and so is every compiled program** (#388, decision 0014). The linker's
+  table of the names of cig's functions was a seventh of the file. They're there for crash reports,
+  and a release on Linux has them packed now: 0.19 MB, in a section that's never loaded and that a
+  cig reads when it has crashed. A profiler wants a build of one's own.
 - **A variable that nobody shares needs no cell** (#388, decision 0019, section 6). A row of a body
   names the instruction that would give it one. The runtime takes the value out of the cell before
   such a body is entered, and puts it into one where that stops. (Internal.)
@@ -47,11 +53,42 @@ the release does not publish without one (`tests/release_corpus.rs`,
   of it, the body makes none. Rows behind those of the calls say which registers would have it, and
   the runtime makes it where it makes the frames. `cigscript::walks` says of a loop whether it may
   walk its list itself when the functions in some registers are known (decision 0039, section 6).
+- **A program that has just outgrown the first 4 MB of its heap holds 2 MB less** (#388, decision
+  0055). In the static builds those are in small pages, and what comes behind them was in huge ones
+  of 2 MB. The allocator takes half a megabyte of addresses for each size of block from 8 to 64 KB,
+  so a program with blocks of nine sizes had a huge page for the ninth, however little it held.
+  Now the first 2 MB behind them go by what begins them. Five of the ten everyday programs hold 2 MB
+  less of their 9 to 12, and none of those takes longer.
+- **A block of 16 KB or more comes in whole** (#388, decision 0055). Where the heap has small pages
+  such a block took a page fault for each 4 KB of it, 5,000 cycles each. Now it takes one call to
+  the system. Over 26 short programs that's 0.997 of the cycles, `strings` takes 0.96 and
+  `regex-ish` 0.95.
+- **Functions call each other for less in machine code** (#388, decision 0053). A call hands over
+  what the caller has in registers, and the registers and records of a run lie where they stay
+  until it's over, so nobody asks where they are. cig reserves up to 171 MiB of addresses for
+  that, and no memory for them. Under `ulimit -v` it's 16 MiB, or a 64th of the limit if that is
+  more, and a program that needs all of its limit but for that much may be refused memory now that
+  it got before. Windows counts what a process could write to: 16 MiB for a run there, and 128 KiB
+  more for each builtin that runs a function inside of another.
 - **The board can be objected to, and says what it can't read** (#388). `bench/field/objections.toml`
   has everything that was ever said against it, a cell has a `?` until that's settled, and
   `field.py again PROGRAM SIDE` measures a cell once more and says whether it agrees. Of energy,
   which GitHub's machines don't tell, the head of a board says that it's measured privately.
   (Internal.)
+- **A piece of a text is taken with fewer questions** (#388). `t.slice(i, j)` asked twice what kind of
+  thing it was given and how the text counts its characters. Where both ends are whole numbers and
+  the text is known to be one byte a character, it goes straight there: 170 instructions less of 520
+  for a short piece. Json of Are We Fast Yet, which cuts its input into tokens, takes 0.94 of its
+  cycles.
+- **`[0].repeat(n)` works its count out first** (#388). Machine code can make the list with room for
+  all of it then, and not a list of one that is made again for the others. It holds for a list with
+  one constant in it, where nobody can see which came first. With cig-compile's half a loop that
+  makes rows of a computed length takes 0.79 of its cycles, and Storage of Are We Fast Yet 0.97.
+- **Both engines say the same of where an error was** (#388, decision 0052). In `"x" >> int >> str`
+  it's `int` that fails. A script's first runs, on the tree walker, marked the whole pipe, and later
+  ones, on bytecode, the function. Both mark the function now, where that's all there is to the right
+  of the `>>`. And a line that is too long to be printed (`E514`) is marked at its `exhale`, where the
+  first runs had the value that was the last straw. A random program found it.
 - **The first run on a machine has its machine code sooner** (#388, decision 0015, section 3). Where
   no compiler is known yet, a run waited until the compiler had hashed its own file to say which one
   it is, while `cig` hashed the same file beside it. Now the compiler is told which file was
