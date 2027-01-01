@@ -44,7 +44,8 @@ the release does not publish without one (`tests/release_corpus.rs`,
   until it's over, so nobody asks where they are. cig reserves up to 171 MiB of addresses for
   that, and no memory for them. Under `ulimit -v` it's 16 MiB, or a 64th of the limit if that is
   more, and a program that needs all of its limit but for that much may be refused memory now that
-  it got before.
+  it got before. Windows counts what a process could write to: 16 MiB for a run there, and 128 KiB
+  more for each builtin that runs a function inside of another.
 - **The board can be objected to, and says what it can't read** (#388). `bench/field/objections.toml`
   has everything that was ever said against it, a cell has a `?` until that's settled, and
   `field.py again PROGRAM SIDE` measures a cell once more and says whether it agrees. Of energy,
