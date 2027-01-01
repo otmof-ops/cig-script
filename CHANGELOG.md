@@ -39,6 +39,10 @@ the release does not publish without one (`tests/release_corpus.rs`,
   so a program with blocks of nine sizes had a huge page for the ninth, however little it held.
   Now the first 2 MB behind them go by what begins them. Five of the ten everyday programs hold 2 MB
   less of their 9 to 12, and none of those takes longer.
+- **A block of 16 KB or more comes in whole** (#388, decision 0055). Where the heap has small pages
+  such a block took a page fault for each 4 KB of it, 5,000 cycles each. Now it takes one call to
+  the system. Over 26 short programs that's 0.997 of the cycles, `strings` takes 0.96 and
+  `regex-ish` 0.95.
 - **Functions call each other for less in machine code** (#388, decision 0053). A call hands over
   what the caller has in registers, and the registers and records of a run lie where they stay
   until it's over, so nobody asks where they are. cig reserves up to 171 MiB of addresses for
