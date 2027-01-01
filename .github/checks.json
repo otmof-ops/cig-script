@@ -1,82 +1,18 @@
 [
   {
-    "name": "orchestrator",
+    "name": "arm-generator",
     "repository": "cig-compile",
-    "commit": "3c942a81aea2152810292a452a8ae56b0eff7531",
-    "os": "ubuntu-latest",
-    "minutes": 170,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; DIFF_AUDIT=1 DIFF_BODIES=every-checked,every,loops DIFF_PROFILE=seen,lies,each,plan,marks,some,part DIFF_BACKENDS=flint,cranelift DIFF_WARMED=0 DIFF_LATE=0 DIFF_BUDGETS=0 DIFF_FILTER=cig-orchestrator cargo test --release --test differential 2>&1 | tee orch.log; grep -E \"largest of those|^differential:\" orch.log; ! grep -q \"^DIFFERS\" orch.log"
-  },
-  {
-    "name": "generator",
-    "repository": "cig-compile",
-    "commit": "3c942a81aea2152810292a452a8ae56b0eff7531",
-    "os": "ubuntu-latest",
+    "commit": "1aadff0cee936b512fe5975c6ec713456ee6dfe6",
+    "os": "ubuntu-24.04-arm",
     "minutes": 170,
     "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; cargo test --release --no-fail-fast -p cig-codegen"
   },
   {
-    "name": "units-1",
+    "name": "arm-units",
     "repository": "cig-compile",
-    "commit": "3c942a81aea2152810292a452a8ae56b0eff7531",
-    "os": "ubuntu-latest",
+    "commit": "1aadff0cee936b512fe5975c6ec713456ee6dfe6",
+    "os": "ubuntu-24.04-arm",
     "minutes": 170,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; CIG_IR_FROM=760000000 CIG_IR_UNITS=1100000 cargo test --release -p cig-codegen --lib -- ir::held::"
-  },
-  {
-    "name": "units-2",
-    "repository": "cig-compile",
-    "commit": "3c942a81aea2152810292a452a8ae56b0eff7531",
-    "os": "ubuntu-latest",
-    "minutes": 170,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; CIG_IR_FROM=761500000 CIG_IR_UNITS=1100000 cargo test --release -p cig-codegen --lib -- ir::held::"
-  },
-  {
-    "name": "units-3",
-    "repository": "cig-compile",
-    "commit": "3c942a81aea2152810292a452a8ae56b0eff7531",
-    "os": "ubuntu-latest",
-    "minutes": 170,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; CIG_IR_FROM=763000000 CIG_IR_UNITS=1100000 cargo test --release -p cig-codegen --lib -- ir::held::"
-  },
-  {
-    "name": "the-unit",
-    "repository": "cig-compile",
-    "commit": "3c942a81aea2152810292a452a8ae56b0eff7531",
-    "os": "ubuntu-latest",
-    "minutes": 170,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; CIG_IR_FROM=730916115 CIG_IR_UNITS=1 cargo test --release -p cig-codegen --lib -- ir::held:: && CIG_IR_FROM=9050070563 CIG_IR_UNITS=1 cargo test --release -p cig-codegen --lib -- ir::held::"
-  },
-  {
-    "name": "debug-units",
-    "repository": "cig-compile",
-    "commit": "3c942a81aea2152810292a452a8ae56b0eff7531",
-    "os": "ubuntu-latest",
-    "minutes": 170,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; CIG_IR_FROM=764700000 CIG_IR_UNITS=60000 cargo test -p cig-codegen --lib -- ir::held::"
-  },
-  {
-    "name": "calls",
-    "repository": "cig-compile",
-    "commit": "3c942a81aea2152810292a452a8ae56b0eff7531",
-    "os": "ubuntu-latest",
-    "minutes": 170,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; DIFF_AUDIT=1 DIFF_BODIES=every,loops DIFF_PROFILE=seen,lies,marks,some DIFF_BACKENDS=flint,cranelift DIFF_WARMED=0 DIFF_LATE=0 DIFF_BUDGETS=0 DIFF_FILTER=random/ DIFF_CALLED_RANDOM=76200000:75 DIFF_NESTED_RANDOM=76200000:75 DIFF_PLACED_RANDOM=76200000:75 DIFF_THROUGH_RANDOM=76200000:75 DIFF_TREES_RANDOM=76200000:75 DIFF_TYPED_RANDOM=76200000:75 DIFF_SHARED_RANDOM=76200000:75 DIFF_OBJECTS_RANDOM=76200000:75 cargo test --release --test differential"
-  },
-  {
-    "name": "asserts",
-    "repository": "cig-compile",
-    "commit": "3c942a81aea2152810292a452a8ae56b0eff7531",
-    "os": "ubuntu-latest",
-    "minutes": 170,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo test --release --no-fail-fast -p cig-codegen"
-  },
-  {
-    "name": "clippy",
-    "repository": "cig-compile",
-    "commit": "3c942a81aea2152810292a452a8ae56b0eff7531",
-    "os": "ubuntu-latest",
-    "minutes": 170,
-    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; cargo clippy --workspace --all-targets -- -D warnings"
+    "run": "export CIGSCRIPT_SRC=$PWD/../cigscript-src; git clone -q https://github.com/otmof-ops/cig-script \"$CIGSCRIPT_SRC\"; git -C \"$CIGSCRIPT_SRC\" checkout -q \"$(sed -nE 's/^cigscript = .*rev = \"([0-9a-f]{40})\".*/\\1/p' Cargo.toml)\"\nset -e; CIG_IR_FROM=765000000 CIG_IR_UNITS=700000 cargo test --release -p cig-codegen --lib -- ir::held::"
   }
 ]
