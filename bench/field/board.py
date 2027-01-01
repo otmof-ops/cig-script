@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: FSL-1.1-ALv2
 """board.py: board.csv, BOARD.md and GAPS.md from the rows measure.py wrote (issue #388, section 5).
 
-    board.py --rows FILE_OR_FOLDER... --out DIR [--about SIDE]... [--holdout FILE] [--gaps FILE] [--least N]
+    board.py --rows FILE_OR_FOLDER... --out DIR [--about SIDE]... [--holdout FILE] [--gaps FILE] [--objections FILE] [--least N]
 
 writes DIR/data/field/board.csv, DIR/docs/field/BOARD.md and DIR/docs/field/GAPS.md. SPEC.md part B is the
 definition of every number; all of them are made with whole numbers. check_board.py makes the three files
@@ -11,6 +11,9 @@ again without this file's code, and `field.py board` holds the two to each other
 
 A board is about somebody's sides: the makers' own, or those that `--about` names, `node` (with all its modes)
 or `"node jit"`. The same rows give a board about any of them.
+
+What somebody says is wrong stands in objections.toml, one table each, and none is taken out again. Until one is
+settled the cells it is about have a mark.
 """
 
 import argparse
@@ -63,6 +66,7 @@ COLUMNS = ["machine", "suite", "program", "set", "where", "dimension", "unit", "
            "ratio", "ratio_low", "ratio_high", "verdict", "beside_language", "beside_mode", "beside_median",
            "beside_ratio", "beside_low", "beside_high", "beside_verdict", "rounds", "date", "dry"]
 VERDICTS = ("ahead", "level", "behind", "not decided")
+ELSEWHERE = "measured privately, on a machine that lets us read it"     # what a board says of energy that its machine doesn't tell
 SHORT = {"flat": "flat", "warm-up": "warm-up", "slowdown": "slowdown", "never settled": "never settled"}
 
 
@@ -226,6 +230,32 @@ def notes(path):
         return {gap["cell"]: gap for gap in tomllib.load(f).get("gap", [])}
 
 
+def objections(path):
+    """What somebody says is wrong here, in the order it came."""
+    if not path or not os.path.exists(path):
+        return []
+    with open(path, "rb") as f:
+        found = tomllib.load(f).get("objection", [])
+    for at, one in enumerate(found, 1):
+        lacking = [word for word in ("about", "by", "on", "says", *(["outcome"] if "settled" in one else [])) if not one.get(word)]
+        if lacking:
+            raise SystemExit(f"board.py: objection {at} has no {', '.join(lacking)} ({path})")
+        if one.get("dimension", "warmed") not in ORDER:
+            raise SystemExit(f"board.py: objection {at} is about `{one['dimension']}`, and there is no such dimension: {', '.join(ORDER)}")
+    return found
+
+
+def is_about(one, language, mode, suite, program, dim):
+    """Whether the objection is about this reading: `node`, `node jit`, `node jit/awfy` or `node jit/awfy/Bounce`."""
+    side, *rest = one["about"].split("/")
+    return side in (language, f"{language} {mode}") and [suite, program][:len(rest)] == rest and one.get("dimension", dim) == dim
+
+
+def flat(text):
+    """Text for a cell of a table: one line, and no bar of its own."""
+    return " ".join(str(text).split()).replace("|", "\\|")
+
+
 def is_named(row, sides):
     return row["language"] in sides or f"{row['language']} {row['mode']}" in sides
 
@@ -250,10 +280,12 @@ def turned(rows, sides):
 
 
 class Board:
-    def __init__(self, rows, held, gaps, least, about=()):
+    def __init__(self, rows, held, gaps, least, about=(), objected=()):
         # Whose tool this is, by the names of their sides, whoever the board is about.
         self.makers = sorted({r.get("name") or r["language"] for r in rows if r.get("tier") == "ours"})
         self.about = list(about)
+        self.objected = list(objected)
+        self.unsettled = [one for one in self.objected if "settled" not in one]
         rows = turned(rows, self.about) if self.about else rows
         self.rows, (self.held, self.spent), self.gaps = rows, held, gaps
         self.dry = sorted({why for r in rows if r.get("dry") for why in r.get("why_dry", "").split("; ")})
@@ -474,6 +506,11 @@ class Board:
         got = self.classes.get(key[:5], [])
         return (" ~" if "never settled" in got else "") + (" v" if "slowdown" in got else "")
 
+    def doubt(self, key, best):
+        """` ?` where somebody objects to the side of a cell, or to the one it is held against, and that isn't settled."""
+        sides = [key[3:5]] + ([best[1:3]] if best else [])
+        return " ?" if any(is_about(one, *side, key[1], key[2], key[5]) for one in self.unsettled for side in sides) else ""
+
     def cell_text(self, key, cells):
         cell = cells.get(key)
         if cell is None:
@@ -482,7 +519,7 @@ class Board:
         who = f" {best[1]} {best[2]}" if best else ""
         verdict = f"**{cell['verdict']}**" if cell["verdict"] == "behind" else cell["verdict"]
         ends = f" ({cell['low']} to {cell['high']})" if cell["low"] else ""
-        return f"{cell['ratio']}{ends}{who} {verdict}{self.mark(key)}".strip()
+        return f"{cell['ratio']}{ends}{who} {verdict}{self.mark(key)}{self.doubt(key, best)}".strip()
 
     def head(self, title):
         lines = []
@@ -515,10 +552,14 @@ class Board:
                   "Each cell is the median of the side in its column over that of the best other side of its tier, the interval that "
                   "ratio lies in, the other side, and the verdict (`SPEC.md`, B5). Under 1.000 its own is the smaller. A cell is `ahead`, `level` or "
                   "`behind` only where the whole interval says so; `not decided` is open. `(h)` is the hold-out set, `+` a program "
-                  "that is not in the repository, `~` a start that never settled, `v` one that slowed down. "
+                  "that is not in the repository, `~` a start that never settled, `v` one that slowed down, `?` a cell that somebody "
+                  "objects to. "
                   "Every number of every side is in `data/field/board.csv`.", ""]
         for day, names, why in self.spent:
             lines += [f"**A hold-out set is spent** ({day}): {', '.join(names)} count as tuning set. {why}", ""]
+        if self.unsettled:
+            lines += [f"**Somebody objects.** {len(self.unsettled)} of the objections at the end of this page "
+                      f"{'is' if len(self.unsettled) == 1 else 'are'} not settled.", ""]
         for machine in self.machines():
             lines += [f"## {machine}", ""]
             lines += self.conditions_md(machine)
@@ -563,6 +604,7 @@ class Board:
             lines += self.sizes_md(machine)
             lines += self.shown_md(machine)
         lines += self.closed_md()
+        lines += self.objections_md()
         return "\n".join(lines).rstrip("\n") + "\n"
 
     def column_name(self, column):
@@ -591,7 +633,7 @@ class Board:
                  *short_jobs(timed),
                  f"Power profile: {', '.join(profiles)}; load average from {loads[0]:.2f} to {loads[-1]:.2f}; network: {c['network']}; "
                  f"clock source: {c['clocksource']}; addresses randomized: {'yes' if c.get('aslr') == '2' else 'no (' + str(c.get('aslr')) + ')'}.",
-                 f"Hardware counters: {self.unread.get((machine, 'counters'), 'read')}; energy: {self.unread.get((machine, 'energy'), 'read')}."]
+                 f"Hardware counters: {self.unread.get((machine, 'counters'), 'read')}; energy: {ELSEWHERE if (machine, 'energy') in self.unread else 'read'}."]
         if floors:
             words.append(f"The launcher's own share, in every reading and subtracted from none: "
                          f"{median([r['wall_ns'] for r in floors])} ns and {median([r['peak_kb'] for r in floors])} kB (median of {len(floors)}).")
@@ -724,7 +766,7 @@ class Board:
             cell, values = self.cells[key], self.values.get(key, [])
             best = cell["best"]
             lines.append(f"| {key[3]} {key[4]} | {TITLE[key[5]]} | {median(values) if values else ''} | "
-                         f"{f'{best[1]} {best[2]}: {best[0]}' if best else ''} | {cell['ratio']} | {cell['verdict']} |")
+                         f"{f'{best[1]} {best[2]}: {best[0]}' if best else ''} | {cell['ratio']} | {cell['verdict']}{self.doubt(key, best)} |")
         return lines + [""]
 
     def shown_md(self, machine):
@@ -736,7 +778,8 @@ class Board:
         for key in sorted(keys, key=lambda k: (k[1], k[2], k[3], k[4], ORDER[k[5]])):
             cell, values = self.cells[key], self.values[key]
             best = cell["best"]
-            lines.append(f"| {self.program_name(*key[:3])} | {key[3]} {key[4]} | {TITLE[key[5]]}{self.mark(key)} | {median(values)} | {p95(values)} | "
+            lines.append(f"| {self.program_name(*key[:3])} | {key[3]} {key[4]} | {TITLE[key[5]]}{self.mark(key)}{self.doubt(key, best)} | "
+                         f"{median(values)} | {p95(values)} | "
                          f"{f'{best[1]} {best[2]}: {best[0]}' if best else ''} | {cell['ratio']} |")
         return lines + [""]
 
@@ -753,6 +796,20 @@ class Board:
                          + f" | {'yes' if all(v in ('level', 'ahead') for v in verdicts) else 'no'} |")
         return lines + [""]
 
+    def objections_md(self):
+        """Everything that was ever said against this board, and what came of it."""
+        lines = ["## Objections", "", "Whoever finds something wrong here can say so: `field/README.md` says how. An objection stays "
+                 "in this list when it's settled.", ""]
+        if not self.objected:
+            return lines + ["Nobody has objected to anything yet.", ""]
+        lines += ["| # | day | about | by | what's wrong | settled | what came of it |", "|---|---|---|---|---|---|---|"]
+        for at, one in enumerate(self.objected, 1):
+            about = flat(one["about"]) + (f", {TITLE[one['dimension']]}" if "dimension" in one else "")
+            says = flat(one["says"]) + (f" ([more]({one['where']}))" if one.get("where") else "")
+            lines.append(f"| {at} | {one['on']} | {about} | {flat(one['by'])} | {says} | {one.get('settled', 'open')} | "
+                         f"{flat(one.get('outcome', ''))} |")
+        return lines + [""]
+
     def behind_md(self, cells, none):
         """The cells that are behind, as a table, the largest ratio first."""
         behind = [k for k, cell in cells.items() if cell["verdict"] == "behind"]
@@ -765,14 +822,16 @@ class Board:
             note = ("**at the edge** " if gap.get("edge") else "") + gap.get("note", "")
             name = "-" if key[1] == "-" else self.program_name(*key[:3])
             ends = f"{cell['low']} to {cell['high']}" if cell["low"] else ""
-            lines.append(f"| {at} | {key[0]} | {key[3]} {key[4]} | {name} | {TITLE[key[5]]}{self.mark(key)} | {cell['ratio']} | "
+            lines.append(f"| {at} | {key[0]} | {key[3]} {key[4]} | {name} | {TITLE[key[5]]}{self.mark(key)}{self.doubt(key, cell['best'])} | "
+                         f"{cell['ratio']} | "
                          f"{ends} | {cell['best'][1]} {cell['best'][2]} | {note.strip()} |")
         return lines
 
     def gaps_md(self):
         lines = self.head("The gaps")
         lines += ["Every cell of the board that is behind, the largest first; then every other cell that is open; "
-                  "then every start that never settled. Made from the same rows as `BOARD.md`; the notes are `gaps.toml`'s.", ""]
+                  "then every start that never settled. Made from the same rows as `BOARD.md`, with its marks; the notes are "
+                  "`gaps.toml`'s.", ""]
         lines += ["## Behind", "", *self.behind_md(self.cells, "No cell is behind.")]
         if any(side.get("beside") for side in self.sides.values()):
             lines += ["", "## Behind a side beside the bar", "", "These close or open no cell.", "",
@@ -784,7 +843,8 @@ class Board:
             for key in sorted(open_cells, key=lambda k: (k[0], k[3], k[4], k[1], k[2], ORDER[k[5]])):
                 cell, name = self.cells[key], "-" if key[1] == "-" else self.program_name(*key[:3])
                 ends = f"{cell['low']} to {cell['high']}" if cell["low"] else ""
-                lines.append(f"| {key[0]} | {key[3]} {key[4]} | {name} | {TITLE[key[5]]} | {cell['verdict']} | {cell['ratio']} | {ends} |")
+                lines.append(f"| {key[0]} | {key[3]} {key[4]} | {name} | {TITLE[key[5]]}{self.doubt(key, cell['best'])} | {cell['verdict']} | "
+                             f"{cell['ratio']} | {ends} |")
         else:
             lines.append("Every judged cell has a verdict.")
         lines += ["", "## Never settled", ""]
@@ -801,12 +861,12 @@ class Board:
         return "\n".join(lines) + "\n"
 
 
-def make(paths, out, holdout=None, gaps=None, least=None, about=()):
+def make(paths, out, holdout=None, gaps=None, least=None, about=(), objected=None):
     """Writes the three files under `out` and returns their paths."""
     rows = load(paths)
     if not any(r["part"] == "time" for r in rows):
         raise SystemExit("board.py: the rows hold no measurement (run `field.py measure` first)")
-    b = Board(rows, held_out(holdout), {} if about else notes(gaps), least, about)
+    b = Board(rows, held_out(holdout), {} if about else notes(gaps), least, about, objections(objected))
     files = {os.path.join(out, "data", "field", "board.csv"): b.csv(),
              os.path.join(out, "docs", "field", "BOARD.md"): b.board_md(),
              os.path.join(out, "docs", "field", "GAPS.md"): b.gaps_md()}
@@ -824,10 +884,11 @@ def main(argv=None):
     ap.add_argument("--out", required=True)
     ap.add_argument("--holdout", default=os.path.join(here, "holdout.toml"))
     ap.add_argument("--gaps", default=os.path.join(here, "gaps.toml"))
+    ap.add_argument("--objections", default=os.path.join(here, "objections.toml"))
     ap.add_argument("--least", type=int)
     ap.add_argument("--about", action="append", default=[], metavar="SIDE")
     a = ap.parse_args(argv)
-    for path in make(a.rows, a.out, a.holdout, a.gaps, a.least, a.about):
+    for path in make(a.rows, a.out, a.holdout, a.gaps, a.least, a.about, a.objections):
         print(path)
     return 0
 

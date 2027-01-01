@@ -816,7 +816,7 @@ fn write_canonical(
         Value::Str(s) => return out.quoted(s),
         Value::List(items) => {
             out.text.push(b'[');
-            for (i, x) in items.borrow().iter().enumerate() {
+            for (i, x) in items.items().iter().enumerate() {
                 if i > 0 {
                     out.text.push(b',');
                 }
@@ -894,7 +894,7 @@ fn feed(h: &mut blake3::Hasher, v: &crate::value::Value, depth: usize) -> Option
             h.update(s.as_bytes());
         }
         Value::List(items) => {
-            let items = items.borrow();
+            let items = items.items();
             h.update(b"l");
             h.update(&(items.len() as u64).to_le_bytes());
             for x in items.iter() {

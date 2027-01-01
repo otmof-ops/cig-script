@@ -194,7 +194,7 @@ pub(crate) const fn is_laid_out<T>() -> bool {
 /// The tag and the word of a value, as a call hands it over. It goes on holding
 /// what it holds. A value of another layout ([`is_laid_out`]) is null.
 #[inline(always)]
-pub(crate) fn taken_apart<T>(v: &T) -> (u8, u64) {
+pub fn taken_apart<T>(v: &T) -> (u8, u64) {
     if !is_laid_out::<T>() {
         return (NULL, 0);
     }

@@ -54,7 +54,7 @@ footer         80 bytes, at the body's end
 | 0 | 8 | magic, ASCII `CIGNATV1` |
 | 8 | 4 | format version: `4` |
 | 12 | 4 | architecture: `1` x86-64, `2` aarch64 |
-| 16 | 4 | interface version: `20` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
+| 16 | 4 | interface version: `23` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
 | 20 | 4 | code length |
 | 24 | 4 | entry count |
 | 28 | 4 | site count |
@@ -299,15 +299,19 @@ unsafe extern "C" fn(ctx: *mut Context, args: *const u64, ret: *mut u64) -> u32
 A **body** has one signature too (`loader::BodyFn`):
 
 ```rust
-// x86-64
-unsafe extern "sysv64" fn(ctx: *mut Context, at: u32) -> u64
-// aarch64
-unsafe extern "C" fn(ctx: *mut Context, at: u32) -> u64
+// x86-64, and "C" on aarch64
+unsafe extern "sysv64" fn(
+    ctx: *mut Context, at: *mut u8, steps: i64, record: *mut Frame,
+    a: u64, b: u64, c: u64, d: u64,
+) -> Gave
 ```
 
-It is entered at resume point `at` of its function (the index of a pc
-in the body's `resumes`) and returns a **stop**: a `u64` whose low 32
-bits are a pc and whose bits 32 and up say what happened.
+The runtime enters it at a resume point of its function: `at` is the index of
+a pc in the body's `resumes`, and there is no `record`. It returns a **stop**: a
+`u64` whose low 32 bits are a pc and whose bits 32 and up say what happened. Another
+body calls its function: `at` is the address of the function's `R(0)`, `steps` are
+left, `record` is the call's, and the words of its first four arguments come behind
+that (`layout::ARGUMENTS`).
 
 | bits 32.. | name     | meaning                                                                             |
 |---:|---|---|
@@ -315,7 +319,7 @@ bits are a pc and whose bits 32 and up say what happened.
 | 1 | `Raised` | a helper raised while the frame's pc was this one. The host holds the error        |
 | 2 | `Defect` | a register was not of its proven type: a defect in the compiler                     |
 
-`Context` is 192 bytes:
+`Context` is 184 bytes:
 
 | offset | size | field |
 |---:|---:|---|
@@ -325,18 +329,17 @@ bits are a pc and whose bits 32 and up say what happened.
 | 20 | 4 | `flags`: on an entry's exit, bit 0 when a function on the way out was called from inside a loop. For a body, zero at every entry; a body that leaves on a guess sets bit 1 (`Context::LEFT_ON_A_GUESS`) before it returns `At`, and the runtime counts that leave as a failed guess of the body. A context is not used again after the stop it came back with; the runtime keeps the field as every entry starts it. A body writes no other bit |
 | 24 | 8 | `left`: on an entry's exit, the left operand's slot. For a body, `Helpers::list` writes the address of the list's first element |
 | 32 | 8 | `right`: on an entry's exit, the right operand's slot. For a body, `Helpers::list` writes how many elements the list has |
-| 40 | 8 | `frame`: for a body, the address of the frame's R(0). Register `r` is at `frame + r * 16`. Valid until the body's next helper call returns |
+| 40 | 8 | `frame`: for a body, the address of the frame's R(0). Register `r` is at `frame + r * 16`, and stays there for as long as the body runs |
 | 48 | 8 | `helpers`: for a body, a pointer to the runtime's helper table |
 | 56 | 8 | `host`: what the helpers find their host by; native code never reads it |
-| 64 | 4 | `nest`: for a body, the frame's loop nesting, as the last `steps` instruction set it |
+| 64 | 4 | `free`: nobody's, and zero. Bodies that audit themselves tell each other here where a function's registers are |
 | 68 | 4 | `within`: for a body, the call in place it is in when it asks a helper that ends in `_in`, or returns: the call's place among the body's calls counted from 1, and 0 in the body's own function |
 | 72 | 8 | `ways`: for a body, the address of a table of 1,024 rows (`layout::WAYS`) with what site cells held before they were written over. A row is 16 bytes: the address of the cell it is of (`layout::WAY_SITE`), and what that cell would hold for the shape in it (`layout::WAY_CELL`). `layout::way_at` chooses one for a cell and a shape. Never null in a body. Only the runtime writes the rows, and it may put another table here when a helper runs |
 | 80 | 8 | `functions`: for a body, the address of a row for each function of the program, by its number (`frames::Functions`): where its body is, for a body that calls the function by itself, its typed entry (`layout::FUNCTION_ENTRY`), and where its site cells are (`layout::FUNCTION_SITES`). A site cell is eight bytes, one for each pc of the function's code: what a field instruction at that pc last found in a map that has a shape: the shape in the last four bytes (`layout::FIELD_SHAPE`), how many bytes the field's value lies from the map's first in the two before them (`layout::FIELD_OFFSET`), and in the first two, where the instruction writes the field and it is the shape's last key, the shape before a map got it (`layout::FIELD_FROM`). Zero until the runtime found one there. The cell of a map's literal has the shape of its maps in the first four. Native code reads the cells; only the runtime writes them |
-| 88 | 8 | `top`: for a body, the record of the innermost call (`Frame`), which is the one the running body is on. A body that calls a function by itself moves it on to the record behind that, and that function's body moves it back when it returns |
+| 88 | 8 | `top`: for a body, the record of the innermost call (`Frame`), which is the one the running body is on. The body writes it before it calls a helper that looks at a frame. Nobody looks at any other time, and it may be the record of a call that is over then |
 | 96 | 8 | `top_end`: for a body, a call can be made where its record would lie below this address |
-| 104 | 8 | `regs_end`: for a body, where the register stack ends: a call can be made where the function's last register ends here or before |
-| 112 | 72 | `slots`: for a body, where it puts the arguments of a typed entry it calls by itself, and in the last of them the entry puts its result. A value that a body took out of a list or a map to let go of it is handed over in the first two |
-| 184 | 8 | `letters`: for a body, the address of a row of 128 texts, one for each character of one byte, at the character's own number (`Context::letters`): eight bytes each, the address of the text's block. It is what `s[i]` is in a text that is known to be one byte a character. Null as long as the program has taken no text apart |
+| 104 | 72 | `slots`: for a body, where it puts the arguments of a typed entry it calls by itself, and in the last of them the entry puts its result. A value that a body took out of a list or a map to let go of it is handed over in the first two |
+| 176 | 8 | `letters`: for a body, the address of a row of 128 texts, one for each character of one byte, at the character's own number (`Context::letters`): eight bytes each, the address of the text's block. It is what `s[i]` is in a text that is known to be one byte a character. Null as long as the program has taken no text apart |
 
 These offsets, the helper table's below and the two sizes are constants
 in `cig_native::layout`: the layout of the 64-bit targets, the same in
@@ -351,7 +354,7 @@ where the stack has room for it.
 
 ## The helpers
 
-There are twenty-six helper functions a body calls, through its
+There are thirty-two helper functions a body calls, through its
 `ctx.helpers`:
 
 | offset | signature | what |
@@ -380,8 +383,14 @@ There are twenty-six helper functions a body calls, through its
 | 168 | `compares(ctx, how, tag_x, x, tag_y, y) -> u32` | whether two values are equal (`how` 0), or the first is less than the second (1), or no more than it (2): 1 or 0, or 2 where a script has an error there |
 | 176 | `builtin(ctx, which, tags, a, b, c) -> (u64, u64)` | what a builtin or a method gives that looks at nothing but its up to three arguments, which are lent: the tag and the word of the result; or `RAISED`, and the host keeps the error; or `ANOTHER_WAY`, with nothing done |
 | 184 | `at_key(ctx, how, map, key) -> u64` | the address of the value that the map at `map` has under the text at `key`; `NO_KEY` where it has none, and `NOT_BY_KEY` where the runtime can't say. For a write and for `inc` a key that isn't there is made |
-| 192 | `make_room(ctx, list) -> u64` | the list at `list` gets room for one item more, or for many: the address where its items lie from then on. The body puts the new one there and says that there is one more |
+| 192 | `make_room(ctx, list) -> u64` | the list at `list` gets room for one item more of its own kind, or for many: the address where its items lie from then on. The body puts the new one there and says that there is one more |
 | 200 | `new_function(ctx, which, n, at) -> u64` | the address of the block of a new value of the program's function `which`, held once by the body. The `n` variables that it captures are laid down from the address `at` on, two words each: a value, or `SHARED` and the address of the register that carries the cell. They are lent. 0 with nothing made where the runtime has no such function, or where a register carries no cell |
+| 208 | `item_of(ctx, list, index) -> (u64, u64)` | the tag and the word of the item at the place `index` of the list whose block is at `list`, however its items lie; an index below zero counts from the end, and `NO_ITEM` stands in the tag's place where there is none. No holder is counted for it |
+| 216 | `new_flat(ctx, kind, room) -> u64` | `new_list`, of a list whose memory is for `room` whole numbers, floats or bools that lie as such |
+| 224 | `settles(ctx, list)` | the list at `list`, which the body made and nobody else has, has its items as such from then on, if they are values and all of one such kind |
+| 232 | `append(ctx, list, tag, word)` | the value goes behind the last item of the list at `list`, in whatever form its items lie; the body's holder of it is the list's from then on, and where the items lie is to be read anew |
+| 240 | `put_over(ctx, list, index, tag, word) -> u64` | the same in place of the item at the place `index` (below zero from the end), which the list lets go of: 1. 0 where there is no such item: nothing has changed then, and the value is the body's still |
+| 248 | `made_plain(ctx, list, more) -> u64` | the list at `list` has its items as values from here on, whatever they were, and room for `more` behind them: the address where the first one lies. For code that nobody could tell how the items lie. What only looks at a list for a script never does this |
 
 **`run` may carry a call.** Where the range holds a `call`, the runtime
 makes it and runs the callee to its return under the body (on frames

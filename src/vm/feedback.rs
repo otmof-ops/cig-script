@@ -40,7 +40,7 @@ use crate::shape;
 use crate::value::Value;
 use cig_bytecode::{DecodedInstr, Op, Operand};
 use cig_native::profile::{self, Profile};
-use cig_native::tagset::TagSet;
+use cig_native::tagset::{Lists, TagSet};
 use std::rc::Rc;
 
 /// What one pc saw.
@@ -49,15 +49,25 @@ pub(crate) enum Seen {
     /// No recording reached this pc (0003 section 6).
     #[default]
     Nothing,
-    /// An arithmetic, comparison or index instruction: one set an operand.
-    Operands { left: TagSet, right: TagSet },
+    /// An arithmetic, comparison or index instruction: one set an operand, and how the lists lay that
+    /// an index looks into. The `iterprep` of a `for` has the one that it walks on the left.
+    Operands {
+        left: TagSet,
+        right: TagSet,
+        lists: Lists,
+    },
     /// A field read or write: the shapes seen, up to two (0 is no shape), and a mark.
     Field { shapes: [u32; 2], more: bool },
     /// A call: the callees, each a function of the program by its index, up to
     /// four ([`NO_CALLEE`] is none), and a mark.
     Call { callees: [u16; 4], more: bool },
-    /// A method call: the receiver's set, and the method's slot (0 is none).
-    Method { receiver: TagSet, slot: u32 },
+    /// A method call: the receiver's set, how the lists among them lay, and the method's slot (0 is
+    /// none).
+    Method {
+        receiver: TagSet,
+        lists: Lists,
+        slot: u32,
+    },
 }
 
 /// No callee, in [`Seen::Call`]. A function whose index is this or above is
@@ -75,13 +85,19 @@ impl Seen {
     /// that saw `int + float` is told from one that saw `int + int` and
     /// `float + float`.
     pub(crate) fn operands(self, left: TagSet, right: TagSet) -> Seen {
-        let (l, r) = match self {
-            Seen::Operands { left, right } => (left, right),
-            _ => (TagSet::NONE, TagSet::NONE),
+        self.looks_into((left, Lists::NONE), right)
+    }
+
+    /// The same of an instruction that looks into the left one, with how that lies if it's a list.
+    pub(crate) fn looks_into(self, (left, lists): (TagSet, Lists), right: TagSet) -> Seen {
+        let (l, r, lay) = match self {
+            Seen::Operands { left, right, lists } => (left, right, lists),
+            _ => (TagSet::NONE, TagSet::NONE, Lists::NONE),
         };
         Seen::Operands {
             left: l.join(left),
             right: r.join(right),
+            lists: lay.join(lists),
         }
     }
 
@@ -127,15 +143,28 @@ impl Seen {
 
     /// One more receiver of a method call: its set joins, and the slot
     /// the method was found at, when it was found, replaces the last.
-    pub(crate) fn method(self, receiver: TagSet, slot: Option<u32>) -> Seen {
-        let (was, last) = match self {
-            Seen::Method { receiver, slot } => (receiver, slot),
-            _ => (TagSet::NONE, 0),
+    pub(crate) fn method(self, (receiver, lists): (TagSet, Lists), slot: Option<u32>) -> Seen {
+        let (was, lay, last) = match self {
+            Seen::Method {
+                receiver,
+                lists,
+                slot,
+            } => (receiver, lists, slot),
+            _ => (TagSet::NONE, Lists::NONE, 0),
         };
         Seen::Method {
             receiver: was.join(receiver),
+            lists: lay.join(lists),
             slot: slot.unwrap_or(last),
         }
+    }
+}
+
+/// ` lists [ints]`: how the lists lay that a site met, behind what else it holds.
+fn how(lists: Lists, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match lists.is_empty() {
+        true => Ok(()),
+        false => write!(f, " lists {lists}"),
     }
 }
 
@@ -143,18 +172,22 @@ impl std::fmt::Display for Seen {
     /// What a site holds as `cig __feedback` prints it after the pc and the
     /// mnemonic ([`print`]), and nothing the site does not hold:
     ///
-    /// - `operands <left> <right>`, each set as [`TagSet`] prints itself;
+    /// - `operands <left> <right>`, each set as [`TagSet`] prints itself, then ` lists <how>` when the
+    ///   left one was a list that is looked into, as [`Lists`] prints itself;
     /// - `field`, then ` <shape>` for each shape seen, then ` more` when the
     ///   mark is set. A shape is its keys, first to last, each as a string
     ///   literal, between braces: its number is this run's own;
     /// - `call`, then ` fn<callee>` for each callee, or ` -` before a function
     ///   of the program was one, then ` more` when the mark is set;
     /// - `method <receiver> <kind>:<row>`, the two halves of the method's
-    ///   slot, or `method <receiver> -` when no method was found.
+    ///   slot, or `method <receiver> -` when no method was found, then ` lists <how>` likewise.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match *self {
             Seen::Nothing => f.write_str("nothing"),
-            Seen::Operands { left, right } => write!(f, "operands {left} {right}"),
+            Seen::Operands { left, right, lists } => {
+                write!(f, "operands {left} {right}")?;
+                how(lists, f)
+            }
             Seen::Field { shapes, more } => {
                 f.write_str("field")?;
                 for shape in shapes.into_iter().filter(|s| *s != shape::NONE) {
@@ -185,10 +218,17 @@ impl std::fmt::Display for Seen {
                 }
                 Ok(())
             }
-            Seen::Method { receiver, slot: 0 } => write!(f, "method {receiver} -"),
-            Seen::Method { receiver, slot } => {
-                let kind = (slot >> 16) & 0xff;
-                write!(f, "method {receiver} {kind}:{}", slot & 0xffff)
+            Seen::Method {
+                receiver,
+                lists,
+                slot,
+            } => {
+                write!(f, "method {receiver} ")?;
+                match slot {
+                    0 => f.write_str("-")?,
+                    slot => write!(f, "{}:{}", (slot >> 16) & 0xff, slot & 0xffff)?,
+                }
+                how(lists, f)
             }
         }
     }
@@ -555,6 +595,15 @@ fn set_of(v: &Value) -> TagSet {
     TagSet::of(v.tag()).unwrap_or(TagSet::NONE)
 }
 
+/// A value's set, and how it lies if it's a list.
+fn set_and_way_of(v: &Value) -> (TagSet, Lists) {
+    let lists = match v {
+        Value::List(list) => list.lies(),
+        _ => Lists::NONE,
+    };
+    (set_of(v), lists)
+}
+
 /// A field receiver's shape: the map's own, and [`shape::NONE`] for a map
 /// that is borrowed and for a receiver that is not a map.
 fn shape_of(v: &Value) -> u32 {
@@ -581,18 +630,25 @@ pub(super) fn observe(
     let at = |r: u32| base.saturating_add(r as usize);
     let set = |r: u32| reg(proto, stack, cells, at(r), set_of);
     match d.op {
-        Op::ADD
-        | Op::SUB
-        | Op::MUL
-        | Op::DIV
-        | Op::MOD
-        | Op::POW
-        | Op::EQ
-        | Op::LT
-        | Op::LE
-        | Op::GETINDEX => {
+        Op::ADD | Op::SUB | Op::MUL | Op::DIV | Op::MOD | Op::POW | Op::EQ | Op::LT | Op::LE => {
             if let (Some(l), Some(r)) = (set(d.b_u), set(d.c)) {
                 record.merge(pc, |seen| seen.operands(l, r));
+            }
+        }
+        // These look into the one on the left.
+        Op::GETINDEX | Op::SETINDEX => {
+            let (of, index) = match d.op {
+                Op::GETINDEX => (d.b_u, d.c),
+                _ => (d.a, d.b_u),
+            };
+            let of = reg(proto, stack, cells, at(of), set_and_way_of);
+            if let (Some(l), Some(r)) = (of, set(index)) {
+                record.merge(pc, |seen| seen.looks_into(l, r));
+            }
+        }
+        Op::ITERPREP => {
+            if let Some(l) = reg(proto, stack, cells, at(d.a), set_and_way_of) {
+                record.merge(pc, |seen| seen.looks_into(l, TagSet::NONE));
             }
         }
         Op::ADDK
@@ -614,7 +670,7 @@ pub(super) fn observe(
                 record.merge(pc, |seen| seen.operands(l, TagSet::NONE));
             }
         }
-        Op::EQJ | Op::NEJ | Op::LTJ | Op::LEJ | Op::SETINDEX => {
+        Op::EQJ | Op::NEJ | Op::LTJ | Op::LEJ => {
             if let (Some(l), Some(r)) = (set(d.a), set(d.b_u)) {
                 record.merge(pc, |seen| seen.operands(l, r));
             }
@@ -647,7 +703,7 @@ pub(super) fn observe(
             };
             let seen = reg(proto, stack, cells, at(d.a), |v| {
                 let slot = name.and_then(|name| crate::stdlib::method_slot(v, name));
-                (set_of(v), slot)
+                (set_and_way_of(v), slot)
             });
             if let Some((receiver, slot)) = seen {
                 record.merge(pc, |seen| seen.method(receiver, slot));
@@ -663,7 +719,7 @@ pub(super) fn observe(
             };
             let read = |v: &Value| {
                 let slot = name.and_then(|name| crate::stdlib::method_slot(v, name));
-                (set_of(v), slot)
+                (set_and_way_of(v), slot)
             };
             let seen = match proto.lists.get(d.c as usize).and_then(|l| l.first()) {
                 Some(Operand::Reg(r)) => reg(proto, stack, cells, at(u32::from(*r)), read),
@@ -707,6 +763,7 @@ fn observes(op: Op) -> bool {
             | Op::LTJ
             | Op::LEJ
             | Op::SETINDEX
+            | Op::ITERPREP
             | Op::GETFIELD
             | Op::SETFIELD
             | Op::CALL
@@ -989,7 +1046,7 @@ fn recorded(program: &Program) -> Result<Vec<profile::Function>, NoProfile> {
 /// whose receiver's set is empty (a set is empty when every value there
 /// had a tag the lattice has no member for).
 ///
-/// - **Operands** are their two sets, as they are.
+/// - **Operands** are their two sets, as they are, and how the lists lay.
 /// - **A field's shapes** are each its keys, first to last
 ///   ([`shape::keys`]), in the order the site saw them (the writer sorts
 ///   them). A shape the format has no bytes for is left out and the mark
@@ -997,16 +1054,16 @@ fn recorded(program: &Program) -> Result<Vec<profile::Function>, NoProfile> {
 ///   whose keys a shape before it has. The mark the run set stays set.
 /// - **A call** keeps its callees, and [`NO_CALLEE`] is none; its mark is
 ///   the run's.
-/// - **A method call** keeps the receiver's set alone: the slot is a row of
-///   this build's tables.
+/// - **A method call** keeps the receiver's set and how the lists lay: the slot
+///   is a row of this build's tables.
 fn site(seen: Seen) -> Option<profile::Seen> {
     let kept = match seen {
         Seen::Nothing => return None,
-        Seen::Operands { left, right } => {
+        Seen::Operands { left, right, lists } => {
             if left.is_empty() && right.is_empty() {
                 return None;
             }
-            profile::Seen::Operands { left, right }
+            profile::Seen::Operands { left, right, lists }
         }
         Seen::Field { shapes, mut more } => {
             let mut kept: Vec<Vec<String>> = Vec::new();
@@ -1032,11 +1089,13 @@ fn site(seen: Seen) -> Option<profile::Seen> {
             callees.sort_unstable();
             profile::Seen::Call { callees, more }
         }
-        Seen::Method { receiver, .. } => {
+        Seen::Method {
+            receiver, lists, ..
+        } => {
             if receiver.is_empty() {
                 return None;
             }
-            profile::Seen::Method { receiver }
+            profile::Seen::Method { receiver, lists }
         }
     };
     Some(kept)
@@ -2278,7 +2337,8 @@ mod tests {
             mixed,
             Seen::Operands {
                 left: INT,
-                right: FLOAT
+                right: FLOAT,
+                lists: Lists::NONE,
             }
         );
         let alike = Seen::Nothing.operands(INT, INT).operands(FLOAT, FLOAT);
@@ -2287,7 +2347,8 @@ mod tests {
             alike,
             Seen::Operands {
                 left: both,
-                right: both
+                right: both,
+                lists: Lists::NONE,
             }
         );
         assert_ne!(mixed, alike);
@@ -2363,20 +2424,22 @@ mod tests {
     fn a_method_site_joins_its_receivers_and_keeps_the_last_slot() {
         let (a, b) = (0x2_0001, 0x1_0004);
         let two = Seen::Nothing
-            .method(TagSet::LIST, Some(a))
-            .method(TagSet::STR, Some(b));
+            .method((TagSet::LIST, Lists::NONE), Some(a))
+            .method((TagSet::STR, Lists::NONE), Some(b));
         assert_eq!(
             two,
             Seen::Method {
                 receiver: TagSet::STR.join(TagSet::LIST),
-                slot: b
+                slot: b,
+                lists: Lists::NONE,
             }
         );
         assert_eq!(
-            two.method(TagSet::MAP, None),
+            two.method((TagSet::MAP, Lists::NONE), None),
             Seen::Method {
                 receiver: TagSet::STR.join(TagSet::LIST).join(TagSet::MAP),
-                slot: b
+                slot: b,
+                lists: Lists::NONE,
             }
         );
     }
@@ -2395,7 +2458,7 @@ mod tests {
         assert_ne!(y, shape::NONE);
         let no_shape = Seen::Nothing.field(shape::NONE);
         let callee = Seen::Nothing.call(Some(3));
-        let list = Seen::Nothing.method(TagSet::LIST, Some(0x2_0001));
+        let list = Seen::Nothing.method((TagSet::LIST, Lists::NONE), Some(0x2_0001));
         let printed = [
             (Seen::Nothing.operands(INT, FLOAT), "operands {int} {float}"),
             (
@@ -2428,10 +2491,13 @@ mod tests {
             (Seen::Nothing.call(None), "call - more"),
             (list, "method {list} 2:1"),
             (
-                list.method(TagSet::LIST, Some(0x2_0010)),
+                list.method((TagSet::LIST, Lists::NONE), Some(0x2_0010)),
                 "method {list} 2:16",
             ),
-            (Seen::Nothing.method(TagSet::MAP, None), "method {map} -"),
+            (
+                Seen::Nothing.method((TagSet::MAP, Lists::NONE), None),
+                "method {map} -",
+            ),
             (Seen::Nothing, "nothing"),
         ];
         for (seen, want) in printed {
@@ -2467,7 +2533,8 @@ mod tests {
                 1,
                 Seen::Operands {
                     left: INT,
-                    right: FLOAT
+                    right: FLOAT,
+                    lists: Lists::NONE,
                 }
             )]
         );
@@ -2714,7 +2781,8 @@ mod tests {
             site(Seen::Nothing.operands(INT, INT).operands(FLOAT, FLOAT)),
             Some(profile::Seen::Operands {
                 left: both,
-                right: both
+                right: both,
+                lists: Lists::NONE,
             })
         );
         // A negation's right set is empty, and the site saw something.
@@ -2722,7 +2790,8 @@ mod tests {
             site(Seen::Nothing.operands(INT, TagSet::NONE)),
             Some(profile::Seen::Operands {
                 left: INT,
-                right: TagSet::NONE
+                right: TagSet::NONE,
+                lists: Lists::NONE,
             })
         );
         let callee = Seen::Nothing.call(Some(3));
@@ -2751,10 +2820,14 @@ mod tests {
         // The slot is this build's own: with one and without, the same.
         let list = profile::Seen::Method {
             receiver: TagSet::LIST,
+            lists: Lists::NONE,
         };
-        let found = Seen::Nothing.method(TagSet::LIST, Some(0x2_0001));
+        let found = Seen::Nothing.method((TagSet::LIST, Lists::NONE), Some(0x2_0001));
         assert_eq!(site(found), Some(list.clone()));
-        assert_eq!(site(Seen::Nothing.method(TagSet::LIST, None)), Some(list));
+        assert_eq!(
+            site(Seen::Nothing.method((TagSet::LIST, Lists::NONE), None)),
+            Some(list)
+        );
     }
 
     #[test]
@@ -2763,8 +2836,8 @@ mod tests {
             Seen::Nothing,
             Seen::Nothing.operands(TagSet::NONE, TagSet::NONE),
             called(&[], false),
-            Seen::Nothing.method(TagSet::NONE, None),
-            Seen::Nothing.method(TagSet::NONE, Some(0x2_0001)),
+            Seen::Nothing.method((TagSet::NONE, Lists::NONE), None),
+            Seen::Nothing.method((TagSet::NONE, Lists::NONE), Some(0x2_0001)),
             Seen::Field {
                 shapes: [shape::NONE; 2],
                 more: false,
@@ -3057,6 +3130,67 @@ mod tests {
                 ],
                 "opened {opened}"
             );
+        }
+    }
+
+    /// Where an instruction looks into a list the record says how it lay: an index, a write to one,
+    /// a method and a `for`. Two lists that lay otherwise are both there. One that has had no memory
+    /// yet says nothing, and neither does an instruction that only has a list for an operand.
+    #[test]
+    fn a_record_says_how_the_lists_lay_that_are_looked_into() {
+        let looks = "pull f(xs, ys) {\n  roll last = null\n  for x in xs { last = x }\n  if xs.len() > 0 { xs[0] = xs[0] }\n  snuff ys == xs\n}\n";
+        let kinds = [
+            ("[1, 2]", Lists::INTS),
+            ("[0.5]", Lists::FLOATS),
+            ("[true, false]", Lists::BOOLS),
+            ("[\"a\", 1]", Lists::VALUES),
+            ("[]", Lists::NONE),
+            // Made of a list it lies as that one does, and `map` goes by what it makes.
+            ("[1, 2, 3].slice(1, 3)", Lists::INTS),
+            ("[1, 2].map(pack(x) => x * 0.5)", Lists::FLOATS),
+            // Put together from others it has values, whatever they are.
+            ("[1, 2].zip([3, 4])[0]", Lists::VALUES),
+            ("[1, 2].enumerate()[1]", Lists::VALUES),
+            ("[1, 2, 3].chunks(2)[0]", Lists::VALUES),
+            ("[[1, 2], [3]].flatten()", Lists::VALUES),
+            ("{a: 1, b: 2}.values()", Lists::VALUES),
+        ];
+        let lay = |calls: &[&str]| {
+            let calls: String = calls.iter().map(|of| format!("f({of}, [7])\n")).collect();
+            let (program, recordings, hash) = ran(&format!("{looks}{calls}"), WHOLE, true);
+            let made = profile(&recordings, &program, Some(hash)).expect("a profile");
+            // It's written and read again as it is.
+            let bytes = made.to_bytes().expect("it has bytes");
+            assert_eq!(Profile::from_bytes(&bytes).as_ref(), Ok(&made));
+            let of = made.functions.iter().find(|f| f.index == 1).expect("`f`");
+            let code = &program.funcs.get(1).expect("it ran").code;
+            let mut found = Vec::new();
+            for site in &of.sites {
+                let d = code[site.pc as usize].as_ref().expect("an instruction");
+                match &site.seen {
+                    profile::Seen::Operands { left, lists, .. }
+                        if left.has(cig_native::value::LIST) =>
+                    {
+                        found.push((d.op, *lists));
+                    }
+                    profile::Seen::Method { lists, .. } => found.push((d.op, *lists)),
+                    _ => {}
+                }
+            }
+            found
+        };
+        for (n, (one, how)) in kinds.iter().enumerate() {
+            let mut want = vec![(Op::ITERPREP, *how), (Op::CALLM_L, *how)];
+            if !how.is_empty() {
+                want.extend([(Op::GETINDEX, *how), (Op::SETINDEX, *how)]);
+            }
+            // (It's no list that `==` looks into, for the record.)
+            want.push((Op::EQ, Lists::NONE));
+            assert_eq!(lay(&[one]), want, "{one}");
+            let (other, its) = kinds[(n + 1) % kinds.len()];
+            let both = lay(&[one, other, one]);
+            assert_eq!(both[0], (Op::ITERPREP, how.join(its)), "{one} and {other}");
+            assert_eq!(both[1], (Op::CALLM_L, how.join(its)), "{one} and {other}");
         }
     }
 

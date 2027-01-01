@@ -123,36 +123,107 @@ pub const CONVENTION: &str = if cfg!(target_arch = "x86_64") {
 /// or the kind of exit.
 pub type EntryFn = native!(fn(ctx: *mut Context, args: *const u64, ret: *mut u64) -> u32);
 
-/// A body, in the convention. The lower half of `how` says how it is entered.
+/// A body, in the convention. The `record` says how it is entered.
 ///
-/// - **By the runtime,** at a resume index of its function: it returns a stop's bits
-///   ([`Stop::bits`]), and everything behind `how` says nothing. It is there all the
+/// - **By the runtime,** at a resume index of its function: `at` is that index, there is
+///   no record, and it returns a stop's bits ([`Stop::bits`]). Everything behind the
+///   record says nothing. It is there all the
 ///   same: some of it may lie on the machine's stack, and a function may use the
 ///   place where an argument of its own lay for something else.
 /// - **By another body,** which calls its function
-///   ([`ARGUMENTS`](crate::layout::ARGUMENTS)): `how` has the tags of the first
-///   arguments, whose words are `a` to `d`, and says where the call was made. The
-///   function's registers are the ones from `r0` on.
-pub type BodyFn =
-    native!(fn(ctx: *mut Context, how: u64, r0: *mut u8, a: u64, b: u64, c: u64, d: u64) -> Gave);
+///   ([`ARGUMENTS`](crate::layout::ARGUMENTS)): the function's registers are the ones
+///   from `at` on, `steps` are left, and `record` is the call's, which
+///   has the tags of the first arguments and says where the call was made. Their
+///   words are `a` to `d`.
+pub type BodyFn = native!(
+    fn(
+        ctx: *mut Context,
+        at: *mut u8,
+        steps: i64,
+        record: *mut Frame,
+        a: u64,
+        b: u64,
+        c: u64,
+        d: u64,
+    ) -> Gave
+);
 
-/// Enter `body` at resume index `at`: the bits of the stop it returns.
+/// The body of no function, `$name`: it refuses every call, by either way in
+/// ([`layout::DOOR`]). By the first one it is a [`BodyFn`], and the context has the steps as
+/// they were given.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+macro_rules! refuses_by {
+    ($name:literal: $($line:literal)+) => {
+        core::arch::global_asm!(
+            ".text",
+            ".p2align 6",
+            concat!(".globl ", $name),
+            concat!($name, ":"),
+            $($line,)+
+        );
+    };
+}
+
+// In bytes, so that the second way in lies where it has to on every system: `mov [rdi], rdx`,
+// `mov rax, -17`, `ret`, and the last two again.
+#[cfg(all(target_arch = "x86_64", not(target_vendor = "apple")))]
+refuses_by!("cig_native_refuses":
+    ".byte 0x48, 0x89, 0x17, 0x48, 0xc7, 0xc0, 0xef, 0xff, 0xff, 0xff, 0xc3"
+    ".fill 53, 1, 0xcc"
+    ".byte 0x48, 0xc7, 0xc0, 0xef, 0xff, 0xff, 0xff, 0xc3");
+// In Apple's object files a name of C has an underscore before it.
+#[cfg(all(target_arch = "x86_64", target_vendor = "apple"))]
+refuses_by!("_cig_native_refuses":
+    ".byte 0x48, 0x89, 0x17, 0x48, 0xc7, 0xc0, 0xef, 0xff, 0xff, 0xff, 0xc3"
+    ".fill 53, 1, 0xcc"
+    ".byte 0x48, 0xc7, 0xc0, 0xef, 0xff, 0xff, 0xff, 0xc3");
+#[cfg(all(target_arch = "aarch64", not(target_vendor = "apple")))]
+refuses_by!("cig_native_refuses":
+    "str x2, [x0]" "mov x0, #-17" "ret" ".rept 13" "brk #1" ".endr" "mov x0, #-17" "ret");
+#[cfg(all(target_arch = "aarch64", target_vendor = "apple"))]
+refuses_by!("_cig_native_refuses":
+    "str x2, [x0]" "mov x0, #-17" "ret" ".rept 13" "brk #1" ".endr" "mov x0, #-17" "ret");
+
+const _: () = {
+    assert!(layout::DOOR == 64 && layout::REFUSED as i64 == -17);
+    assert!(layout::CONTEXT_STEPS_LEFT == 0);
+};
+
+/// Where the code is that machine code calls of a function that has no body to be entered
+/// ([`Functions`](crate::frames::Functions)).
+pub(crate) fn refuses() -> u64 {
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        extern "C" {
+            fn cig_native_refuses();
+        }
+        cig_native_refuses as *const () as usize as u64
+    }
+    // Nobody calls it where no machine code runs.
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        core::ptr::from_ref(&layout::DOOR) as usize as u64
+    }
+}
+
+/// Enter `body` at resume index `at`: what it gives back.
 ///
 /// # Safety
 ///
 /// `body` is a body that has such an index, and `ctx` is as it needs it.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline(always)]
-unsafe fn resumed(body: BodyFn, ctx: *mut Context, at: u32) -> u64 {
+unsafe fn resumed(body: BodyFn, ctx: *mut Context, at: u32) -> Gave {
+    let at = core::ptr::null_mut::<u8>().wrapping_byte_add(at as usize);
     // SAFETY: the caller vouches for the body and the context, and a body looks at
     // nothing else where it is entered so.
-    unsafe { body(ctx, u64::from(at), core::ptr::null_mut(), 0, 0, 0, 0) }.what
+    unsafe { body(ctx, at, 0, core::ptr::null_mut(), 0, 0, 0, 0) }
 }
 
-/// What a body gives back that was called: [`RETURNED`](crate::layout::RETURNED)
-/// and the tag of the function's result, with its word; or
-/// [`REFUSED`](crate::layout::REFUSED), or a stop's bits, and then the word is
-/// nothing. The convention has the two in the registers of a first and a second
-/// result.
+/// What a body gives back: [`RETURNED`](crate::layout::RETURNED) and the tag of the
+/// function's result, with its word; or a stop's bits, and then the word is nothing; or, where
+/// it was called, [`REFUSED`](crate::layout::REFUSED). The convention has the two in the
+/// registers of a first and a second result.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Gave {
@@ -531,6 +602,11 @@ pub struct Helpers {
     /// runs. How much room it gets is the runtime's to say. A list that grows by an item at a
     /// time isn't moved for each.
     ///
+    /// **A list keeps its kind.** The room is for an item as those are that it has: a value, a
+    /// whole number, a float or a bool that lies as such ([`mod@block`](crate::block)). So a body
+    /// asks this for a list with one item at least, and puts one of the same kind there. The
+    /// first item of a list, and one of another kind, go by way of [`Helpers::push`].
+    ///
     /// This one asks nothing of the frame either, and runs none of a script's code. A panic in
     /// it ends the process, since what it gives is an address that the body writes to.
     pub make_room: native!(fn(ctx: *mut Context, list: u64) -> u64),
@@ -553,6 +629,71 @@ pub struct Helpers {
     /// panic in it ends the process, since what it gives is an address that the body reads and
     /// writes.
     pub new_function: native!(fn(ctx: *mut Context, which: u32, n: u32, at: u64) -> u64),
+    /// Offset 208. `item_of(ctx, list, index)`: the item of the list whose block is at `list` at the
+    /// place `index`, however its items lie: its tag, and its word. An index below zero counts from
+    /// the end, as a script's does. [`layout::NO_ITEM`] in the tag's place where there is no such
+    /// item.
+    ///
+    /// **The value is lent.** No holder is counted for it: it's the list's for as long as nobody
+    /// changes that.
+    ///
+    /// The list stays as it is, whatever kind it has. This one asks nothing of the frame either,
+    /// lets go of nothing and runs none of a script's code.
+    pub item_of: native!(fn(ctx: *mut Context, list: u64, index: i64) -> Gave),
+    /// Offset 216. `new_flat(ctx, kind, room)`: a new list as [`Helpers::new_list`] makes one, whose
+    /// memory is for `room` items of a kind that lies as such: [`block::INTS`](crate::block::INTS),
+    /// [`block::FLOATS`](crate::block::FLOATS) or [`block::BOOLS`](crate::block::BOOLS). All of its
+    /// lengths are zero. The body writes the items from the first on and then the length of their
+    /// kind, before anything else of the runtime is asked.
+    ///
+    /// Any other `kind` gives a list of values. A panic in it ends the process, as in `new_list`.
+    pub new_flat: native!(fn(ctx: *mut Context, kind: u32, room: u32) -> u64),
+    /// Offset 224. `settles(ctx, list)`: the list whose block is at `list` has its items as such
+    /// from here on, if they lie in it as values and are all whole numbers, all floats or all bools.
+    /// Any other stays as it is. It's for a list that the body made and has filled, whose items it
+    /// didn't know when it was compiled: then the rule for how a list is made is the same as
+    /// anywhere else.
+    ///
+    /// The body is its one holder, and nobody else has seen it. What the body knew of where its
+    /// items lie, and of how many there are, isn't so any more.
+    ///
+    /// This one asks nothing of the frame either, and runs none of a script's code.
+    pub settles: native!(fn(ctx: *mut Context, list: u64)),
+    /// Offset 232. `append(ctx, list, tag, word)`: the value of this tag and word goes behind the last
+    /// item of the list whose block is at `list`, in whatever form the items lie. The list chooses
+    /// that with its first item, gets memory where it has none left, and has its items as values
+    /// from here on if this one is of another kind.
+    ///
+    /// The holder that the value had is the list's now, and the body has it no longer. Where the
+    /// items lie, and how many there are, is to be read anew.
+    ///
+    /// This one asks nothing of the frame, and runs none of a script's code. A panic in it ends the
+    /// process: the body goes on as if the item were there.
+    pub append: native!(fn(ctx: *mut Context, list: u64, tag: u32, word: u64)),
+    /// Offset 240. `put_over(ctx, list, index, tag, word)`: the same in place of the item at the
+    /// place `index`, which an index below zero counts from the end. 1 where that is done. The item
+    /// that was there has lost the list for a holder, and is gone if that was its last.
+    ///
+    /// 0 where the list has no such item. Then nothing has changed, and the value is the body's
+    /// still.
+    ///
+    /// This one asks nothing of the frame either, and runs none of a script's code.
+    pub put_over: native!(fn(ctx: *mut Context, list: u64, index: i64, tag: u32, word: u64) -> u64),
+    /// Offset 248. `made_plain(ctx, list, more)`: the list whose block is at `list` has its items as
+    /// values from here on, whatever they were, and room for `more` items behind them. What comes
+    /// back is the address where the first one lies. How many there are stays as it is, and is to be
+    /// read anew: the length that a list of values has may have been zero.
+    ///
+    /// **This is for code that takes a list for one of values since nobody could tell it how the
+    /// items lie.** The list stays one of values for good. So it's asked once for each list, and all
+    /// that reads that list later finds values. Nothing that only looks at a list for a script, a
+    /// builtin that changes nothing among it, may do that by itself: other code may expect its
+    /// numbers as such.
+    ///
+    /// Somebody holds the list, and nobody has it open. A loop that walks it goes by the index, and
+    /// finds each item where it lies by then. This one asks nothing of the frame either, lets go of
+    /// nothing, and runs none of a script's code. A panic in it ends the process, as in `make_room`.
+    pub made_plain: native!(fn(ctx: *mut Context, list: u64, more: u32) -> u64),
 }
 
 /// What [`Helpers::look`] found, as it answers.
@@ -613,6 +754,12 @@ const _: () = {
     assert!(core::mem::offset_of!(Helpers, at_key) == layout::HELPERS_AT_KEY);
     assert!(core::mem::offset_of!(Helpers, make_room) == layout::HELPERS_MAKE_ROOM);
     assert!(core::mem::offset_of!(Helpers, new_function) == layout::HELPERS_NEW_FUNCTION);
+    assert!(core::mem::offset_of!(Helpers, item_of) == layout::HELPERS_ITEM_OF);
+    assert!(core::mem::offset_of!(Helpers, new_flat) == layout::HELPERS_NEW_FLAT);
+    assert!(core::mem::offset_of!(Helpers, settles) == layout::HELPERS_SETTLES);
+    assert!(core::mem::offset_of!(Helpers, append) == layout::HELPERS_APPEND);
+    assert!(core::mem::offset_of!(Helpers, put_over) == layout::HELPERS_PUT_OVER);
+    assert!(core::mem::offset_of!(Helpers, made_plain) == layout::HELPERS_MADE_PLAIN);
 
     // Every helper by name, with no `..`, as the context's fields are.
     const _: fn(&Helpers) = |it| {
@@ -643,6 +790,12 @@ const _: () = {
             at_key: _,
             make_room: _,
             new_function: _,
+            item_of: _,
+            new_flat: _,
+            settles: _,
+            append: _,
+            put_over: _,
+            made_plain: _,
         } = it;
     };
 };
@@ -924,10 +1077,41 @@ pub trait Host {
     fn at_key(_how: ByKey, _map: &Self::Value, _key: &Self::Value) -> Lies<Self::Value> {
         Lies::AnotherWay
     }
-    /// The list `list` has room for one item more: the address where its items lie
+    /// The list `list` has room for one item more of its own kind: the address where its items lie
     /// ([`Helpers::make_room`]).
     fn make_room(_list: &Self::Value) -> u64 {
         none_to_give("room in a list")
+    }
+    /// The tag and the word of the item of `list` at the place `index`, which stays the list's
+    /// ([`Helpers::item_of`]). `None` where there is no such item.
+    fn item_of(_list: &Self::Value, _index: i64) -> Option<(u8, u64)> {
+        None
+    }
+    /// The address of a new list's block whose memory is for `room` items of this kind
+    /// ([`Helpers::new_flat`]).
+    fn new_flat(_kind: u16, room: u32) -> u64 {
+        Self::new_list(room)
+    }
+    /// `list`, which nobody else holds, has its items as such if it can
+    /// ([`Helpers::settles`]).
+    fn settles(_list: &Self::Value) {}
+    /// `value` goes behind the last item of `list`, which it is lent ([`Helpers::append`]).
+    fn append(_list: &Self::Value, _value: Self::Value) {
+        none_to_give("place for an item");
+    }
+    /// The items of `list` are values from here on, with room for `more` behind them
+    /// ([`Helpers::made_plain`]): the address where they lie.
+    fn made_plain(_list: &Self::Value, _more: u32) -> u64 {
+        none_to_give("values in a list")
+    }
+    /// `value` in place of the item of `list` at the place `index` ([`Helpers::put_over`]): the one
+    /// that was there. `value` itself is given back where there is none, with nothing changed.
+    fn put_over(
+        _list: &Self::Value,
+        _index: i64,
+        value: Self::Value,
+    ) -> Result<Self::Value, Self::Value> {
+        Err(value)
     }
     /// A new value of the program's function `which` over what the body `laid` down for it
     /// ([`Helpers::new_function`]). The host stands where it stood: nothing of a frame is looked at.
@@ -1522,6 +1706,12 @@ macro_rules! helpers_of {
             at_key: glue::at_key_c::<$host>,
             make_room: glue::make_room_c::<$host>,
             new_function: glue::new_function_c::<$host>,
+            item_of: glue::item_of_c::<$host>,
+            new_flat: glue::new_flat_c::<$host>,
+            settles: glue::settles_c::<$host>,
+            append: glue::append_c::<$host>,
+            put_over: glue::put_over_c::<$host>,
+            made_plain: glue::made_plain_c::<$host>,
         }
     };
 }
@@ -1733,8 +1923,56 @@ impl Code {
         // SAFETY: `b.offset` is a body of the tables this mapping was
         // armed with, so `arm`'s caller vouched that it starts a body
         // of the signature `BodyFn`.
-        let enter = |ctx: &mut Context| unsafe { self.inner.enter_at(b.offset, ctx, at) };
+        let enter = |ctx: &mut Context| {
+            let top = ctx.top;
+            // SAFETY: as above.
+            let gave = unsafe { self.inner.enter_at(b.offset, ctx, at) };
+            ctx.top = top;
+            gave.what
+        };
         Some(stopped(entered(ctx, host, enter)))
+    }
+
+    /// [`Code::enter`] for a body that may get to its function's return: where another body can
+    /// call the function ([`Code::enter_called`]), the body gives back what the function gives,
+    /// whoever entered it. `result` has that then, which was null, and the bits are
+    /// [`RETURNED`](crate::layout::RETURNED) with its tag. Otherwise they are those of a stop.
+    ///
+    /// The frame is as the VM made it. Nothing that the body kept lies in its registers any
+    /// more, and what the VM put there, and nobody took away, does still. The host ends it.
+    #[inline(always)]
+    pub fn enter_frame<H: Host>(
+        &self,
+        body: usize,
+        at: u32,
+        result: &mut H::Value,
+        ctx: &mut Context,
+        host: &mut H,
+    ) -> Option<u64> {
+        let b = self.bodies.get(body)?;
+        // One that isn't there has none.
+        if at >= b.resumes.get() {
+            return None;
+        }
+        let mut word = 0;
+        let enter = |ctx: &mut Context| {
+            let (r0, top) = (ctx.frame, ctx.top);
+            // SAFETY: as in `enter`.
+            let gave = unsafe { self.inner.enter_at(b.offset, ctx, at) };
+            is_back(ctx, (r0, top), top, gave.what);
+            word = gave.word;
+            gave.what
+        };
+        let what = entered(ctx, host, enter);
+        if let Some(tag) = layout::returned(what) {
+            // One whose values aren't laid out so has no use for a result.
+            if !value::is_laid_out::<H::Value>() {
+                return Some(Stop::Defect(0).bits());
+            }
+            // SAFETY: a function's result, which has a holder for whoever called.
+            unsafe { value::put_together(result, tag, word) };
+        }
+        Some(what)
     }
 
     /// Call body `body` as the body of another function calls it
@@ -1762,14 +2000,12 @@ impl Code {
         if !value::is_laid_out::<H::Value>() {
             return None;
         }
-        let r0 = ctx.frame;
-        let how = u64::from(on.begins(ctx)) << layout::MARKS;
-        let (mut how, mut words) = (how | u64::from(layout::CALLED), [0; layout::ARGUMENTS]);
-        for ((n, arg), word) in args.iter().enumerate().zip(&mut words) {
-            let (tag, its) = value::taken_apart(arg);
-            how |= u64::from(tag) << (8 * n);
-            *word = its;
+        if ctx.top.is_null() {
+            return Some(layout::REFUSED);
         }
+        let (r0, top, steps) = (ctx.frame, ctx.top, ctx.steps_left);
+        let (tags, words) = handed(args);
+        let record = on.begins(ctx, tags);
         // SAFETY: `b.offset` is a body of the tables this mapping was armed
         // with, so `arm`'s caller vouched that it starts a body, and that every
         // body can be called so.
@@ -1778,8 +2014,8 @@ impl Code {
         let ([a, b, c, d], mut word) = (words, 0);
         let call = |ctx: &mut Context| {
             // SAFETY: the body signature's own terms.
-            let gave = unsafe { code(ctx, how, r0, a, b, c, d) };
-            on.is_over(ctx, gave.what);
+            let gave = unsafe { code(ctx, r0, steps, record, a, b, c, d) };
+            is_back(ctx, (r0, top), record, gave.what);
             word = gave.word;
             gave.what
         };
@@ -1822,20 +2058,15 @@ impl Code {
         ctx.helpers = &Table::<H>::HELPERS;
         ctx.host = host.cast();
         let on = Record::Ours(closure);
+        let (r0, top) = (ctx.frame, ctx.top);
         let stop = loop {
-            let how = u64::from(on.begins(ctx)) << layout::MARKS;
-            let (mut how, mut words) = (how | u64::from(layout::CALLED), [0; layout::ARGUMENTS]);
-            for (n, arg) in calls.lent().iter().enumerate() {
-                let (tag, its) = value::taken_apart(arg);
-                how |= u64::from(tag) << (8 * n);
-                if let Some(word) = words.get_mut(n) {
-                    *word = its;
-                }
-            }
-            let ([a, b, c, d], r0) = (words, ctx.frame);
+            let (tags, words) = handed(calls.lent());
+            let steps = ctx.steps_left;
+            let record = on.begins(ctx, tags);
+            let [a, b, c, d] = words;
             // SAFETY: the body signature's own terms.
-            let gave = unsafe { code(ctx, how, r0, a, b, c, d) };
-            on.is_over(ctx, gave.what);
+            let gave = unsafe { code(ctx, r0, steps, record, a, b, c, d) };
+            is_back(ctx, (r0, top), record, gave.what);
             let Some(tag) = layout::returned(gave.what) else {
                 break Some(gave.what);
             };
@@ -1876,6 +2107,21 @@ pub trait InTurn<H: Host> {
     fn gave(&mut self, v: H::Value, ctx: &mut Context, host: &mut H) -> bool;
 }
 
+/// What a body is lent: the tags of its first arguments, a byte each and the first one's lowest,
+/// and their words. One that isn't there is null.
+#[inline(always)]
+fn handed<T>(args: &[T]) -> (u32, [u64; layout::ARGUMENTS]) {
+    let (mut tags, mut words) = (0, [0; layout::ARGUMENTS]);
+    // The tags are put together in a register: four bytes that were stored one by one can't be
+    // read at once until all of them have left for the cache.
+    for ((arg, word), at) in args.iter().zip(&mut words).zip((0..).step_by(8)) {
+        let tag;
+        (tag, *word) = value::taken_apart(arg);
+        tags |= u32::from(tag) << at;
+    }
+    (tags, words)
+}
+
 /// The record a body begins on that is called ([`Code::enter_called`]).
 #[derive(Debug, Clone, Copy)]
 pub enum Record {
@@ -1887,42 +2133,55 @@ pub enum Record {
     /// at the function's first instruction. Where the function captured something, its
     /// block is there, wherever its value lies ([`address_of`](crate::block::address_of)).
     ///
-    /// The body writes over parts of that record as it writes any other, so the host
+    /// Parts of that record are written over as those of any call's are, so the host
     /// puts them back when it is asked for something or when the call is over,
     /// whichever comes first ([`Host::stand`]).
     Ours(Option<*const u8>),
 }
 
 impl Record {
-    /// The marks that the body is called with. The context is as a body finds it
-    /// then: on the runtime's own record that is one before it, and with the closure
-    /// in the first of the slots.
+    /// The record that the body is called with: it says so, and that the first arguments
+    /// have these tags, a byte each and the first one's lowest. The context is as a body finds
+    /// it then: with the closure in the first of the slots, where the record is the runtime's own.
+    ///
+    /// `ctx.top` is a record of [`Frames::room`](frames::Frames::room)'s.
     #[inline(always)]
-    pub fn begins(self, ctx: &mut Context) -> u32 {
-        match self {
-            Record::Its(marks) => marks,
+    pub fn begins(self, ctx: &mut Context, tags: u32) -> *mut Frame {
+        let (record, marks) = match self {
+            Record::Its(marks) => (ctx.top.wrapping_add(1), marks),
             Record::Ours(closure) => {
-                ctx.top = ctx.top.wrapping_sub(1);
                 if let Some(closure) = closure {
                     ctx.slots[0] = closure as u64;
                 }
-                0
+                (ctx.top, 0)
             }
+        };
+        let how = u64::from(marks) << layout::MARKS | u64::from(tags);
+        // SAFETY: the record on top, or the one behind it. There is memory for that wherever
+        // the one on top is, and nobody else has either while this runs.
+        unsafe {
+            record.byte_add(layout::FRAME_HOW).cast::<u64>().write(how);
+            let entered = record.byte_add(layout::FRAME_ENTERED).cast::<i64>();
+            entered.write(ctx.steps_left);
         }
-    }
-
-    /// The body gave back `what`. If the call is over by that, the caller's record is
-    /// `ctx.top`'s again, and here that is the runtime's.
-    #[inline(always)]
-    pub fn is_over(self, ctx: &mut Context, what: u64) {
-        if matches!(self, Record::Ours(_)) && what >= layout::REFUSED {
-            ctx.top = ctx.top.wrapping_add(1);
-        }
+        record
     }
 }
 
-/// The stop whose bits a body gave back that was entered at a resume point:
-/// there it gives back nothing else.
+/// A body that the runtime has called on `record` gave back `what`. Whatever ran meanwhile has
+/// said of other calls in the context which registers and which record they have. If the
+/// function has returned, the context has those again that it had before the call. If the body
+/// stopped, its record is the innermost, and a body that did nothing has said nothing.
+#[inline(always)]
+pub fn is_back(ctx: &mut Context, (r0, top): (*mut u8, *mut Frame), record: *mut Frame, what: u64) {
+    if layout::returned(what).is_some() {
+        (ctx.frame, ctx.top) = (r0, top);
+    } else if what != layout::REFUSED {
+        ctx.top = record;
+    }
+}
+
+/// The stop whose bits a body gave back that gives back nothing else.
 #[inline(always)]
 fn stopped(bits: u64) -> Stop {
     Stop::from_bits(bits).unwrap_or(Stop::Defect(0))
@@ -1939,14 +2198,13 @@ fn entered<H: Host>(
     // `host` is borrowed exclusively until the body has returned.
     ctx.helpers = &Table::<H>::HELPERS;
     ctx.host = host as *mut H as *mut core::ffi::c_void;
-    // A host that keeps no records has one here for the helpers to find.
-    let mut own = Frame {
-        marks: frames::HERE,
-        ..Frame::default()
-    };
+    // A host that keeps no records has one here for the helpers to find, and one behind it that
+    // a body may write before it hears that no call can nest.
+    let mut own = [Frame::default(); 2];
+    own[0].marks = frames::HERE;
     let has_none = ctx.top.is_null();
     if has_none {
-        ctx.top = &mut own;
+        ctx.top = own.as_mut_ptr();
     }
     let bits = enter(ctx);
     // SAFETY: a record, as every helper finds it (`glue::asked`).
@@ -2027,7 +2285,11 @@ pub unsafe fn enter_at<H: Host>(body: *const u8, at: u32, ctx: &mut Context, hos
     // that a function of the body signature starts at this one.
     let body: BodyFn = unsafe { core::mem::transmute::<*const u8, BodyFn>(body) };
     // SAFETY: the body signature's own terms.
-    stopped(entered(ctx, host, |ctx| unsafe { resumed(body, ctx, at) }))
+    stopped(entered(
+        ctx,
+        host,
+        |ctx| unsafe { resumed(body, ctx, at) }.what,
+    ))
 }
 
 mod glue {
@@ -2038,7 +2300,7 @@ mod glue {
 
     use super::{ByKey, Came, Compare, Gave, Host, Item, LaidDown, Lies, Stop};
     use crate::frames::HERE;
-    use crate::{layout, value, Context};
+    use crate::{block, layout, value, Context};
     use core::mem::{align_of, size_of};
     use std::any::Any;
     use std::cell::{Cell, RefCell};
@@ -2512,6 +2774,140 @@ mod glue {
     }
 
     native! {
+        /// The glue for `Host::item_of`.
+        pub(super) unsafe fn item_of_c<H: Host>(_ctx: *mut Context, list: u64, index: i64) -> Gave {
+            let mut gave = Gave {
+                what: layout::NO_ITEM,
+                word: 0,
+            };
+            // As in `let_go_c`: no body knows the values of such a host.
+            if !value::is_laid_out::<H::Value>() {
+                return gave;
+            }
+            let list = Given::of(u32::from(value::LIST), list);
+            by_itself(|| {
+                // SAFETY: as in `compares_c`: a list that somebody holds for as long as this
+                // runs. The host is lent it, and it is not dropped here.
+                let list = unsafe { &*core::ptr::from_ref(&list).cast::<H::Value>() };
+                if let Some((tag, word)) = H::item_of(list, index) {
+                    gave = Gave {
+                        what: u64::from(tag),
+                        word,
+                    };
+                }
+            });
+            gave
+        }
+    }
+
+    native! {
+        /// The glue for `Host::new_flat`.
+        pub(super) unsafe fn new_flat_c<H: Host>(
+            _ctx: *mut Context,
+            kind: u32,
+            room: u32,
+        ) -> u64 {
+            an_address(|| H::new_flat(kind as u16 & block::KIND_BITS, room))
+        }
+    }
+
+    native! {
+        /// The glue for `Host::settles`.
+        pub(super) unsafe fn settles_c<H: Host>(_ctx: *mut Context, list: u64) {
+            // As in `let_go_c`: no body knows the values of such a host.
+            if !value::is_laid_out::<H::Value>() {
+                return;
+            }
+            let list = Given::of(u32::from(value::LIST), list);
+            by_itself(|| {
+                // SAFETY: as in `make_room_c`.
+                H::settles(unsafe { &*core::ptr::from_ref(&list).cast::<H::Value>() });
+            });
+        }
+    }
+
+    native! {
+        /// The glue for `Host::append`.
+        pub(super) unsafe fn append_c<H: Host>(
+            _ctx: *mut Context,
+            list: u64,
+            tag: u32,
+            word: u64,
+        ) {
+            let (list, value) = (Given::of(u32::from(value::LIST), list), Given::of(tag, word));
+            an_address(|| {
+                // As in `let_go_c`: no body knows the values of such a host.
+                assert!(value::is_laid_out::<H::Value>(), "a value of another host's");
+                // SAFETY: as in `make_room_c` for the list. The value is a tag and a word of the
+                // host's too, and the holder that the body had of it goes to the host here: the
+                // body has it no longer.
+                let (list, value) = unsafe {
+                    let lent = &*core::ptr::from_ref(&list).cast::<H::Value>();
+                    (lent, core::ptr::from_ref(&value).cast::<H::Value>().read())
+                };
+                H::append(list, value);
+                0
+            });
+        }
+    }
+
+    native! {
+        /// The glue for `Host::put_over`.
+        pub(super) unsafe fn put_over_c<H: Host>(
+            _ctx: *mut Context,
+            list: u64,
+            index: i64,
+            tag: u32,
+            word: u64,
+        ) -> u64 {
+            // As in `let_go_c`: no body knows the values of such a host.
+            if !value::is_laid_out::<H::Value>() {
+                return 0;
+            }
+            // Only a value that is given back is the body's still. A panic takes it along, and
+            // the body doesn't touch it any more.
+            let mut is_done = true;
+            let (list, value) = (Given::of(u32::from(value::LIST), list), Given::of(tag, word));
+            by_itself(|| {
+                // SAFETY: as in `append_c`. Where the host gives the value back it's forgotten
+                // here, and the body has the holder that it had.
+                let (list, value) = unsafe {
+                    let lent = &*core::ptr::from_ref(&list).cast::<H::Value>();
+                    (lent, core::ptr::from_ref(&value).cast::<H::Value>().read())
+                };
+                match H::put_over(list, index, value) {
+                    Ok(old) => drop(old),
+                    Err(value) => {
+                        core::mem::forget(value);
+                        is_done = false;
+                    }
+                }
+            });
+            u64::from(is_done)
+        }
+    }
+
+    native! {
+        /// The glue for `Host::made_plain`.
+        pub(super) unsafe fn made_plain_c<H: Host>(
+            _ctx: *mut Context,
+            list: u64,
+            more: u32,
+        ) -> u64 {
+            let list = Given::of(u32::from(value::LIST), list);
+            an_address(|| {
+                // As in `let_go_c`: no body knows the values of such a host.
+                assert!(value::is_laid_out::<H::Value>(), "a value of another host's");
+                // SAFETY: as in `make_room_c`.
+                H::made_plain(
+                    unsafe { &*core::ptr::from_ref(&list).cast::<H::Value>() },
+                    more,
+                )
+            })
+        }
+    }
+
+    native! {
         /// The glue for `Host::new_function`.
         pub(super) unsafe fn new_function_c<H: Host>(
             ctx: *mut Context,
@@ -2716,7 +3112,7 @@ mod sys {
     const _: () = assert!(core::mem::size_of::<usize>() == 8);
 
     use super::MapError;
-    use super::{resumed, BodyFn, EntryFn};
+    use super::{resumed, BodyFn, EntryFn, Gave};
     use crate::Context;
     use std::io::Write;
     use std::os::unix::io::{AsRawFd, FromRawFd};
@@ -3032,7 +3428,7 @@ mod sys {
         /// caller vouched; `ctx` is borrowed exclusively for the call
         /// and has `helpers` and `host` set; and the file has not
         /// changed under the mapping.
-        pub(super) unsafe fn enter_at(&self, offset: u32, ctx: &mut Context, at: u32) -> u64 {
+        pub(super) unsafe fn enter_at(&self, offset: u32, ctx: &mut Context, at: u32) -> Gave {
             // SAFETY: `offset` is inside the mapping, and a function
             // of the body signature starts there, as above.
             let body: BodyFn = unsafe {
@@ -3074,7 +3470,7 @@ mod sys {
 
     const _: () = assert!(core::mem::size_of::<usize>() == 8);
 
-    use super::{refused_at, resumed, BodyFn, MapError};
+    use super::{refused_at, resumed, BodyFn, Gave, MapError};
     use crate::Context;
     use core::cell::Cell;
     use core::ffi::c_void;
@@ -3445,7 +3841,7 @@ mod sys {
         /// a body of signature `BodyFn`, as [`super::Mapped::arm`]'s
         /// caller vouched; `ctx` is borrowed exclusively for the call
         /// and has `helpers` and `host` set.
-        pub(super) unsafe fn enter_at(&self, offset: u32, ctx: &mut Context, at: u32) -> u64 {
+        pub(super) unsafe fn enter_at(&self, offset: u32, ctx: &mut Context, at: u32) -> Gave {
             // SAFETY: `offset` is inside the view, and a function of the
             // body signature starts there, as above.
             let body: BodyFn = unsafe {
@@ -3513,7 +3909,7 @@ mod sys {
 
     const _: () = assert!(core::mem::size_of::<usize>() == 8);
 
-    use super::{refused_at, resumed, BodyFn, MapError};
+    use super::{refused_at, resumed, BodyFn, Gave, MapError};
     use crate::Context;
     use core::ffi::c_void;
 
@@ -3758,7 +4154,7 @@ mod sys {
         /// a body of signature `BodyFn`, as [`super::Mapped::arm`]'s
         /// caller vouched; `ctx` is borrowed exclusively for the call
         /// and has `helpers` and `host` set.
-        pub(super) unsafe fn enter_at(&self, offset: u32, ctx: &mut Context, at: u32) -> u64 {
+        pub(super) unsafe fn enter_at(&self, offset: u32, ctx: &mut Context, at: u32) -> Gave {
             // SAFETY: `offset` is inside the mapping, and a function of
             // the body signature starts there, as above.
             let body: BodyFn = unsafe {
@@ -3823,7 +4219,7 @@ mod sys {
     //! Every other target: there is no mapping, so there is nothing to
     //! compare or call.
 
-    use super::MapError;
+    use super::{Gave, MapError};
 
     use crate::Context;
 
@@ -3871,7 +4267,7 @@ mod sys {
             match *self {}
         }
 
-        pub(super) unsafe fn enter_at(&self, _offset: u32, _ctx: &mut Context, _at: u32) -> u64 {
+        pub(super) unsafe fn enter_at(&self, _offset: u32, _ctx: &mut Context, _at: u32) -> Gave {
             match *self {}
         }
     }

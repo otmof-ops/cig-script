@@ -518,6 +518,24 @@ pub(crate) mod convention {
     use crate::{Host, Stop};
     use std::cell::Cell;
 
+    /// What a function's row calls that has no body: nothing is done by either way in, and by the
+    /// first one the context has the steps that were left.
+    #[test]
+    fn what_refuses_every_call_does_so_by_both_ways_in() {
+        for (on, left) in [(0, 41), (layout::DOOR, 7)] {
+            let mut ctx = Context::new(7, 1);
+            let mut record = Frame::default();
+            let at = refuses() as usize + on;
+            // SAFETY: the code there is a function that looks at nothing but the context.
+            let gave = unsafe {
+                let body = core::mem::transmute::<usize, BodyFn>(at);
+                body(&mut ctx, core::ptr::null_mut(), 41, &mut record, 1, 2, 3, 4)
+            };
+            assert_eq!(gave.what, layout::REFUSED);
+            assert_eq!((ctx.steps_left, record), (left, Frame::default()), "{on}");
+        }
+    }
+
     /// The instructions `$line`, assembled into this program's code
     /// between the names `$start` and `$end`.
     macro_rules! hand {
@@ -1596,6 +1614,7 @@ mod in_no_file {
 ))]
 pub(crate) mod on_linux {
     use super::*;
+    use crate::block;
     use crate::fixture::{counting_section, entry_section, leaving_section, stopping_section};
     use crate::format::{op, Body, Entry, Exit, Rule, Section, Site, Ty};
     use crate::frames::{HERE, NEW};
@@ -1978,15 +1997,15 @@ pub(crate) mod on_linux {
         // Of a function that is called with one argument or two: an int made of their words
         // and tags, or nothing done where the first is 99.
         pub const GIVES: &[u8] = &[
-            0x48, 0x89, 0xCA,                   // mov rdx, rcx           ; the first word
-            0x4C, 0x89, 0xC0,                   // mov rax, r8            ; the second
+            0x4C, 0x89, 0xC2,                   // mov rdx, r8            ; the first word
+            0x4C, 0x89, 0xC8,                   // mov rax, r9            ; the second
             0x48, 0xC1, 0xE0, 0x08,             // shl rax, 8
             0x48, 0x01, 0xC2,                   // add rdx, rax
-            0x0F, 0xB7, 0xC6,                   // movzx eax, si          ; their tags
+            0x0F, 0xB7, 0x01,                   // movzx eax, word [rcx]  ; their tags, in the record
             0x48, 0xC1, 0xE0, 0x10,             // shl rax, 16
             0x48, 0x01, 0xC2,                   // add rdx, rax
             0x48, 0xC7, 0xC0, 0xF2, 0xFF, 0xFF, 0xFF, // mov rax, -14     ; RETURNED + INT
-            0x48, 0x83, 0xF9, 0x63,             // cmp rcx, 99
+            0x49, 0x83, 0xF8, 0x63,             // cmp r8, 99
             0x75, 0x07,                         // jne past the next
             0x48, 0xC7, 0xC0, 0xEF, 0xFF, 0xFF, 0xFF, // mov rax, -17     ; REFUSED
             0xC3,                               // ret
@@ -2052,11 +2071,11 @@ pub(crate) mod on_linux {
         ];
         // As on x86-64.
         pub const GIVES: &[u8] = &[
-            0x28, 0x3C, 0x00, 0x12, // and w8, w1, #0xffff      ; the tags
-            0x69, 0x20, 0x04, 0x8B, // add x9, x3, x4, lsl #8   ; the words
+            0x68, 0x00, 0x40, 0x79, // ldrh w8, [x3]            ; the tags, in the record
+            0x89, 0x20, 0x05, 0x8B, // add x9, x4, x5, lsl #8   ; the words
             0x21, 0x41, 0x08, 0x8B, // add x1, x9, x8, lsl #16
             0xA0, 0x01, 0x80, 0x92, // mov x0, #-14             ; RETURNED + INT
-            0x7F, 0x8C, 0x01, 0xF1, // cmp x3, #99
+            0x9F, 0x8C, 0x01, 0xF1, // cmp x4, #99
             0x41, 0x00, 0x00, 0x54, // b.ne past the next
             0x00, 0x02, 0x80, 0x92, // mov x0, #-17             ; REFUSED
             0xC0, 0x03, 0x5F, 0xD6, // ret
@@ -2524,6 +2543,36 @@ pub(crate) mod on_linux {
             asked_for("room", list.word << 8 | u64::from(list.tag));
             0x6000 + list.word
         }
+        fn item_of(list: &Held, index: i64) -> Option<(u8, u64)> {
+            asked_for("item", list.word << 8 | u64::from(list.tag));
+            assert_ne!(index, 13, "an item blew up");
+            (index.unsigned_abs() < 3).then_some((3, index as u64))
+        }
+        fn new_flat(kind: u16, room: u32) -> u64 {
+            asked_for("flat", u64::from(kind) << 32 | u64::from(room));
+            0x8000 + u64::from(room)
+        }
+        fn settles(list: &Held) {
+            asked_for("settles", list.word << 8 | u64::from(list.tag));
+        }
+        fn append(list: &Held, value: Held) {
+            asked_for("append", list.word << 8 | u64::from(list.tag));
+            asked_for("takes", value.word << 8 | u64::from(value.tag));
+            core::mem::forget(value);
+        }
+        fn put_over(list: &Held, index: i64, value: Held) -> Result<Held, Held> {
+            asked_for("over", list.word << 8 | u64::from(list.tag));
+            match index {
+                13 => panic!("a write blew up"),
+                0..3 => {
+                    asked_for("takes", value.word << 8 | u64::from(value.tag));
+                    core::mem::forget(value);
+                    let word = if index == 2 { FALLS } else { 0x55 };
+                    Ok(Held { tag: 6, word })
+                }
+                _ => Err(value),
+            }
+        }
         fn new_function(&mut self, which: u32, laid: LaidDown<'_, Held>) -> Option<Held> {
             asked_for("function", u64::from(which) << 8 | laid.count() as u64);
             for it in laid.each() {
@@ -2701,9 +2750,11 @@ pub(crate) mod on_linux {
         let payload = came.expect_err("the panic was resumed");
         let text = payload.downcast_ref::<&'static str>().copied();
         assert_eq!(text, Some("a run blew up"));
-        // The host stands at the call's record each time before it answers.
+        // The host stands at the call's record each time before it answers, and at the end:
+        // the call has written over it.
         let once = [("stand", 0), ("run", 10)];
-        assert_eq!((gave.len(), asked), (1, [once, once].concat()));
+        let all = [&once[..], &once, &once[..1]].concat();
+        assert_eq!((gave.len(), asked), (1, all));
     }
 
     /// Nothing is done where there is no such body, no record, or values that machine code
@@ -2730,6 +2781,60 @@ pub(crate) mod on_linux {
         let mut small = Recording::unscripted();
         let small = code.enter_each(0, None, &mut Nobody, &mut ctx, &mut small);
         assert_eq!([no_record, no_body, small], [refused; 3]);
+    }
+
+    /// A body gives what its function gives wherever it was entered, and the bits of a stop where
+    /// it doesn't get to the return.
+    #[test]
+    fn a_body_that_is_entered_further_on_gives_what_its_function_does() {
+        let mut records = [Frame::default(); 2];
+        records[1].marks = HERE;
+        let mut ctx = Context::new(100, 10);
+        ctx.top = &mut records[1];
+        let top = ctx.top;
+        ASKED.with(|all| all.borrow_mut().clear());
+        let nothing = || Held { tag: 0, word: 0 };
+        let (code, mut gave) = (armed_with(body_code::ASKS), nothing());
+        let bits = code.enter_frame(0, 0, &mut gave, &mut ctx, &mut Making);
+        assert_eq!(bits.and_then(layout::returned), Some(value::INT));
+        assert_eq!((gave.tag, gave.word, ctx.top), (value::INT, 1, top));
+        // One that it has not, and a body that there isn't.
+        for (body, at) in [(0, 1), (1, 0)] {
+            let none = code.enter_frame(body, at, &mut nothing(), &mut ctx, &mut Making);
+            assert_eq!(none, None);
+        }
+        let (code, mut gave) = (armed_with(body_code::CONST_STOP), nothing());
+        let bits = code.enter_frame(0, 0, &mut gave, &mut ctx, &mut Making);
+        assert_eq!(bits.and_then(Stop::from_bits), Some(Stop::At(42)));
+        assert_eq!((gave.tag, gave.word, ctx.top), (0, 0, top));
+        // A host whose values machine code doesn't know has no use for a result.
+        let mut host = Recording::unscripted();
+        host.run_returns.push(Stop::At(20));
+        let code = armed_with(body_code::ASKS);
+        let mut unknown = Default::default();
+        let bits = code.enter_frame(0, 0, &mut unknown, &mut ctx, &mut host);
+        assert_eq!(bits.and_then(Stop::from_bits), Some(Stop::Defect(0)));
+    }
+
+    /// Whoever called a body knows its record. The body says nothing of it where it stops.
+    #[test]
+    fn the_record_of_a_call_that_stopped_is_the_innermost() {
+        let mut records = [Frame::default(); 3];
+        let all = records.as_mut_ptr();
+        let [callers, its, older] = [0, 1, 2].map(|n| all.wrapping_add(n));
+        let (r0, other) = (0x10 as *mut u8, 0x20 as *mut u8);
+        let behind = |what: u64| {
+            let mut ctx = Context::new(100, 10);
+            // As a call that is over left it.
+            (ctx.frame, ctx.top) = (other, older);
+            is_back(&mut ctx, (r0, callers), its, what);
+            (ctx.frame, ctx.top)
+        };
+        assert_eq!(behind(layout::RETURNED), (r0, callers));
+        assert_eq!(behind(Stop::At(7).bits()), (other, its));
+        assert_eq!(behind(Stop::Raised(7).bits()), (other, its));
+        // It did nothing, and has asked nobody.
+        assert_eq!(behind(layout::REFUSED), (other, older));
     }
 
     /// What was asked for while the body `calls` ran on a record that machine code
@@ -2877,6 +2982,87 @@ pub(crate) mod on_linux {
         assert_eq!(ask(&mut Making, 9, &row[..1]).0, 0);
         let (made, asked) = ask(&mut Recording::unscripted(), 4, &row[..2]);
         assert_eq!((made, asked), (0, vec![]));
+    }
+
+    /// What a body asks about a list whose items may lie as such: the host is lent the list, and
+    /// nothing is dropped. What an item is comes back in two words.
+    #[test]
+    fn a_list_is_asked_for_an_item_and_made_of_a_kind_with_nothing_dropped() {
+        fn said<T>(ask: impl FnOnce(*mut Context) -> T) -> (T, Vec<(&'static str, u64)>) {
+            ASKED.with(|all| all.borrow_mut().clear());
+            let gave = ask(&mut Context::new(100, 10));
+            (gave, ASKED.with(|all| all.borrow_mut().drain(..).collect()))
+        }
+        let list = 0x77 << 8 | u64::from(value::LIST);
+        let item = |index: i64| {
+            // SAFETY: the host of this glue looks at no address that it's lent.
+            let (gave, asked) =
+                said(|ctx| unsafe { (glue::item_of_c::<Making>)(ctx, 0x77, index) });
+            assert_eq!(asked, [("item", list)]);
+            (gave.what, gave.word)
+        };
+        assert_eq!((item(2), item(-1)), ((3, 2), (3, u64::MAX)));
+        assert_eq!(item(3), (layout::NO_ITEM, 0));
+        // A panic is no item, and waits for the body to return.
+        assert_eq!(item(13), (layout::NO_ITEM, 0));
+        assert!(glue::take_panic().is_some());
+        for kind in [block::INTS, block::FLOATS, block::BOOLS, 0] {
+            // Whatever else is in that word is no kind.
+            let word = u32::from(kind) | 0xF_0001;
+            // SAFETY: as above.
+            let (made, asked) = said(|ctx| unsafe { (glue::new_flat_c::<Making>)(ctx, word, 9) });
+            assert_eq!(
+                (made, asked),
+                (0x8009, vec![("flat", u64::from(kind) << 32 | 9)])
+            );
+        }
+        // SAFETY: as above.
+        let ((), asked) = said(|ctx| unsafe { (glue::settles_c::<Making>)(ctx, 0x77) });
+        assert_eq!(asked, [("settles", list)]);
+        // A host whose values lie otherwise is asked nothing about them.
+        // SAFETY: as above.
+        let (gave, asked) = said(|ctx| unsafe {
+            (glue::settles_c::<Recording>)(ctx, 0x77);
+            (glue::item_of_c::<Recording>)(ctx, 0x77, 0)
+        });
+        assert_eq!((gave.what, asked), (layout::NO_ITEM, vec![]));
+    }
+
+    /// An item that a body puts into a list goes over with its holder. Where the list has no such
+    /// place the body has it still, and what was there before is dropped by nobody but the host's
+    /// side.
+    #[test]
+    fn an_item_goes_into_a_list_with_its_holder_or_stays_the_bodys() {
+        fn said<T>(ask: impl FnOnce(*mut Context) -> T) -> (T, Vec<(&'static str, u64)>) {
+            ASKED.with(|all| all.borrow_mut().clear());
+            let gave = ask(&mut Context::new(100, 10));
+            (gave, ASKED.with(|all| all.borrow_mut().drain(..).collect()))
+        }
+        let (list, item) = (0x77 << 8 | u64::from(value::LIST), 0x22 << 8 | 5);
+        // SAFETY: the host of this glue looks at no address that it's lent or given.
+        let ((), asked) = said(|ctx| unsafe { (glue::append_c::<Making>)(ctx, 0x77, 5, 0x22) });
+        assert_eq!(asked, [("append", list), ("takes", item)]);
+        let over = |index: i64| {
+            // SAFETY: as above.
+            said(|ctx| unsafe { (glue::put_over_c::<Making>)(ctx, 0x77, index, 5, 0x22) })
+        };
+        let gone = ("drop", 0x55 << 8 | 6);
+        assert_eq!(over(1), (1, vec![("over", list), ("takes", item), gone]));
+        assert_eq!(over(7), (0, vec![("over", list)]));
+        // What was there panics as it goes: the new one is in its place all the same.
+        let (done, asked) = over(2);
+        assert_eq!((done, asked.len()), (1, 3));
+        assert!(glue::take_panic().is_some());
+        // The host panics before it has put anything there: the value is gone with that, and the
+        // body doesn't have it any more.
+        let gone = ("drop", item);
+        assert_eq!(over(13), (1, vec![("over", list), gone]));
+        assert!(glue::take_panic().is_some());
+        // A host whose values lie otherwise is asked for nothing.
+        // SAFETY: as above.
+        let (gave, asked) =
+            said(|ctx| unsafe { (glue::put_over_c::<Recording>)(ctx, 0x77, 0, 5, 0x22) });
+        assert_eq!((gave, asked), (0, vec![]));
     }
 
     #[test]

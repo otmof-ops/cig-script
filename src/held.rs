@@ -39,9 +39,9 @@
 //!
 //! **A list's state** says how many values the block has room for (`OWN_BITS`), and whether
 //! places in front of the first value are free (`GONE`). It belongs to the row, and lies right in
-//! front of its address. The other bits say what kind of thing the items are, what is in the
-//! list, and what has to be done before it is changed. All of them have a name
-//! (`cig_native::block`). Nobody sets one yet, so every block is plain. Two are about changes:
+//! front of its address. Two say what kind of thing the items are (7). The others say what is in
+//! the list, and what has to be done before it is changed. All of them have a name
+//! (`cig_native::block`). Nobody sets one of those yet. Two are about changes:
 //!
 //! - `WALKED`: a loop walks this list itself, and not a copy of it. Whoever is about
 //!   to change the list gives the loop its own copy of the items first.
@@ -50,9 +50,8 @@
 //!
 //! **Whoever sets one counts as a reader too, for as long as it is set.** So `busy`
 //! alone says whether a block may be changed. Where it isn't zero there is one door,
-//! [`make_plain`], and that one looks at the state. A state that matters to who only
-//! reads as well, such as values that lie otherwise, would need a question of its own
-//! at every read. There is none of that kind yet.
+//! [`make_plain`], and that one looks at the state. A list whose items don't lie as values has
+//! `busy` below zero for that, so whoever wants to read them as values comes to the door too.
 //!
 //! **All that is `unsafe` about lists and maps is in this file.** It rests on
 //! this:
@@ -102,12 +101,23 @@
 //!    the values to change it, or another map's could be put in its place.
 //! 6. **One thread.** `Held` has a raw pointer in it and is neither `Send` nor
 //!    `Sync`. So the count, `busy` and `state` are numbers like any other.
+//! 7. **A list whose items lie as such is no list of values to anybody.** Whole numbers, floats
+//!    and bools can lie by themselves ([`Flat`]). The state says of which kind the items are
+//!    (`KIND_BITS`), the length of that kind how many there are, and the one for values is zero.
+//!    `room` and the places that are free in front count such items, and both together are as much
+//!    memory as some number of values takes: it came from the allocator for so many values, or is
+//!    the block's own. `busy` rests at `cig_native::block::FLAT` for as long as the list is one of
+//!    these, also while it's empty. So nobody gets its [`Row`] as it is: who asks for that finds the
+//!    door, and behind it the list is one of values. Who wants to see the items as they lie, and
+//!    change nothing by it, has [`Held::look`], and whoever puts one there or takes one out has a
+//!    door for that. What those do with the row is in this file, and calls nothing of anybody's.
 
 use crate::drops;
 use crate::shape::{AMap, Has, OwnKeys, Table};
-use crate::value::{AList, Value};
+use crate::value::{AList, Real, Value};
 use cig_native::block;
-use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
+use cig_native::tagset::Lists;
+use std::alloc::{alloc, dealloc, handle_alloc_error, realloc, Layout};
 use std::cell::Cell;
 use std::marker::PhantomData;
 use std::mem::{align_of, size_of, ManuallyDrop};
@@ -118,16 +128,56 @@ use std::ptr::NonNull;
 /// in memory of their own from the start, which can be made longer where it is.
 pub const OWN: usize = 32;
 
+/// A list of up to so many numbers has the room that they take as values. Whoever needs them so has
+/// them written over where they lie ([`Held::made_plain`]), with no memory asked for, and a pair out of
+/// a function that nobody compiled comes to such a one in every turn. As values they took as much.
+const FEW: usize = 4;
+
 /// Whose row it is, and so how its numbers lie: a list's, or a map's. (They are called by how
 /// wide the number is that says how many values there are.)
 ///
 /// There are these two and no others: what a row does rests on what they say.
-pub trait Width: 'static + ours::Ours {
+pub trait Width: 'static + ours::Ours + Sized {
     type Numbers: Numbers;
+    /// How many items a row has that lie as such, if it's for those and not for values (7).
+    #[inline(always)]
+    fn such_items(_: &Row<Self>) -> Option<usize> {
+        None
+    }
+    /// A row whose items lie as such has them as values from here on.
+    fn is_plain_now(_: &mut Row<Self>) {}
+    /// If its items lie as such, elsewhere than in the block: they are gone, and their memory is
+    /// given back.
+    #[inline(always)]
+    fn gives_back_such_memory(_: &mut Row<Self>) -> bool {
+        false
+    }
 }
 
 impl Width for usize {
     type Numbers = OfAList;
+
+    #[inline(always)]
+    fn such_items(row: &Row<usize>) -> Option<usize> {
+        let [ints, floats, bools] = row.head.flat;
+        (row.kind() != 0).then_some((ints | floats | bools) as usize)
+    }
+
+    fn is_plain_now(row: &mut Row<usize>) {
+        row.is_plain_now();
+    }
+
+    #[inline(always)]
+    fn gives_back_such_memory(row: &mut Row<usize>) -> bool {
+        // (Whole numbers and floats are as large as each other.)
+        match row.kind() {
+            0 => return false,
+            block::BOOLS => Lies::<u8>(row, PhantomData).gives_memory_back(),
+            _ => Lies::<i64>(row, PhantomData).gives_memory_back(),
+        }
+        row.head.flat = [0; 3];
+        true
+    }
 }
 
 impl Width for u32 {
@@ -138,6 +188,10 @@ mod ours {
     pub trait Ours {}
     impl Ours for usize {}
     impl Ours for u32 {}
+    pub trait Lies {}
+    impl Lies for i64 {}
+    impl Lies for f64 {}
+    impl Lies for u8 {}
 }
 
 /// What a block is for: a list, or a map. Whatever it has beside its values, they are
@@ -208,8 +262,7 @@ pub struct OfAList {
     items: NonNull<Value>,
     _wide: [u8; WIDE],
     len: u64,
-    /// How many whole numbers, floats or bools it has, if they lie as such and not as values.
-    /// None ever do yet.
+    /// How many whole numbers, floats or bools it has, if they lie as such and not as values (7).
     flat: [u32; 3],
     room: u32,
 }
@@ -218,6 +271,10 @@ pub struct OfAList {
 const WIDE: usize = 8 - size_of::<usize>();
 
 const _: () = assert!(OWN <= (block::OWN_BITS >> block::OWN_SHIFT) as usize);
+
+// As many values as a list can say take no more than memory can have.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(OfAList::MOST <= isize::MAX as usize / size_of::<Value>());
 
 impl Numbers for OfAList {
     const MOST: usize = u32::MAX as usize;
@@ -879,7 +936,9 @@ impl<N: Width> Row<N> {
     /// and map does that goes would be too much to be a part of who drops one.)
     #[inline(never)]
     fn gives_its_memory_back(&mut self) {
-        drop(self.take_with_its_memory());
+        if !N::gives_back_such_memory(self) {
+            drop(self.take_with_its_memory());
+        }
     }
 
     /// The memory of `all` is this row's from here on, which has none but the block's
@@ -951,6 +1010,31 @@ fn no_room(room: usize) -> ! {
     match Layout::array::<Value>(room) {
         Ok(layout) => handle_alloc_error(layout),
         Err(_) => panic!("capacity overflow"),
+    }
+}
+
+#[cfg(test)]
+impl At<AList> {
+    fn state_room(&self) -> usize {
+        // SAFETY: nobody has the list to change it while a test asks.
+        unsafe { &(*self.part()).row }.capacity()
+    }
+
+    fn state_gone(&self) -> usize {
+        // SAFETY: as above.
+        unsafe { &(*self.part()).row }.gone()
+    }
+
+    /// How many values have room in its memory, from where that begins.
+    fn whole_in_values(&self) -> usize {
+        // SAFETY: as above.
+        let row = unsafe { &(*self.part()).row };
+        let many = match row.kind() {
+            0 => 1,
+            block::BOOLS => 16,
+            _ => 2,
+        };
+        (row.gone() + row.capacity()) / many
     }
 }
 
@@ -1615,7 +1699,7 @@ impl<K: Kind> Held<K> {
     /// Whether somebody reads or changes it just now.
     #[inline(always)]
     pub fn is_open(&self) -> bool {
-        self.at.busy().get() != 0
+        !matches!(self.at.busy().get(), 0 | block::FLAT)
     }
 
     /// To read it. Any number may at once.
@@ -1640,10 +1724,39 @@ impl<K: Kind> Held<K> {
         let busy = self.at.busy();
         let readers = busy.get().wrapping_add(1);
         if readers <= 0 {
-            return Err(Busy);
+            return self.not_plain();
         }
         busy.set(readers);
         Ok(Reading {
+            at: self.at,
+            held: PhantomData,
+        })
+    }
+
+    /// Somebody changes it, or its items lie as such: then it's made one of values.
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    fn not_plain(&self) -> Result<Reading<'_, K>, Busy> {
+        make_plain(self.at)?;
+        self.at.busy().set(1);
+        Ok(Reading {
+            at: self.at,
+            held: PhantomData,
+        })
+    }
+
+    /// [`Held::try_borrow`] of a thing whose values can be read where they lie, and `None` of any
+    /// other: nothing is made one of values by it.
+    #[inline(always)]
+    pub fn plain(&self) -> Option<Reading<'_, K>> {
+        let busy = self.at.busy();
+        let readers = busy.get().wrapping_add(1);
+        if readers <= 0 {
+            return None;
+        }
+        busy.set(readers);
+        Some(Reading {
             at: self.at,
             held: PhantomData,
         })
@@ -1705,7 +1818,16 @@ impl<K: Kind> Held<K> {
 /// does so later says it here, and in [`last`] what becomes of such a block.
 #[cold]
 #[inline(never)]
+#[track_caller]
 fn make_plain<K: Kind>(at: At<K>) -> Result<(), Busy> {
+    if at.busy().get() == block::FLAT {
+        // SAFETY: nobody has it open, so nobody has its row (3).
+        let row = unsafe { &mut (*at.part()).row };
+        counted::made_plain(K::Width::such_items(row).unwrap_or(0));
+        K::Width::is_plain_now(row);
+        at.busy().set(0);
+        return Ok(());
+    }
     if at.busy().get() != 1 {
         return Err(Busy);
     }
@@ -1803,7 +1925,10 @@ unsafe fn last<K: Kind>(at: At<K>) {
         let _back = Back(at, layout::<K>(own));
         if !drops::enter() {
             let part = &mut *at.part();
-            drops::later(Box::new(part.let_go()));
+            // (Below numbers and bools there is no other level.)
+            if K::Width::such_items(&part.row).is_none() {
+                drops::later(Box::new(part.let_go()));
+            }
         }
         // One half after the other, in the order in which a [`Part`] is dropped. The compiler has
         // a function for the whole, and makes it a part of this one or not: that's 17
@@ -1837,9 +1962,10 @@ fn only_functions_hold<K: Kind>(at: At<K>) {
         at,
         own: PhantomData,
     };
+    // (In a list of numbers there is no function.)
     let all_in = held
-        .try_borrow()
-        .is_ok_and(|part| crate::holds::are_all_in(&part.row, Held::address(&held), functions));
+        .plain()
+        .is_some_and(|part| crate::holds::are_all_in(&part.row, Held::address(&held), functions));
     if all_in {
         // Nobody sees what is in there any more, so each goes from where it lies.
         for value in held.borrow_mut().beside_and_values().1 {
@@ -1947,6 +2073,1623 @@ impl<K: Kind> Drop for Changing<'_, K> {
     #[inline(always)]
     fn drop(&mut self) {
         self.at.busy().set(0);
+    }
+}
+
+// ----- items that lie as such -------------------------------------------------------
+
+/// What can lie in a list by itself and not as a value: a whole number or a float in eight bytes,
+/// a bool in one.
+///
+/// There are these three and no others: what is done with them rests on what they say.
+pub trait Flat: Copy + 'static + ours::Lies {
+    /// What a list's state says of memory that is for these.
+    const KIND: u16;
+    /// Which of the three lengths behind the one for values is theirs.
+    const LENGTH: usize;
+    /// `value` as one of these, if it is one.
+    fn of(value: &Value) -> Option<Self>;
+    /// The items of a list that has these as such.
+    fn all_of<'l>(look: &'l Look<'_>) -> Option<&'l [Self]>;
+    fn value(self) -> Value;
+}
+
+impl Flat for i64 {
+    const KIND: u16 = block::INTS;
+    const LENGTH: usize = 0;
+
+    #[inline(always)]
+    fn of(value: &Value) -> Option<i64> {
+        match value {
+            Value::Int(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn all_of<'l>(look: &'l Look<'_>) -> Option<&'l [i64]> {
+        match look {
+            Look::Ints(all) => Some(all),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn value(self) -> Value {
+        Value::Int(self)
+    }
+}
+
+impl Flat for f64 {
+    const KIND: u16 = block::FLOATS;
+    const LENGTH: usize = 1;
+
+    #[inline(always)]
+    fn of(value: &Value) -> Option<f64> {
+        match value {
+            Value::Float(x) => Some(x.get()),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn all_of<'l>(look: &'l Look<'_>) -> Option<&'l [f64]> {
+        match look {
+            Look::Floats(all) => Some(all),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn value(self) -> Value {
+        Value::Float(Real::new(self))
+    }
+}
+
+/// A bool, 0 or 1.
+impl Flat for u8 {
+    const KIND: u16 = block::BOOLS;
+    const LENGTH: usize = 2;
+
+    #[inline(always)]
+    fn of(value: &Value) -> Option<u8> {
+        match value {
+            Value::Bool(is) => Some(u8::from(is.get())),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn all_of<'l>(look: &'l Look<'_>) -> Option<&'l [u8]> {
+        match look {
+            Look::Bools(all) => Some(all),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn value(self) -> Value {
+        Value::bool(self != 0)
+    }
+}
+
+/// How many of these lie where one value does. Memory for them is always as much as some number
+/// of values takes: so there is one way to give it back, and a list that gets other items goes on
+/// with what it has.
+const fn in_one<T: Flat>() -> usize {
+    size_of::<Value>() / size_of::<T>()
+}
+
+/// The least memory a list takes for its first item, in values: as a `Vec` does.
+const FIRST: usize = 4;
+
+/// The layout of memory elsewhere for so many values, which are no more than a list can say and
+/// memory can have.
+#[inline(always)]
+const fn elsewhere(values: usize) -> Layout {
+    debug_assert!(values <= isize::MAX as usize / size_of::<Value>());
+    // SAFETY: the alignment is a type's, and the size is no more than the largest there may be:
+    // [`Lies::make_room`] sees to that, and whoever had the memory for values had to.
+    unsafe {
+        let size = values * size_of::<Value>();
+        Layout::from_size_align_unchecked(size, align_of::<Value>())
+    }
+}
+
+/// The row of a list whose memory is for `T`s, for one who has the list to change it. (A [`Row`]
+/// itself says of such a list that it's empty, and nobody outside this file gets it.)
+struct Lies<'r, T: Flat>(&'r mut Row<usize>, PhantomData<T>);
+
+impl<T: Flat> Lies<'_, T> {
+    #[inline(always)]
+    fn len(&self) -> usize {
+        self.0.head.flat[T::LENGTH] as usize
+    }
+
+    #[inline(always)]
+    fn has_len(&mut self, len: usize) {
+        self.0.head.flat[T::LENGTH] = len as u32;
+    }
+
+    #[inline(always)]
+    fn first(&self) -> NonNull<T> {
+        self.0.head.items().cast()
+    }
+
+    /// How many values take as much as the memory has, from where it begins.
+    #[inline(always)]
+    fn whole(&self) -> usize {
+        (self.0.head.gone() + self.0.head.room()) / in_one::<T>()
+    }
+
+    /// The memory at `items` has room for so many values, and none is free in front.
+    #[inline(always)]
+    fn lies_at(&mut self, items: NonNull<Value>, values: usize) {
+        self.0.head.lie_at(items);
+        self.0.head.has_room(values * in_one::<T>());
+    }
+
+    /// `item` behind the others, if there is room for it where they lie.
+    #[inline(always)]
+    fn push_in_room(&mut self, item: T) -> bool {
+        let len = self.0.head.flat[T::LENGTH];
+        if len == self.0.head.room {
+            return false;
+        }
+        // SAFETY: there is room for more than `len` items where they lie (7), and it's aligned
+        // for each of them, as it is for a value.
+        unsafe { self.first().as_ptr().add(len as usize).write(item) };
+        self.0.head.flat[T::LENGTH] = len + 1;
+        true
+    }
+
+    #[inline(always)]
+    fn push(&mut self, item: T) {
+        if !self.push_in_room(item) {
+            self.make_room(1);
+            self.push_in_room(item);
+        }
+    }
+
+    /// All of `items` behind the others.
+    #[inline]
+    fn push_all(&mut self, items: &[T]) {
+        let len = self.len();
+        if self.0.head.room() - len < items.len() {
+            self.make_room(items.len());
+        }
+        // SAFETY: there is room for so many behind the others (7). They are another list's, which
+        // is read meanwhile, so the two are not one memory.
+        unsafe {
+            let to = self.first().as_ptr().add(len);
+            std::ptr::copy_nonoverlapping(items.as_ptr(), to, items.len());
+        }
+        self.has_len(len + items.len());
+    }
+
+    /// The items of `more` from the place `from` on behind the others, if all of them can lie so.
+    /// `false`, with nothing changed, if one can't.
+    fn takes_those_of(&mut self, more: &Look<'_>, from: usize) -> bool {
+        if let Some(all) = T::all_of(more) {
+            self.push_all(&all[from..]);
+            return true;
+        }
+        let Look::Values(all) = more else {
+            return false;
+        };
+        let all = &all[from..];
+        if !all.iter().all(|item| T::of(item).is_some()) {
+            return false;
+        }
+        if self.0.head.room() - self.len() < all.len() {
+            self.make_room(all.len());
+        }
+        all.iter()
+            .filter_map(T::of)
+            .for_each(|item| self.push(item));
+        true
+    }
+
+    /// Room for `more` items and for some that may follow them.
+    ///
+    /// # Panics
+    ///
+    /// Where a list can't say so many, or there is no memory for them.
+    #[cold]
+    #[inline(never)]
+    fn make_room(&mut self, more: usize) {
+        let len = self.len();
+        self.begins_at_the_beginning();
+        if self.0.head.room() - len >= more.max(len / 2) {
+            // It was a queue: what was free in front is behind the items now.
+            return;
+        }
+        let least = len.saturating_add(more).div_ceil(in_one::<T>());
+        // (On a 32-bit machine memory ends before a list's numbers do.)
+        let most = (OfAList::MOST / in_one::<T>()).min(isize::MAX as usize / size_of::<Value>());
+        if least > most {
+            no_room(least);
+        }
+        let values = least.max(self.whole().saturating_mul(2));
+        self.has_memory_for(values.clamp(FIRST, most));
+    }
+
+    /// The memory is as much as so many values take, which is more than there is, and the items
+    /// are where it begins. None is free in front of them.
+    ///
+    /// # Panics
+    ///
+    /// Where there isn't so much.
+    fn has_memory_for(&mut self, values: usize) {
+        let (len, now) = (self.len(), self.whole());
+        debug_assert!(self.0.head.gone() == 0 && values > now);
+        if now == 0 || self.0.is_own() {
+            // SAFETY: the layout has a size, since `values` isn't zero. The items lie in the block,
+            // or there are none, and the new memory has room for more.
+            unsafe {
+                let layout = elsewhere(values);
+                let Some(to) = NonNull::new(alloc(layout).cast::<Value>()) else {
+                    handle_alloc_error(layout)
+                };
+                std::ptr::copy_nonoverlapping(self.first().as_ptr(), to.cast().as_ptr(), len);
+                self.lies_at(to, values);
+            }
+            return;
+        }
+        // SAFETY: the memory is as much as `now` values take, and came from the allocator for
+        // that layout (7). It begins where the first item lies. Nobody has it meanwhile.
+        unsafe {
+            let (was, layout) = (elsewhere(now), elsewhere(values));
+            let to = realloc(self.first().cast().as_ptr(), was, layout.size());
+            let Some(to) = NonNull::new(to.cast::<Value>()) else {
+                handle_alloc_error(layout)
+            };
+            self.lies_at(to, values);
+        }
+    }
+
+    /// What lies elsewhere is given back, with whatever is in it. The row has none then, and says so.
+    #[inline(always)]
+    fn gives_memory_back(&mut self) {
+        let (gone, whole) = (self.0.head.gone(), self.whole());
+        // SAFETY: the memory begins so many places in front of the first item, is as much as `whole`
+        // values take, and came from the allocator for that layout (7). Nobody goes there again.
+        unsafe { dealloc(self.first().sub(gone).cast().as_ptr(), elsewhere(whole)) };
+        self.0.head.lie_at(NonNull::dangling());
+        self.0.head.has_room(0);
+        self.0.head.has_gone(0);
+    }
+
+    /// `item` as the first of a list that has nothing in it, and no memory either more often than
+    /// not.
+    #[inline(always)]
+    fn begins_with(&mut self, item: T) {
+        debug_assert!(self.len() == 0 && self.0.head.gone() == 0);
+        if self.0.head.room() == 0 {
+            let layout = const { elsewhere(FIRST) };
+            // SAFETY: the layout has a size.
+            let Some(to) = NonNull::new(unsafe { alloc(layout) }.cast::<Value>()) else {
+                handle_alloc_error(layout)
+            };
+            self.lies_at(to, FIRST);
+        }
+        self.push_in_room(item);
+    }
+
+    /// A long list of values has at least twice the room that it needs once they lie as such. It
+    /// gives the rest back.
+    fn takes_no_more_than_it_needs(&mut self) {
+        let (now, need) = (self.whole(), self.len().div_ceil(in_one::<T>()));
+        if self.0.is_own() || now <= 2 * OWN || need == 0 {
+            return;
+        }
+        debug_assert!(self.0.head.gone() == 0);
+        // SAFETY: as in [`Lies::make_room`]. What is kept has all of the items in it.
+        unsafe {
+            let size = elsewhere(need).size();
+            let to = realloc(self.first().cast().as_ptr(), elsewhere(now), size);
+            // (Memory that can't be made smaller stays as it is.)
+            if let Some(to) = NonNull::new(to.cast::<Value>()) {
+                self.lies_at(to, need);
+            }
+        }
+    }
+
+    /// The items go to where the memory begins, if places are free in front of them.
+    fn begins_at_the_beginning(&mut self) {
+        let gone = self.0.head.gone();
+        if gone == 0 {
+            return;
+        }
+        let room = self.0.head.room();
+        // SAFETY: the memory begins so many places in front of the first item (7), and the two
+        // places may overlap.
+        unsafe {
+            let from = self.first();
+            let to = from.sub(gone);
+            std::ptr::copy(from.as_ptr(), to.as_ptr(), self.len());
+            self.0.head.lie_at(to.cast());
+        }
+        self.0.head.has_room(room + gone);
+        self.0.head.has_gone(0);
+    }
+
+    /// The item at the place `at`, which there is, taken out.
+    ///
+    /// One in the front half leaves a place free in front, as [`Row::remove`] does it: so a queue
+    /// of numbers moves none of them. (Bools are moved, a byte each: what is free in front is said
+    /// in the last place that is, and eight of them have room for that.)
+    fn remove(&mut self, at: usize) -> T {
+        let (first, len) = (self.first(), self.len());
+        assert!(at < len, "a place past the end");
+        // SAFETY: there is an item at that place (7). Those in front of it go one further, over
+        // it, or those behind it one nearer. No other memory is written.
+        let item = unsafe {
+            let item = first.add(at).read();
+            if at < len / 2 && size_of::<T>() == size_of::<u64>() && !self.0.is_own() {
+                let (gone, room) = (self.0.head.gone(), self.0.head.room());
+                let on = first.add(1);
+                std::ptr::copy(first.as_ptr(), on.as_ptr(), at);
+                self.0.head.lie_at(on.cast());
+                self.0.head.has_room(room - 1);
+                self.0.head.has_gone(gone + 1);
+            } else {
+                let to = first.as_ptr().add(at);
+                std::ptr::copy(to.add(1), to, len - at - 1);
+            }
+            item
+        };
+        self.has_len(len - 1);
+        item
+    }
+
+    /// `item` at the place `at`, which is one of the list's or its end. A place that is free in
+    /// front is used for one in the front half. `false`, with nothing changed, for one there of a
+    /// long list with no such place.
+    fn insert(&mut self, at: usize, item: T) -> bool {
+        let len = self.len();
+        let gone = self.0.head.gone();
+        if at < len / 2 && gone > 0 {
+            let room = self.0.head.room();
+            let from = self.first();
+            // SAFETY: there is a free place in front of the first item (7), and what it said was read
+            // above. Those in front of `at` go one nearer, and `item` to where the last of them was.
+            unsafe {
+                let to = from.sub(1);
+                std::ptr::copy(from.as_ptr(), to.as_ptr(), at);
+                to.add(at).write(item);
+                self.0.head.lie_at(to.cast());
+            }
+            self.0.head.has_room(room + 1);
+            self.0.head.has_gone(gone - 1);
+            self.has_len(len + 1);
+            return true;
+        }
+        if at < len / 2 && len > 4 * OWN {
+            return false;
+        }
+        if len == self.0.head.room() {
+            self.make_room(1);
+        }
+        // SAFETY: there is room for one more (7). Those from `at` on go one further.
+        unsafe {
+            let to = self.first().as_ptr().add(at);
+            std::ptr::copy(to, to.add(1), len - at);
+            to.write(item);
+        }
+        self.has_len(len + 1);
+        true
+    }
+
+    /// The items as they lie.
+    #[inline(always)]
+    fn items(&self) -> &[T] {
+        // SAFETY: so many are there (7), and they stay as they are while the row is borrowed.
+        unsafe { std::slice::from_raw_parts(self.first().as_ptr(), self.len()) }
+    }
+
+    /// The list is one of values from here on, with the same items, and `busy` is for whoever
+    /// calls this to say.
+    ///
+    /// It has them where it had them if there's as much memory as they need as values. That is so
+    /// for all that a list begins with: four items in the 64 bytes that the first one took. Else the
+    /// memory grows first, and they become values in there. So a long list takes no more meanwhile
+    /// than it does afterwards: its numbers and its values are never there both.
+    ///
+    /// # Panics
+    ///
+    /// Where there is no memory for them as values.
+    fn becomes_plain(self) {
+        let len = self.len();
+        let mut lies = self;
+        lies.begins_at_the_beginning();
+        if len > lies.whole() {
+            // (On a 32-bit machine memory ends before a list's numbers do.)
+            if len > OfAList::MOST.min(isize::MAX as usize / size_of::<Value>()) {
+                no_room(len);
+            }
+            lies.has_memory_for(len);
+        }
+        let values = lies.whole();
+        let from = lies.first();
+        let row = lies.0;
+        row.head.flat = [0; 3];
+        *row.head.state.get_mut() &= !block::KIND_BITS;
+        row.head.has_room(values);
+        let to = row.head.items().as_ptr();
+        for at in (0..len).rev() {
+            // SAFETY: `at` is one of the items, and there is room for a value at the same place,
+            // `at` values on (7). From the last to the first: a value lies over no item that is
+            // still to be read, since those lie in front of it. But for the first one, which lies
+            // where its value goes: it's read before that is written.
+            unsafe {
+                let item = from.as_ptr().add(at).read();
+                to.add(at).write(item.value());
+            }
+        }
+        row.head.has_len(len);
+    }
+}
+
+impl Row<usize> {
+    #[inline(always)]
+    fn kind(&self) -> u16 {
+        self.head.state.get() & block::KIND_BITS
+    }
+
+    /// How many items it has, however they lie.
+    #[inline(always)]
+    fn many_of_any(&self) -> usize {
+        let [ints, floats, bools] = self.head.flat;
+        self.head.many() | (ints | floats | bools) as usize
+    }
+
+    /// Whether as much memory as this empty list of values has can be said in `T`s. (It has four
+    /// gigabytes if it can't.)
+    fn can_be_for<T: Flat>(&self) -> bool {
+        self.head.gone() + self.head.room() <= OfAList::MOST / in_one::<T>()
+    }
+
+    /// An empty list of values has its memory for `T`s from here on. `busy` is for whoever calls
+    /// this to say.
+    #[inline(always)]
+    fn is_for<T: Flat>(&mut self) -> Lies<'_, T> {
+        debug_assert!(self.is_empty() && self.kind() == 0 && self.can_be_for::<T>());
+        let gone = self.head.gone();
+        if gone > 0 {
+            // SAFETY: the memory begins so many places in front (5).
+            self.head.lie_at(unsafe { self.head.items().sub(gone) });
+            self.head.has_gone(0);
+        }
+        let values = self.head.room() + gone;
+        self.head.has_room(values * in_one::<T>());
+        *self.head.state.get_mut() |= T::KIND;
+        Lies(self, PhantomData)
+    }
+
+    /// Whichever items it has, it's a list of values from here on.
+    #[cold]
+    #[inline(never)]
+    fn is_plain_now(&mut self) {
+        match self.kind() {
+            block::INTS => Lies::<i64>(self, PhantomData).becomes_plain(),
+            block::FLOATS => Lies::<f64>(self, PhantomData).becomes_plain(),
+            block::BOOLS => Lies::<u8>(self, PhantomData).becomes_plain(),
+            _ => {}
+        }
+    }
+}
+
+/// A list's items, as they lie.
+pub enum Look<'h> {
+    Values(Reading<'h, AList>),
+    Ints(Flats<'h, i64>),
+    Floats(Flats<'h, f64>),
+    Bools(Flats<'h, u8>),
+}
+
+/// Somebody reads a list whose items lie as such, until this is dropped.
+pub struct Flats<'h, T: Flat> {
+    at: At<AList>,
+    held: PhantomData<(&'h Held<AList>, T)>,
+}
+
+impl<T: Flat> Deref for Flats<'_, T> {
+    type Target = [T];
+
+    #[inline(always)]
+    fn deref(&self) -> &[T] {
+        // SAFETY: `busy` says that somebody reads the list for as long as this is there, so
+        // nobody changes it or makes it one of values (3), and such items are what it has: that
+        // was asked when this was made (7).
+        unsafe {
+            let row = &(*self.at.part()).row;
+            let many = row.head.flat[T::LENGTH] as usize;
+            std::slice::from_raw_parts(row.head.items().cast().as_ptr(), many)
+        }
+    }
+}
+
+impl<T: Flat> Drop for Flats<'_, T> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        let busy = self.at.busy();
+        busy.set(busy.get() - 1);
+    }
+}
+
+/// A list's items as values, for one who only reads them.
+///
+/// **The list stays as it is.** One that has its items as such gives a copy of them, and that is
+/// the point of this: machine code keeps where a list's items lie over everything that only
+/// reads. Whoever is asked often, or for one item of many, has a better way ([`Held::look`],
+/// [`Held::item`]).
+pub enum AsValues<'h> {
+    Here(Reading<'h, AList>),
+    Copied(Vec<Value>),
+}
+
+impl Deref for AsValues<'_> {
+    type Target = [Value];
+
+    #[inline(always)]
+    fn deref(&self) -> &[Value] {
+        match self {
+            AsValues::Here(here) => here,
+            AsValues::Copied(all) => all,
+        }
+    }
+}
+
+/// So many numbers at a time are made values for one who reads them ([`Look::in_pieces`]).
+const PIECE: usize = 64;
+
+/// Up to here `busy` of a list whose items lie as such counts who reads it.
+const MOST_READERS: i32 = block::FLAT + (1 << 30);
+
+impl Held<AList> {
+    /// The items, as they lie.
+    ///
+    /// # Panics
+    ///
+    /// Where somebody changes the list just now.
+    #[inline]
+    #[track_caller]
+    pub fn look(&self) -> Look<'_> {
+        let busy = self.at.busy();
+        if busy.get() >= 0 {
+            return Look::Values(self.borrow());
+        }
+        if busy.get() >= MOST_READERS {
+            is_changed();
+        }
+        busy.set(busy.get() + 1);
+        // SAFETY: nobody changes it, or `busy` would say so (3).
+        let kind = unsafe { &(*self.at.part()).row }.kind();
+        fn of<'h, T: Flat>(at: At<AList>) -> Flats<'h, T> {
+            Flats {
+                at,
+                held: PhantomData,
+            }
+        }
+        match kind {
+            block::INTS => Look::Ints(of(self.at)),
+            block::FLOATS => Look::Floats(of(self.at)),
+            _ => Look::Bools(of(self.at)),
+        }
+    }
+
+    /// The items as values, for one who only reads them ([`AsValues`]).
+    ///
+    /// # Panics
+    ///
+    /// Where somebody changes the list just now.
+    #[inline(always)]
+    #[track_caller]
+    pub fn items(&self) -> AsValues<'_> {
+        match self.plain() {
+            Some(here) => AsValues::Here(here),
+            None => self.copied_as_values(),
+        }
+    }
+
+    /// [`Held::items`] of a list that has them as such.
+    #[inline(never)]
+    #[track_caller]
+    fn copied_as_values(&self) -> AsValues<'_> {
+        match self.look() {
+            Look::Values(here) => AsValues::Here(here),
+            other => {
+                counted::a_copy(other.len());
+                AsValues::Copied(other.to_vec())
+            }
+        }
+    }
+
+    /// A copy of all items, as values.
+    #[track_caller]
+    pub fn copied(&self) -> Vec<Value> {
+        self.look().to_vec()
+    }
+
+    /// A list of the items from the place `of.start` on up to `of.end`, which there are. They lie
+    /// in it as they lie here: nobody looks what they are.
+    #[inline]
+    #[track_caller]
+    pub fn part(&self, of: std::ops::Range<usize>) -> Held<AList> {
+        match self.plain() {
+            Some(all) => Held::with_copies(&all[of]),
+            None => self.part_of_numbers(of),
+        }
+    }
+
+    /// A list of these.
+    #[inline(always)]
+    fn with_copies(all: &[Value]) -> Held<AList> {
+        let mut new = New::<AList>::with_room(all.len());
+        let mut items = all.iter();
+        let _ = new.row.fill(all.len(), |_| Some(copy_of(items.next()?)));
+        new.into()
+    }
+
+    /// [`Held::part`] of a list that has its items as such.
+    #[inline(never)]
+    #[track_caller]
+    fn part_of_numbers(&self, of: std::ops::Range<usize>) -> Held<AList> {
+        match self.look() {
+            Look::Values(all) => Held::with_copies(&all[of]),
+            Look::Ints(all) => Held::of_all(&all[of]),
+            Look::Floats(all) => Held::of_all(&all[of]),
+            Look::Bools(all) => Held::of_all(&all[of]),
+        }
+    }
+
+    /// What its memory is for: [`block::INTS`] and its like, or 0 for values.
+    #[inline(always)]
+    fn kind(&self) -> u16 {
+        // SAFETY: nobody changes it while this reads (3).
+        unsafe { &(*self.at.part()).row }.kind()
+    }
+
+    /// Whether there is memory for the items of both, where this one's lie or elsewhere
+    /// ([`crate::value::may_have`]). Nobody has it open.
+    #[inline]
+    fn may_take(&self, more: &Held<AList>) -> bool {
+        // SAFETY: nobody changes it while this reads (3).
+        let room = unsafe { &(*self.at.part()).row }.capacity();
+        let many = self.len() + more.len();
+        crate::value::may_have(many, self.kind() == more.kind() && many <= room)
+    }
+
+    /// All items of `more` behind the ones that are here. `false`, with nothing changed, where
+    /// somebody has this list open, or changes the other, and where there is no memory for so many.
+    /// The two may be one.
+    ///
+    /// They lie as the ones here do, if all of them can: numbers go to numbers as such, though the
+    /// other list has them as values. Where one can't, this is a list of values from here on. One
+    /// that has no memory yet chooses by what comes, as it does with a push.
+    #[inline]
+    pub fn takes(&self, more: &Held<AList>) -> bool {
+        if self.at.busy().get() == 0 && !Held::ptr_eq(self, more) {
+            // SAFETY: nobody has this one open (3).
+            let has_memory = unsafe { &(*self.at.part()).row }.head.room() > 0;
+            let all = more.plain();
+            let all = all.filter(|all| has_memory || !all.first().is_some_and(is_a_number));
+            if let Some(all) = all {
+                if !self.may_take(more) {
+                    return false;
+                }
+                // SAFETY: nobody has this one open (3), and the other is another.
+                let row = unsafe { &mut (*self.at.part()).row };
+                row.extend(all.iter().map(copy_of));
+                return true;
+            }
+        }
+        self.takes_in(more)
+    }
+
+    /// [`Held::takes`] where one of the two has its items as such, or they are one.
+    #[inline(never)]
+    fn takes_in(&self, more: &Held<AList>) -> bool {
+        if !matches!(self.at.busy().get(), 0 | block::FLAT) || !more.can_be_read() {
+            return false;
+        }
+        if !self.may_take(more) {
+            return false;
+        }
+        // SAFETY: nobody has this one open (3).
+        let has_no_memory = unsafe { &(*self.at.part()).row }.head.room() == 0;
+        if has_no_memory && self.at.busy().get() == 0 {
+            let Some(first) = more.item(0) else {
+                return true;
+            };
+            if is_a_number(&first) {
+                self.push_item_by_its_kind(first);
+                return self.takes_from(more, 1);
+            }
+        }
+        more.is_empty() || self.takes_from(more, 0)
+    }
+
+    /// [`Held::takes`], from the item at `from` on.
+    fn takes_from(&self, more: &Held<AList>, from: usize) -> bool {
+        if Held::ptr_eq(self, more) {
+            let all = self.part(from..self.len());
+            return self.takes_from(&all, 0);
+        }
+        let look = more.look();
+        // SAFETY: nobody has this one open (3): that was asked, and the other is another.
+        let row = unsafe { &mut (*self.at.part()).row };
+        let is_done = match row.kind() {
+            block::INTS => Lies::<i64>(row, PhantomData).takes_those_of(&look, from),
+            block::FLOATS => Lies::<f64>(row, PhantomData).takes_those_of(&look, from),
+            block::BOOLS => Lies::<u8>(row, PhantomData).takes_those_of(&look, from),
+            _ => false,
+        };
+        if !is_done {
+            if row.kind() != 0 {
+                counted::made_plain(row.many_of_any());
+                row.is_plain_now();
+                self.at.busy().set(0);
+            }
+            look.put_behind(from, row);
+        }
+        true
+    }
+
+    /// A new list of the items of this one and those of `more` behind them. They lie in it as this
+    /// one's do, if all of the other's can lie so too.
+    #[inline]
+    pub fn joined(&self, more: &Held<AList>) -> Held<AList> {
+        let (Some(some), Some(more)) = (self.plain(), more.plain()) else {
+            return self.numbers_joined(more);
+        };
+        let mut new = New::<AList>::with_room(some.len() + more.len());
+        new.row.extend(some.iter().map(copy_of));
+        new.row.extend(more.iter().map(copy_of));
+        new.into()
+    }
+
+    /// [`Held::joined`] where one of the two has its items as such.
+    #[inline(never)]
+    fn numbers_joined(&self, more: &Held<AList>) -> Held<AList> {
+        fn of<T: Flat>(some: &[T], more: &Look<'_>) -> Option<Held<AList>> {
+            let mut all_can = false;
+            let made = Held::with_these(some.len() + more.len(), |mut to| {
+                to.push_all(some);
+                all_can = to.takes_those_of(more, 0);
+            });
+            all_can.then_some(made)
+        }
+        // (One with nothing in it has nothing to say about how they lie.)
+        if self.is_empty() {
+            return more.part(0..more.len());
+        }
+        let (some, more) = (self.look(), more.look());
+        let numbers = match &some {
+            Look::Values(_) => None,
+            Look::Ints(some) => of(some, &more),
+            Look::Floats(some) => of(some, &more),
+            Look::Bools(some) => of(some, &more),
+        };
+        numbers.unwrap_or_else(|| {
+            let mut new = New::<AList>::with_room(some.len() + more.len());
+            some.put_behind(0, &mut new.row);
+            more.put_behind(0, &mut new.row);
+            new.into()
+        })
+    }
+
+    /// The address where the items lie, with room for one more of their kind behind them.
+    ///
+    /// # Panics
+    ///
+    /// Where somebody has the list open, or there is no memory for more.
+    pub fn makes_room(&self) -> u64 {
+        fn of<T: Flat>(row: &mut Row<usize>) {
+            let mut lies = Lies::<T>(row, PhantomData);
+            if lies.len() == lies.0.head.room() {
+                lies.make_room(1);
+            }
+        }
+        if self.at.busy().get() != block::FLAT {
+            let mut list = self.borrow_mut();
+            list.row_mut().reserve(1);
+            return list.row().items_lie_at();
+        }
+        // SAFETY: nobody has it open (3).
+        let row = unsafe { &mut (*self.at.part()).row };
+        match row.kind() {
+            block::INTS => of::<i64>(row),
+            block::FLOATS => of::<f64>(row),
+            _ => of::<u8>(row),
+        }
+        row.items_lie_at()
+    }
+
+    /// The items are values from here on, whatever they were, with room for `more` behind them: the
+    /// address where the first one lies.
+    ///
+    /// This is for code that nobody could tell how the items lie, and that takes every list for one of
+    /// values. What only looks at a list for a script never does this: other code may expect its
+    /// numbers as such.
+    ///
+    /// # Panics
+    ///
+    /// Where somebody has the list open, or there is no memory for that.
+    pub fn made_plain(&self, more: usize) -> u64 {
+        let mut list = self.borrow_mut();
+        if more > 0 {
+            list.row_mut().reserve(more);
+        }
+        list.row().items_lie_at()
+    }
+
+    /// The tag and the word of the item at the place `at`, which is lent: no holder is counted
+    /// for it. `None` where there is no such place, or somebody changes the list just now.
+    #[inline]
+    pub fn lends_item(&self, at: usize) -> Option<(u8, u64)> {
+        if self.at.busy().get() >= 0 {
+            // SAFETY: nobody changes it, and nobody can as long as this runs.
+            let row = unsafe { &(*self.at.part()).row };
+            return row.get(at).map(cig_native::value::taken_apart);
+        }
+        // (A number has no holders.)
+        self.item(at)
+            .map(|item| cig_native::value::taken_apart(&item))
+    }
+
+    /// A list with nothing in it, whose memory is for `room` items of `kind` ([`block::INTS`] and
+    /// its like), or for values where that says none.
+    pub fn empty_of(kind: u16, room: usize) -> Held<AList> {
+        match kind {
+            block::INTS => Held::with_these::<i64>(room, |_| ()),
+            block::FLOATS => Held::with_these::<f64>(room, |_| ()),
+            block::BOOLS => Held::with_these::<u8>(room, |_| ()),
+            _ => New::<AList>::with_room(room).0,
+        }
+    }
+
+    /// How its items lie, for a record of what an instruction met. One with no memory yet says
+    /// nothing, and neither does one that somebody changes just now.
+    pub fn lies(&self) -> Lists {
+        if !self.can_be_read() {
+            return Lists::NONE;
+        }
+        // SAFETY: nobody changes it while this reads, and nobody can as long as it does (3).
+        let row = unsafe { &(*self.at.part()).row };
+        match row.kind() {
+            0 if row.head.room() == 0 => Lists::NONE,
+            kind => Lists::of_kind(kind),
+        }
+    }
+
+    /// Whether it has its items as such, which are numbers or bools then.
+    #[inline(always)]
+    pub fn has_numbers(&self) -> bool {
+        self.at.busy().get() < 0
+    }
+
+    /// The items lie as such from here on, if they are values and all of one kind that can. The
+    /// list has one holder, who has just made it.
+    pub fn settles(&self) {
+        if self.at.busy().get() != 0 || Held::strong_count(self) != 1 {
+            return;
+        }
+        // SAFETY: nobody has it open (3).
+        let row = unsafe { &mut (*self.at.part()).row };
+        if row.settles() {
+            self.at.busy().set(block::FLAT);
+        }
+    }
+
+    /// How many items of its kind have room where they lie.
+    #[cfg(test)]
+    pub(crate) fn room(&self) -> usize {
+        // SAFETY: nobody has it to change it while a test asks.
+        unsafe { &(*self.at.part()).row }.capacity()
+    }
+
+    /// Whether its items lie as such, or would if it had any.
+    #[cfg(test)]
+    pub(crate) fn is_of_numbers(&self) -> bool {
+        self.at.busy().get() < -1
+    }
+
+    /// Whether nobody changes it just now.
+    #[inline(always)]
+    pub fn can_be_read(&self) -> bool {
+        !(MOST_READERS..0).contains(&self.at.busy().get())
+    }
+
+    /// This list has the numbers of `of` from here on, written over its own in the memory that it has.
+    /// `false`, with nothing changed, where that can't be: both have to have theirs as such and of one
+    /// kind, nobody else may have this one, and all have to find room. A loop that writes to the list it
+    /// walks walks a copy, and its next walk has that one's memory.
+    ///
+    /// Nor does it keep the room of more than `kept` items for less than an eighth of that.
+    pub fn has_those_of(&self, of: &Held<AList>, kept: usize) -> bool {
+        fn over<T: Flat>(row: &mut Row<usize>, numbers: &[T], kept: usize) -> bool {
+            let mut lies = Lies::<T>(row, PhantomData);
+            let room = lies.0.head.room();
+            if numbers.len() > room || room > kept && room / 8 > numbers.len() {
+                return false;
+            }
+            lies.has_len(0);
+            lies.push_all(numbers);
+            true
+        }
+        let is_free = self.at.busy().get() == block::FLAT && Held::strong_count(self) == 1;
+        if !is_free || Held::ptr_eq(self, of) {
+            return false;
+        }
+        let numbers = of.look();
+        // SAFETY: nobody has this one open (3), and the other is another.
+        let row = unsafe { &mut (*self.at.part()).row };
+        match (row.kind(), &numbers) {
+            (block::INTS, Look::Ints(numbers)) => over(row, numbers, kept),
+            (block::FLOATS, Look::Floats(numbers)) => over(row, numbers, kept),
+            (block::BOOLS, Look::Bools(numbers)) => over(row, numbers, kept),
+            _ => false,
+        }
+    }
+
+    /// A list of `total` items, which are this one's over and over, if it has them as such.
+    pub fn rounds(&self, total: usize) -> Option<Held<AList>> {
+        fn of<T: Flat>(round: &[T], total: usize) -> Held<AList> {
+            Held::with_these(total, |mut to| match round {
+                [] => {}
+                [one] => (0..total).for_each(|_| to.push(*one)),
+                round => {
+                    let mut left = total;
+                    while left > 0 {
+                        let more = round.len().min(left);
+                        to.push_all(&round[..more]);
+                        left -= more;
+                    }
+                }
+            })
+        }
+        match self.look() {
+            Look::Values(_) => None,
+            Look::Ints(all) => Some(of(&all, total)),
+            Look::Floats(all) => Some(of(&all, total)),
+            Look::Bools(all) => Some(of(&all, total)),
+        }
+    }
+
+    /// How many items it has.
+    ///
+    /// # Panics
+    ///
+    /// Where somebody changes the list just now.
+    #[inline(always)]
+    #[track_caller]
+    pub fn len(&self) -> usize {
+        if !self.can_be_read() {
+            is_changed();
+        }
+        // SAFETY: nobody changes it, and nobody can as long as this runs.
+        unsafe { &(*self.at.part()).row }.many_of_any()
+    }
+
+    #[inline(always)]
+    #[track_caller]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// A copy of the item at the place `at`. `None` where there is no such place, and where
+    /// somebody changes the list just now.
+    #[inline(always)]
+    pub fn item(&self, at: usize) -> Option<Value> {
+        let busy = self.at.busy().get();
+        if busy >= 0 {
+            // SAFETY: nobody changes it, and nobody can as long as this runs: a holder more is
+            // counted, and nothing else is called.
+            let row = unsafe { &(*self.at.part()).row };
+            return Some(copy_of(row.get(at)?));
+        }
+        if busy >= MOST_READERS {
+            return None;
+        }
+        // SAFETY: nobody changes it here either. Such items are there if one of the lengths says so
+        // (7), and none is more than a number.
+        unsafe {
+            let head = &(*self.at.part()).row.head;
+            let first = head.items();
+            if at < head.flat[<i64 as Flat>::LENGTH] as usize {
+                return Some(first.cast::<i64>().add(at).read().value());
+            }
+            if at < head.flat[<f64 as Flat>::LENGTH] as usize {
+                return Some(first.cast::<f64>().add(at).read().value());
+            }
+            if at < head.flat[<u8 as Flat>::LENGTH] as usize {
+                return Some(first.cast::<u8>().add(at).read().value());
+            }
+        }
+        None
+    }
+
+    /// `value` in place of the item at the place `at`, if the list has its items as such and it's
+    /// of their kind. `false`, with nothing changed, for any other: that goes by way of
+    /// [`Held::borrow_mut`].
+    #[inline(always)]
+    pub fn put_item(&self, at: usize, value: &Value) -> bool {
+        if self.at.busy().get() != block::FLAT {
+            return false;
+        }
+        // SAFETY: nobody has it open (3).
+        let row = unsafe { &mut (*self.at.part()).row };
+        #[inline(always)]
+        fn puts<T: Flat>(row: &mut Row<usize>, at: usize, item: T) -> bool {
+            // (Of a list of another kind this length is zero.)
+            let lies = Lies::<T>(row, PhantomData);
+            let is_there = at < lies.len();
+            if is_there {
+                // SAFETY: there is an item at that place (7).
+                unsafe { lies.first().add(at).write(item) };
+            }
+            is_there
+        }
+        match value {
+            Value::Int(n) => puts::<i64>(row, at, *n),
+            Value::Float(x) => puts::<f64>(row, at, x.get()),
+            Value::Bool(is) => puts::<u8>(row, at, u8::from(is.get())),
+            _ => false,
+        }
+    }
+
+    /// `value` behind the other items.
+    ///
+    /// **A list chooses how its items lie when it gets its first memory.** `[]` has none, and the
+    /// first item says it. A list whose memory is for values goes on with values, also when it has
+    /// run empty. So a push to one of those is what it always was: is there room?
+    ///
+    /// The value is given back where somebody has the list open, or walks it: that is for
+    /// [`Held::borrow_mut`] to say.
+    #[inline(always)]
+    pub fn push_item(&self, value: Value) -> Result<(), Value> {
+        let busy = self.at.busy().get();
+        if busy == 0 {
+            // SAFETY: nobody has it open (3), and nothing of anybody's is called.
+            let row = unsafe { &mut (*self.at.part()).row };
+            if let Err(value) = row.push_in_room(value) {
+                // (No memory for more, or none yet: then a number says how all of them lie.)
+                match row.is_empty() && is_a_number(&value) {
+                    true => self.push_item_by_its_kind(value),
+                    false => row.push_elsewhere(value),
+                }
+            }
+            return Ok(());
+        }
+        if busy != block::FLAT {
+            return Err(value);
+        }
+        // SAFETY: as above.
+        let row = unsafe { &mut (*self.at.part()).row };
+        let is_put = match (&value, row.kind()) {
+            (Value::Int(n), block::INTS) => Lies::<i64>(row, PhantomData).push_in_room(*n),
+            (Value::Float(x), block::FLOATS) => Lies::<f64>(row, PhantomData).push_in_room(x.get()),
+            (Value::Bool(is), block::BOOLS) => {
+                Lies::<u8>(row, PhantomData).push_in_room(u8::from(is.get()))
+            }
+            _ => false,
+        };
+        match is_put {
+            // (It owns nothing.)
+            true => std::mem::forget(value),
+            false => self.push_item_by_its_kind(value),
+        }
+        Ok(())
+    }
+
+    /// The next item of a literal that is put together in parts. It has room for all of them from
+    /// the start, and its first item says how they lie.
+    pub fn append_item(&self, value: Value) -> Result<(), Value> {
+        if self.at.busy().get() == 0 && self.is_empty() {
+            self.push_item_by_its_kind(value);
+            return Ok(());
+        }
+        self.push_item(value)
+    }
+
+    /// The same for a list with no room for one more, or that has its items as such and gets one of
+    /// another kind. An empty one chooses. Nobody has it open.
+    #[cold]
+    #[inline(never)]
+    fn push_item_by_its_kind(&self, value: Value) {
+        let busy = self.at.busy();
+        // SAFETY: that's what whoever calls this has asked (3).
+        let row = unsafe { &mut (*self.at.part()).row };
+        fn is_put<T: Flat>(row: &mut Row<usize>, value: &Value) -> bool {
+            let mut lies = Lies::<T>(row, PhantomData);
+            T::of(value).map(|item| lies.push(item)).is_some()
+        }
+        let is_done = match row.kind() {
+            block::INTS => is_put::<i64>(row, &value),
+            block::FLOATS => is_put::<f64>(row, &value),
+            block::BOOLS => is_put::<u8>(row, &value),
+            _ => false,
+        };
+        if is_done {
+            return;
+        }
+        // An item of another kind, or the first one.
+        let many = row.many_of_any();
+        if row.kind() != 0 {
+            if many > 0 {
+                counted::made_plain(many);
+            }
+            row.is_plain_now();
+            busy.set(0);
+        }
+        if many == 0 && may_be_flat() {
+            let is_flat = match &value {
+                Value::Int(n) if row.can_be_for::<i64>() => {
+                    row.is_for::<i64>().begins_with(*n);
+                    true
+                }
+                Value::Float(x) if row.can_be_for::<f64>() => {
+                    row.is_for::<f64>().begins_with(x.get());
+                    true
+                }
+                Value::Bool(is) if row.can_be_for::<u8>() => {
+                    row.is_for::<u8>().begins_with(u8::from(is.get()));
+                    true
+                }
+                _ => false,
+            };
+            if is_flat {
+                busy.set(block::FLAT);
+                return;
+            }
+        }
+        row.push(value);
+    }
+
+    /// The last item, taken out. `Err` where somebody has the list open, or walks it.
+    #[inline]
+    pub fn pop_item(&self) -> Result<Option<Value>, Busy> {
+        let busy = self.at.busy().get();
+        if busy != 0 && busy != block::FLAT {
+            return Err(Busy);
+        }
+        // SAFETY: nobody has it open (3), and nothing of anybody's is called.
+        let row = unsafe { &mut (*self.at.part()).row };
+        if busy == 0 {
+            return Ok(row.pop());
+        }
+        fn last<T: Flat>(row: &mut Row<usize>) -> Option<Value> {
+            let mut lies = Lies::<T>(row, PhantomData);
+            let item = lies.items().last().copied()?;
+            let len = lies.len();
+            lies.has_len(len - 1);
+            Some(item.value())
+        }
+        Ok(match row.kind() {
+            block::INTS => last::<i64>(row),
+            block::FLOATS => last::<f64>(row),
+            _ => last::<u8>(row),
+        })
+    }
+
+    /// `value` at the place `at`, and those from there on one further, if the list has its items as
+    /// such and it's of their kind. `false`, with nothing changed, for any other, for a place that
+    /// isn't there, and where many items would be moved each time: [`Row::insert`] has a way to
+    /// put things in front of a long list.
+    pub fn insert_item(&self, at: usize, value: &Value) -> bool {
+        if self.at.busy().get() != block::FLAT || at > self.len() {
+            return false;
+        }
+        // SAFETY: nobody has it open (3).
+        let row = unsafe { &mut (*self.at.part()).row };
+        match (value, row.kind()) {
+            (Value::Int(n), block::INTS) => Lies::<i64>(row, PhantomData).insert(at, *n),
+            (Value::Float(x), block::FLOATS) => Lies::<f64>(row, PhantomData).insert(at, x.get()),
+            (Value::Bool(is), block::BOOLS) => {
+                Lies::<u8>(row, PhantomData).insert(at, u8::from(is.get()))
+            }
+            _ => false,
+        }
+    }
+
+    /// The item at the place `at`, taken out, if the list has its items as such and there is such
+    /// a place. `None`, with nothing changed, for any other: that goes by way of
+    /// [`Held::borrow_mut`].
+    pub fn remove_item(&self, at: usize) -> Option<Value> {
+        if self.at.busy().get() != block::FLAT || at >= self.len() {
+            return None;
+        }
+        // SAFETY: nobody has it open (3).
+        let row = unsafe { &mut (*self.at.part()).row };
+        Some(match row.kind() {
+            block::INTS => Lies::<i64>(row, PhantomData).remove(at).value(),
+            block::FLOATS => Lies::<f64>(row, PhantomData).remove(at).value(),
+            _ => Lies::<u8>(row, PhantomData).remove(at).value(),
+        })
+    }
+
+    /// A list of these, which has them as such: in its own block, if they are few.
+    #[inline]
+    pub fn of_these<T: Flat>(items: impl ExactSizeIterator<Item = T>) -> Held<AList> {
+        // (If it gives more than it had said, room is made for them.)
+        Held::with_these(items.len(), |mut to| items.for_each(|item| to.push(item)))
+    }
+
+    /// A list of so many items, which `item` gives by their number, if each of them is a `T`.
+    /// `None` at the first one that isn't.
+    #[inline(always)]
+    pub fn of_so_many<T: Flat>(
+        many: usize,
+        mut item: impl FnMut(usize) -> Option<T>,
+    ) -> Option<Held<AList>> {
+        let mut are_all = true;
+        let made = Held::with_so_many(many, |to| {
+            for at in 0..many {
+                let Some(item) = item(at) else {
+                    are_all = false;
+                    return at;
+                };
+                // SAFETY: there is room for `many` from this address on: that's what it is.
+                unsafe { to.add(at).write(item) };
+            }
+            many
+        });
+        are_all.then_some(made)
+    }
+
+    /// A list of up to `many` `T`s. `puts` writes them side by side from the address that it's
+    /// given, which has room for so many, and says how many it wrote.
+    ///
+    /// A few are in the list's own block, and that is all there is to write: head and items.
+    #[inline(always)]
+    fn with_so_many<T: Flat>(many: usize, puts: impl FnOnce(NonNull<T>) -> usize) -> Held<AList> {
+        let own = takes::<T>(many);
+        if own > OWN || !may_be_flat() {
+            return Held::with_these(many, |mut to| {
+                let put = puts(to.first());
+                assert!(put <= many, "more than there is room for");
+                to.has_len(put);
+            });
+        }
+        let layout = layout::<AList>(own);
+        // SAFETY: a head has more than no bytes, so a block does.
+        let block = unsafe { alloc(layout) }.cast::<Head<AList>>();
+        let Some(at) = NonNull::new(block) else {
+            handle_alloc_error(layout)
+        };
+        // SAFETY: as in [`New::with_room`]: the items lie right behind the head, and there is room
+        // for `own` values, which is for `many` items at least.
+        let items = unsafe { at.add(1) }.cast::<Value>();
+        let put = puts(items.cast());
+        assert!(put <= many, "more than there is room for");
+        let mut row = OfAList::new(items, own);
+        *row.state.get_mut() |= T::KIND;
+        row.room = (own * in_one::<T>()) as u32;
+        row.flat[T::LENGTH] = put as u32;
+        // SAFETY: the block is this moment's, and as large and aligned as a head is.
+        unsafe {
+            at.write(Head {
+                count: Cell::new(1),
+                _wide: [0; WIDE],
+                busy: Cell::new(block::FLAT),
+                captured: Cell::new(0),
+                state: (),
+                part: PartHead { beside: (), row },
+            });
+        }
+        drops::one_more();
+        Held {
+            at: At(at),
+            own: PhantomData,
+        }
+    }
+
+    /// A new list of the same numbers, which one of the three changes before anybody else has it:
+    /// what `sort` and `reverse` give. `None` of a list of values.
+    pub fn changed(
+        &self,
+        ints: impl FnOnce(&mut [i64]),
+        floats: impl FnOnce(&mut [f64]),
+        bools: impl FnOnce(&mut [u8]),
+    ) -> Option<Held<AList>> {
+        fn all<T: Flat>(of: &[T], change: impl FnOnce(&mut [T])) -> Held<AList> {
+            let made = Held::of_all(of);
+            // SAFETY: nobody else has it (3), it has these items (7), and a change of numbers
+            // calls nothing that could come to it.
+            unsafe {
+                let row = &mut (*made.at.part()).row;
+                if row.kind() == T::KIND {
+                    let lies = Lies::<T>(row, PhantomData);
+                    let (first, many) = (lies.first().as_ptr(), lies.len());
+                    change(std::slice::from_raw_parts_mut(first, many));
+                }
+            }
+            made
+        }
+        if !may_be_flat() {
+            return None;
+        }
+        match self.look() {
+            Look::Values(_) => None,
+            Look::Ints(of) => Some(all(&of, ints)),
+            Look::Floats(of) => Some(all(&of, floats)),
+            Look::Bools(of) => Some(all(&of, bools)),
+        }
+    }
+
+    /// A list with `first` in it, and room for so many like it in all.
+    pub fn that_begins_with(first: Value, room: usize) -> Held<AList> {
+        let room = room.max(1);
+        let list = match &first {
+            Value::Int(_) => Held::with_these::<i64>(room, |_| ()),
+            Value::Float(_) => Held::with_these::<f64>(room, |_| ()),
+            Value::Bool(_) => Held::with_these::<u8>(room, |_| ()),
+            _ => New::<AList>::with_room(room).0,
+        };
+        let is_put = list.push_item(first).is_ok();
+        debug_assert!(is_put, "nobody has it open");
+        list
+    }
+
+    /// A list of all of these.
+    #[inline]
+    pub fn of_all<T: Flat>(items: &[T]) -> Held<AList> {
+        Held::with_so_many(items.len(), |to| {
+            // SAFETY: there is room for so many, and it's nobody else's memory.
+            unsafe { std::ptr::copy_nonoverlapping(items.as_ptr(), to.as_ptr(), items.len()) };
+            items.len()
+        })
+    }
+
+    /// A list with room for so many `T`s, which `fill` puts there.
+    #[inline(always)]
+    fn with_these<T: Flat>(room: usize, fill: impl FnOnce(Lies<'_, T>)) -> Held<AList> {
+        let mut new = New::<AList>::with_room(takes::<T>(room));
+        if new.row.can_be_for::<T>() {
+            fill(new.row.is_for::<T>());
+            new.0.at.busy().set(block::FLAT);
+        } else {
+            // Four gigabytes of bools: more than a list can say.
+            no_room(room);
+        }
+        if !may_be_flat() {
+            drop(new.0.borrow());
+        }
+        new.0
+    }
+
+    /// The list that `new` is: one that has its items as such, if they are all of one kind that
+    /// can lie so. They stay in the memory that they are in.
+    #[inline]
+    pub fn made(mut new: New<AList>) -> Held<AList> {
+        if new.row.settles() {
+            new.0.at.busy().set(block::FLAT);
+        }
+        new.0
+    }
+}
+
+/// The values that take the memory which a list is made with for so many `T`s.
+#[inline(always)]
+const fn takes<T: Flat>(many: usize) -> usize {
+    match many <= FEW {
+        true => many,
+        false => many.div_ceil(in_one::<T>()),
+    }
+}
+
+/// Whether a list may have this as such.
+#[inline(always)]
+pub fn is_a_number(value: &Value) -> bool {
+    matches!(value, Value::Int(_) | Value::Float(_) | Value::Bool(_))
+}
+
+impl Row<usize> {
+    /// The items lie as such from here on, if they are all of one kind that can. `false`, with
+    /// nothing changed, if not. `busy` is for whoever calls this to say.
+    #[inline]
+    fn settles(&mut self) -> bool {
+        match self.first() {
+            Some(Value::Int(_)) => self.lies_as_such::<i64>(),
+            Some(Value::Float(_)) => self.lies_as_such::<f64>(),
+            Some(Value::Bool(_)) => self.lies_as_such::<u8>(),
+            _ => false,
+        }
+    }
+
+    /// The items lie as such from here on, if each of them is a `T`. `false`, with nothing
+    /// changed, if not.
+    #[inline(never)]
+    fn lies_as_such<T: Flat>(&mut self) -> bool {
+        let can_be = may_be_flat() && self.head.gone() == 0 && self.can_be_for::<T>();
+        if !can_be || self.iter().any(|value| T::of(value).is_none()) {
+            return false;
+        }
+        let (len, from) = (self.len(), self.head.items());
+        // (Not one of them owns anything.)
+        self.head.has_len(0);
+        // SAFETY: from the first to the last, each is read before anything is written where it
+        // lay or behind that: an item goes to a place no further on than its value's.
+        unsafe {
+            let to = from.cast::<T>();
+            for at in 0..len {
+                let value = ManuallyDrop::new(from.add(at).read());
+                if let Some(item) = T::of(&value) {
+                    to.add(at).write(item);
+                }
+            }
+        }
+        let mut lies = self.is_for::<T>();
+        lies.has_len(len);
+        lies.takes_no_more_than_it_needs();
+        true
+    }
+}
+
+impl Look<'_> {
+    /// The items as values, for one who reads them from the first to the last and keeps none. `with`
+    /// gets those of a list of values all at once, and of numbers some after the other: so a long
+    /// list isn't there twice to be written down. The first `Err` ends it.
+    #[inline]
+    pub fn in_pieces<E>(&self, mut with: impl FnMut(&[Value]) -> Result<(), E>) -> Result<(), E> {
+        #[inline(never)]
+        fn of<T: Flat, E>(
+            all: &[T],
+            with: &mut dyn FnMut(&[Value]) -> Result<(), E>,
+        ) -> Result<(), E> {
+            let mut piece = [const { Value::Null }; PIECE];
+            for some in all.chunks(PIECE) {
+                for (value, item) in piece.iter_mut().zip(some) {
+                    *value = item.value();
+                }
+                with(piece.get(..some.len()).unwrap_or_default())?;
+            }
+            Ok(())
+        }
+        match self {
+            Look::Values(all) => with(all),
+            Look::Ints(all) => of(all, &mut with),
+            Look::Floats(all) => of(all, &mut with),
+            Look::Bools(all) => of(all, &mut with),
+        }
+    }
+
+    /// The items from the place `from` on, as values, behind those that `to` has.
+    pub fn put_behind(&self, from: usize, to: &mut Row<usize>) {
+        match self {
+            Look::Values(all) => to.extend(all[from..].iter().map(copy_of)),
+            Look::Ints(all) => to.extend(all[from..].iter().map(|n| n.value())),
+            Look::Floats(all) => to.extend(all[from..].iter().map(|x| x.value())),
+            Look::Bools(all) => to.extend(all[from..].iter().map(|is| is.value())),
+        }
+    }
+
+    #[allow(clippy::len_without_is_empty)]
+    pub fn len(&self) -> usize {
+        match self {
+            Look::Values(all) => all.row().len(),
+            Look::Ints(all) => all.len(),
+            Look::Floats(all) => all.len(),
+            Look::Bools(all) => all.len(),
+        }
+    }
+
+    /// The items as values.
+    pub fn to_vec(&self) -> Vec<Value> {
+        match self {
+            Look::Values(all) => all.iter().map(copy_of).collect(),
+            Look::Ints(all) => all.iter().map(|n| n.value()).collect(),
+            Look::Floats(all) => all.iter().map(|x| x.value()).collect(),
+            Look::Bools(all) => all.iter().map(|is| is.value()).collect(),
+        }
+    }
+}
+
+/// Whether a list may have its items as such. A build that counts can be told that none may
+/// (`CIG_FLAT=never`): what a script prints has to be the same.
+#[inline(always)]
+fn may_be_flat() -> bool {
+    #[cfg(feature = "bench-stats")]
+    return counted::may_be_flat();
+    #[cfg(not(feature = "bench-stats"))]
+    true
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many lists whose items lay as such this thread made lists of values.
+    pub(crate) static MADE_PLAIN: Cell<usize> = const { Cell::new(0) };
+}
+
+/// What becomes of lists whose items lie as such, for a build that counts: where one was made a
+/// list of values, and where its items were copied for somebody who reads them as values. The file
+/// that `CIG_INTERNAL_WIDENED` names gets a line for each such place in cig's own code when the
+/// thread ends: what it was, where, how often, and how many items. That says what to teach next.
+mod counted {
+    #[cfg(not(feature = "bench-stats"))]
+    #[inline(always)]
+    pub(super) fn a_copy(_: usize) {}
+
+    #[cfg(not(feature = "bench-stats"))]
+    #[inline(always)]
+    pub(super) fn made_plain(_: usize) {
+        #[cfg(test)]
+        super::MADE_PLAIN.with(|n| n.set(n.get() + 1));
+    }
+
+    #[cfg(feature = "bench-stats")]
+    pub(super) use counts::{a_copy, made_plain, may_be_flat};
+
+    #[cfg(feature = "bench-stats")]
+    mod counts {
+        use std::cell::{OnceCell, RefCell};
+        use std::collections::BTreeMap;
+        use std::fmt::Write as _;
+        use std::io::Write as _;
+        use std::panic::Location;
+
+        type Places = BTreeMap<(&'static str, &'static str, u32), (u64, u64)>;
+
+        #[derive(Default)]
+        struct All(RefCell<Places>);
+
+        thread_local! {
+            static ALL: All = All::default();
+            static MAY_BE: OnceCell<bool> = const { OnceCell::new() };
+        }
+
+        #[track_caller]
+        fn one(what: &'static str, items: usize) {
+            let at = Location::caller();
+            let _ = ALL.try_with(|all| {
+                if let Ok(mut all) = all.0.try_borrow_mut() {
+                    let (times, sum) = all.entry((what, at.file(), at.line())).or_default();
+                    *times += 1;
+                    *sum += items as u64;
+                }
+            });
+        }
+
+        #[track_caller]
+        pub(in super::super) fn a_copy(items: usize) {
+            one("copied", items);
+        }
+
+        #[track_caller]
+        pub(in super::super) fn made_plain(items: usize) {
+            #[cfg(test)]
+            super::super::MADE_PLAIN.with(|n| n.set(n.get() + 1));
+            one("made plain", items);
+        }
+
+        /// `CIG_FLAT=never`: no list may have its items as such.
+        pub(in super::super) fn may_be_flat() -> bool {
+            let asked = || std::env::var_os("CIG_FLAT").is_none_or(|said| said != "never");
+            MAY_BE
+                .try_with(|may_be| *may_be.get_or_init(asked))
+                .unwrap_or(true)
+        }
+
+        impl Drop for All {
+            fn drop(&mut self) {
+                let Some(path) = std::env::var_os("CIG_INTERNAL_WIDENED") else {
+                    return;
+                };
+                let mut text = String::new();
+                for ((what, file, line), (times, items)) in &*self.0.borrow() {
+                    let _ = writeln!(text, "{what}\t{file}:{line}\t{times}\t{items}");
+                }
+                let to = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path);
+                if let Ok(mut to) = to {
+                    let _ = to.write_all(text.as_bytes());
+                }
+            }
+        }
     }
 }
 
