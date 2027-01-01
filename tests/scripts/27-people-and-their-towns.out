@@ -1,0 +1,19 @@
+Albany   Hal Orr   55  58250.0
+Albany   Bob Ray   36  48500.5
+Albany   Eve, Jr.  31  39000.0
+Broome   Cid Moe   47  61000.0
+Broome   Ann Lee   42  52000.0
+Cossack  Gus Pym   60  71000.0
+Cossack  Dee Fox   25      0.0
+nowhere  Finn Oak  38  45000.0
+town,people,oldest,mean,most
+Albany,3,Hal Orr,48583.5,58250.0
+Broome,2,Cid Moe,56500.0,61000.0
+Cossack,2,Gus Pym,71000.0,71000.0
+nowhere,1,Finn Oak,45000.0,45000.0
+["20s: 1", "30s: 3", "40s: 2", "50s: 1", "60s: 1"]
+[] 3
+true true Bob Ray
+Albany 180 p34 55001.0 79918.0
+Broome 180 p17 54864.4 79819.0
+["p322", "p101", "p202", "p303"] true

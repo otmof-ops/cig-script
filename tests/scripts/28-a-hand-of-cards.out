@@ -1,0 +1,16 @@
+["10 of hearts", "ace of hearts", "4 of hearts", "9 of clubs", "king of diamonds"]
+true
+2c 3c 4c 5c 6c   a straight flush
+ah 2d 3s 4c 5h   a straight
+9c 9d 9h 9s 2c   four alike
+kd kc kh 4s 4d   a full house
+2h 9h jh 4h ah   a flush
+qs qd 7c 7d 3h   two pairs
+10c js qd kh ac  a straight
+8d 8c 8h 2s jd   three alike
+as 3d 9c 9h 5c   a pair
+2c 4d 6h 8s 10c  nothing
+[19, 19, 22] 60
+  87 nothing
+  87 a pair
+   6 two pairs
