@@ -13,7 +13,9 @@ leaves its own. In between it
    has, and starts many times;
 3. builds cig from those counts, on Linux with what a start runs in front of the rest
    (scripts/start_first.py), and what the training never ran apart from it;
-4. holds the result to the expected output of every program of bench/compute.
+4. holds the result to the expected output of every program of bench/compute;
+5. there, packs the names of cig's functions, and has it crash to see that it names the
+   one it crashed in.
 
 CIG_COMPILER is a cigcompile that makes programs for this very cig. With one the scripts train
 it as programs of machine code too, and what those run lies right behind a start's. A release
@@ -29,10 +31,12 @@ import os
 import pathlib
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 import start_first
 
@@ -91,16 +95,16 @@ def rustc(*args):
     return subprocess.run(["rustc", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
 
 
-def profdata():
-    """The toolchain's own llvm-profdata: it reads what this rustc's build writes."""
+def tool(name):
+    """One of LLVM's tools, the toolchain's own: it reads what this rustc's build writes."""
     host = re.search(r"^host: (\S+)$", rustc("-vV"), re.M).group(1)
     folder = pathlib.Path(rustc("--print", "sysroot").strip(), "lib", "rustlib", host, "bin")
     for _ in range(2):
-        found = shutil.which("llvm-profdata", path=str(folder))
+        found = shutil.which(name, path=str(folder))
         if found:
             return found
         subprocess.run(["rustup", "component", "add", "llvm-tools"], cwd=ROOT, check=True)
-    fail(f"no llvm-profdata in {folder}")
+    fail(f"no {name} in {folder}")
 
 
 def build(target, folder, flags, ordered=False):
@@ -233,7 +237,7 @@ def train(cig, counts):
             script.write_text(text, encoding="utf-8", newline="\n")
             # The second is from the module the first kept.
             counts.of(home, "run", script)
-            counts.of(home, "run", script, "--", *start_first.GIVEN, **start_first.SET)
+            counts.of(home, "run", script, "--", *start_first.GIVEN, **start_first.settings(text))
             for machine in MACHINES:
                 counts.of(home, "run", "--engine", "vm", script, CIG_COUNT_ON=machine)
             counts.of(home, "run", "--engine", "tree", script)
@@ -262,7 +266,7 @@ def programs(cig, counts):
                 continue
             with Home(made) as alone:
                 counts.of(alone)
-                counts.of(alone, *start_first.GIVEN, **start_first.SET)
+                counts.of(alone, *start_first.GIVEN, **start_first.settings(text))
                 counts.programs += 2
     if counts.programs < 100:
         fail(f"{counts.programs} runs of programs: {COMPILER} makes none for this cig")
@@ -297,6 +301,72 @@ def together(cig):
             fail(f"that is more than {start_first.PROGRAM_PIECES}")
 
 
+def loaded(path):
+    """What the system takes of the program at `path` into memory, and where it puts it."""
+    data = path.read_bytes()
+    entry, at = struct.unpack_from("<QQ", data, 24)
+    size, count = struct.unpack_from("<HH", data, 54)
+    parts = [struct.unpack_from("<IIQQQQQQ", data, at + n * size) for n in range(count)]
+    # The first 64 bytes say where the sections are, which nobody in there asks.
+    return entry, parts, [data[max(64, p[2]) : p[2] + p[5]] for p in parts if p[0] == 1]
+
+
+def pack_names(cig):
+    """Packs the names of `cig`'s functions, which its crash reports need, into a section of its file
+    that is never loaded (src/crash/names.rs): 0.2 MB in place of the linker's table of 2.5. That one
+    knows the half that was split off a function, where each panic is, by a name that std doesn't
+    take for a function's. The cig with the linker's table stays beside it, for a profiler."""
+    full, names, packed = (cig.with_name(f"cig.{what}") for what in ("symbols", "names", "packed"))
+    os.replace(cig, full)
+    listed = [tool("llvm-nm"), "--demangle", "--defined-only", "--numeric-sort", str(full)]
+    listed = subprocess.run(listed, check=True, capture_output=True, encoding="utf-8").stdout
+    table, last = "", 0
+    for line in listed.splitlines():
+        place, kind, name = line.split(" ", 2)
+        if kind in "tTwW" and int(place, 16) > last:
+            table += f"{int(place, 16) - last:x} {name}\n"
+            last = int(place, 16)
+    # Behind all code nothing has a name.
+    table += f"{max(s[3] + s[5] for s in start_first.Elf(full).sections if s[2] & 4) - last:x} \n"
+    names.write_bytes(zlib.compress(table.encode(), 9))
+    pack = [tool("llvm-objcopy"), "--strip-all", f"--add-section=.cig.names={names}", str(full), str(packed)]
+    subprocess.run(pack, check=True)
+    if loaded(packed) != loaded(full):
+        fail("with its names packed cig is another program")
+    os.replace(packed, cig)
+    sizes = [f"{f.stat().st_size / 1e6:.1f} MB" for f in (cig, full)]
+    say(f"the names of {table.count(chr(10))} functions take {names.stat().st_size // 1000} KB: {sizes[0]}, and {sizes[1]} before")
+    names.unlink()
+
+
+# The ways to have cig crash (`CIG_INTERNAL_PANIC`): with which engine, and a part of the name of the
+# function that it happens in.
+CRASHES = {
+    "1": ("vm", "cigscript::cli::enter"),
+    "eval": ("tree", "::run_program"),
+    "after-burn": ("vm", "::effect"),
+    "lower": ("vm", "cigscript::lower::"),
+}
+
+
+def crashes(cig):
+    """A cig that crashes says so itself and nobody else says a word, and its report begins with the
+    function that it happened in."""
+    for way, (engine, where) in CRASHES.items():
+        with Home(cig) as home:
+            script = pathlib.Path(home.dir, "crash.cig")
+            script.write_text('burn { fs.write_text("a.txt", "1") }\n', encoding="utf-8", newline="\n")
+            run = home.run("run", "--engine", engine, script, CIG_INTERNAL_PANIC=way)
+            said = run.stderr.decode(errors="replace") if run else "nothing in two minutes"
+            if said.count("error[E901 internal]: cig crashed: deliberate test panic") != 1 or "libunwind" in said:
+                fail(f"a crash ({way}) says {said}")
+            reports = [json.loads(p.read_text("utf-8")) for p in pathlib.Path(home.dir).rglob("ashtray/*.json")]
+            frames = [report["backtrace"] for report in reports]
+            if len(frames) != 1 or not frames[0] or where not in frames[0][0]:
+                fail(f"a crash ({way}) in a function with {where} in its name is reported as {frames}")
+    say(f"{len(CRASHES)} crashes name the function they happened in")
+
+
 def main():
     if len(sys.argv) != 2 or sys.argv[1].startswith("-"):
         sys.exit(__doc__)
@@ -304,7 +374,7 @@ def main():
     if target in PLAIN:
         say(f"no profile for {target}: {PLAIN[target]}")
         return check(build(target, folder, []))
-    counts = Counts(profdata(), folder / "counting" / "counts")
+    counts = Counts(tool("llvm-profdata"), folder / "counting" / "counts")
     # Each run is told where its counts go. The folder is for one that is not.
     generate = f"-Cprofile-generate={counts.folder.as_posix()}"
     train(build(target, folder / "counting", [generate, "--cfg=cig_counts_itself"]), counts)
@@ -312,8 +382,10 @@ def main():
     flags = [f"-Cprofile-use={counts.profile().as_posix()}", *(SPLIT if ordered else [])]
     cig = build(target, folder, flags, ordered=ordered)
     check(cig)
-    if target in ORDERED:
+    if ordered:
         together(cig)
+        pack_names(cig)
+        crashes(cig)
 
 
 if __name__ == "__main__":

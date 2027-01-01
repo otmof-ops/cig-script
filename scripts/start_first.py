@@ -71,6 +71,14 @@ CHANGES = re.compile(r"\b(burn|shell|fs\.(write|append|mkdir|rm|cp|mv)|net|http|
 GIVEN = ("7", "two words")
 SET = {"CIG_MAX_STEPS": "0"}
 
+
+def settings(text):
+    """[`SET`] for the script `text`, and nothing for one with a loop that has no end of its own: some
+    of those are there to show what the limit of steps does."""
+    return {} if "while true" in text else SET
+
+
+
 # A script of the everyday kind, for what a start runs beyond a greeting's.
 EVERYDAY = """\
 stick began = time.mono_ns()
@@ -138,9 +146,9 @@ WALL = 0x40000000  # `waitpid` for threads too
 ARM = platform.machine() == "aarch64"
 STOP = b"\x00\x00\x20\xd4" if ARM else b"\xcc"  # `brk #0`, `int3`
 CALL = b"\x01\x00\x00\xd4" if ARM else b"\x0f\x05"  # `svc #0`, `syscall`
-# In the registers as the system gives them: where a thread is, the number of a system call, what it's
-# given, and what it comes back with. And the number of `mprotect`.
-AT, NUMBER, GIVEN_TO, CAME = (32, 8, (0, 1, 2), 0) if ARM else (16, 10, (14, 13, 12), 10)
+# Where the registers as the system gives them have the place a thread is at, the number of a system
+# call, what it's given, and what it comes back with.
+AT, NUMBER, GIVEN, CAME = (32, 8, (0, 1, 2), 0) if ARM else (16, 10, (14, 13, 12), 10)
 MPROTECT, CLOSED, OPEN = 226 if ARM else 10, 0, 1
 PAGE = mmap.PAGESIZE
 
@@ -238,7 +246,7 @@ class Program(Elf):
         parts = [s[3:6] for name, s in named if name in (".rodata", ".rodata.start")]
         first = -(-min((at for at, _, _ in parts), default=0) // PAGE) * PAGE
         self.constants = (first, max((at + length for at, _, length in parts), default=0) // PAGE * PAGE)
-        self.reads, self.read = [], {}
+        self.reads, self.read = [], set()
         # A place in it that makes a system call, and has no breakpoint over it: for calls of ours.
         self.door = next((at + n for at, code in self.planted() for n in places_of(CALL, code)), None)
 
@@ -296,14 +304,14 @@ class Program(Elf):
         os.waitpid(first, 0)
         events = sum(1 << event for event in (FORK, VFORK, CLONE, EXEC))
         ptrace(SETOPTIONS, first, 0, EXITKILL | TELL_CALLS | events)
-        processes, calls, order, code = {first: Process(first, self)}, {}, {}, None
-        self.read = {}
+        processes, order, code = {first: Process(first, self)}, {}, None
+        self.read = set()
         ptrace(CALLS, first)
         while True:
             try:
                 pid, how = os.waitpid(-1, WALL)
             except ChildProcessError:
-                self.reads.append(set(self.read))
+                self.reads.append(self.read)
                 return list(order), code
             if not os.WIFSTOPPED(how):
                 if pid == first:
@@ -323,13 +331,17 @@ class Program(Elf):
                 elif sent == signal.SIGTRAP and not event:
                     order.setdefault(processes[pid].met(pid, self))
                 elif sent == signal.SIGTRAP | 0x80:
-                    processes[pid].called(pid, self, calls)
+                    processes[pid].called(pid, self)
                 elif sent == signal.SIGSEGV and processes[pid].wants(pid, self):
                     sent = 0
             with contextlib.suppress(ProcessLookupError):
                 # A new one begins with a stop that is no signal of the program's.
-                ours = (signal.SIGTRAP, signal.SIGTRAP | 0x80, signal.SIGSTOP)
-                ptrace(CALLS, pid, 0, 0 if sent in ours else sent)
+                if sent in (signal.SIGTRAP, signal.SIGTRAP | 0x80, signal.SIGSTOP):
+                    sent = 0
+                # One that came while it did something for us is given to it now.
+                if not sent and pid in processes:
+                    sent = processes[pid].missed.pop(pid, 0)
+                ptrace(CALLS, pid, 0, sent)
 
 
 def thread_of(pid):
@@ -342,18 +354,25 @@ class Process:
     """A process that is followed: its memory, and where the program lies in it, if it runs that."""
 
     def __init__(self, pid, program):
-        self.base, self.door = None, program.door
+        self.base = None
         with open(f"/proc/{pid}/maps") as maps:
             for line in maps:
                 part = line.rstrip("\n").split(maxsplit=5)
                 if len(part) == 6 and part[5] == program.path:
                     self.base = int(part[0].split("-")[0], 16) - int(part[2], 16)
                     break
+        # By thread: the system call that it's in, how often that was made again, and a signal that
+        # waits for it.
+        self.calls, self.again, self.missed = {}, collections.Counter(), {}
         self.is_closed = False
         if self.base is not None:
-            self.memory = os.open(f"/proc/{pid}/mem", os.O_RDWR)
+            self.memory = open(f"/proc/{pid}/mem", "r+b", buffering=0)
             for address, code in program.planted():
-                os.pwrite(self.memory, code, self.base + address)
+                self.writes(code, address)
+
+    def writes(self, code, address):
+        """Puts `code` at `address` of the program, whose code nobody else can write."""
+        os.pwrite(self.memory.fileno(), code, self.base + address)
 
     def met(self, pid, program):
         """The function whose breakpoint `pid` stands at. It is taken out, and `pid` goes on there."""
@@ -366,71 +385,96 @@ class Process:
         address, length = stood
         start, place, _ = next(c for c in program.code if c[0] <= address < c[0] + c[2])
         there = place + address - start
-        os.pwrite(self.memory, program.data[there : there + length], self.base + address)
+        self.writes(program.data[there : there + length], address)
         registers(pid, own)
         if not self.is_closed:
             # Its constants are closed from the first function on, and who reads one is heard of.
             self.is_closed = True
             first, end = program.constants
-            if first < end and self.door is not None:
-                self.asks(pid, MPROTECT, self.base + first, end - first, CLOSED)
+            if first < end and program.door is not None:
+                self.asks(pid, program, MPROTECT, self.base + first, end - first, CLOSED)
         return address
 
-    def asks(self, pid, number, *given):
-        """Has `pid` make a system call, and go on where it stood."""
+    def asks(self, pid, program, number, *given):
+        """Has `pid` make a system call for us, and go on from where it stood."""
         own = registers(pid)
         new = type(own)(*own)
-        for register, value in zip(GIVEN_TO, given):
+        for register, value in zip(GIVEN, given):
             new[register] = value
-        new[NUMBER], new[AT] = number, self.base + self.door
+        new[NUMBER], new[AT] = number, self.base + program.door
         if not ARM:
-            new[15] = 2**64 - 1  # There's none that would have to be made again.
+            new[15] = 2**64 - 1  # It's in no system call that could have to be made again.
         registers(pid, new)
-        ptrace(STEP, pid)
-        _, how = os.waitpid(pid, WALL)
-        if not os.WIFSTOPPED(how) or os.WSTOPSIG(how) != signal.SIGTRAP:
-            fail(f"process {pid} did not come back from a system call of ours ({how:#x})")
-        came = registers(pid)[CAME]
-        registers(pid, own)
-        if came:
-            fail(f"system call {number} of process {pid} came back with {came:#x}")
+        sent = 0
+        while sent != signal.SIGTRAP:
+            ptrace(STEP, pid)
+            _, how = os.waitpid(pid, WALL)
+            if not os.WIFSTOPPED(how):
+                raise ProcessLookupError(f"process {pid} ended in a system call of ours")
+            sent = os.WSTOPSIG(how)
+            if sent != signal.SIGTRAP:
+                self.missed[pid] = sent
+        came = registers(pid)
+        if came[CAME]:
+            fail(f"system call {number} of process {pid} came back with {came[CAME]:#x}")
+        self.goes_on(pid, own, came)
 
-    def opens(self, pid, program, at):
-        """The page of constants at `at` is open from here on, and was read. False if there is none."""
+    def goes_on(self, pid, own, now):
+        """`pid`, which has the registers `now`, gets its `own` back."""
+        if ARM:
+            # Where a thread stands at a system call the system shows something else in this one.
+            own[7] = now[7]
+        registers(pid, own)
+
+    def opens(self, pid, program, places):
+        """Opens the pages of constants that hold `places`, which were read. False if none does."""
         first, end = program.constants
-        page = (at - (self.base or 0)) // PAGE * PAGE
-        if self.base is None or not first <= page < end:
-            return False
-        program.read.setdefault(page)
-        self.asks(pid, MPROTECT, self.base + page, PAGE, OPEN)
-        return True
+        pages = {(at - self.base) // PAGE * PAGE for at in places} if self.base is not None else ()
+        pages = [page for page in pages if first <= page < end]
+        for page in pages:
+            program.read.add(page)
+            self.asks(pid, program, MPROTECT, self.base + page, PAGE, OPEN)
+        return bool(pages)
 
     def wants(self, pid, program):
-        """Whether `pid` stands since it read a constant whose page is closed. It's open now."""
+        """Whether `pid` stands since it read a constant in a closed page. It's open now."""
         about = (ctypes.c_uint64 * 16)()
         ptrace(SIGINFO, pid, 0, ctypes.addressof(about))
-        return self.opens(pid, program, about[2])
+        return self.opens(pid, program, [about[2]])
 
-    def called(self, pid, program, calls):
-        """`pid` stands in front of a system call, or behind one. The system sends nobody a signal when it
-        can't read a constant itself, and the call fails. Then it's made again, with the page open."""
+    def called(self, pid, program):
+        """`pid` stands in front of a system call, or behind one. Where the system itself can't read
+        a constant nobody is sent a signal, and the call fails. It's made again with the page open."""
         about = (ctypes.c_uint64 * 11)()
         ptrace(CALL_INFO, pid, ctypes.sizeof(about), ctypes.addressof(about))
         if about[0] & 0xFF == 1:
-            calls[pid] = registers(pid), about[4:10]
+            self.calls[pid] = registers(pid), about[4:10]
             return
-        before, given = calls.pop(pid, (None, ()))
-        if self.base is None or before is None or ctypes.c_int64(about[3]).value != -errno.EFAULT:
-            return
-        # Or it was given a list of such places, each with a length.
-        more = os.pread(self.memory, 16 * min(given[2], 64), given[1]) if given[2] < 1024 else b""
-        listed = [at for at, _ in struct.iter_unpack("<QQ", more[: len(more) // 16 * 16])]
-        opened = [self.opens(pid, program, at + more) for at in (*given, *listed) for more in (0, PAGE)]
-        if any(opened):
+        before, given = self.calls.pop(pid, (None, ()))
+        is_bad = before is not None and ctypes.c_int64(about[3]).value == -errno.EFAULT
+        # An address that is really wrong stays so.
+        if is_bad and self.again[pid] < 8 and self.opens(pid, program, self.named(given)):
+            self.again[pid] += 1
             before[AT] -= len(CALL)
             if not ARM:
                 before[NUMBER] = before[15]
-            registers(pid, before)
+            self.goes_on(pid, before, registers(pid))
+        else:
+            self.again.pop(pid, None)
+
+    def named(self, given):
+        """The places in memory that a system call was `given`, and those that stand in there: it may
+        be a list of texts. Each may go on in the next page."""
+        found = nearer = set(given)
+        for _ in range(2):
+            words = set()
+            for at in nearer:
+                with contextlib.suppress(OSError, OverflowError):
+                    read = os.pread(self.memory.fileno(), 512, at)
+                    words |= {word for (word,) in struct.iter_unpack("<Q", read[: len(read) // 8 * 8])}
+            nearer = words - found
+            found = found | words
+        return found | {at + PAGE for at in found}
 
 
 def compiled(cig, version, source, module):
@@ -579,7 +623,7 @@ class Starts:
         """Each of `scripts` that `compiler` takes as a program over this cig, and the functions that
         it comes to. Every other one is given something ([`GIVEN`])."""
         for n, (path, text) in enumerate(scripts):
-            given, more = (GIVEN, SET) if n % 2 else ((), {})
+            given, more = (GIVEN, settings(text)) if n % 2 else ((), {})
             script, made = self.script("program", text), self.dir / "made"
             args = [compiler, "build", script, "-o", made, "--runtime", self.cig]
             how = {"env": self.env, "cwd": self.dir, "capture_output": True, "timeout": 300}

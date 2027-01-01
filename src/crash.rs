@@ -15,6 +15,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+mod names;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CrashReport {
     pub id: String,
@@ -286,7 +288,7 @@ pub fn install_hook() {
             .location()
             .map(|l| format!("{}:{}:{}", crate_relative(l.file()), l.line(), l.column()))
             .unwrap_or_else(|| "unknown".to_string());
-        let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+        let backtrace = names::backtrace();
         let mut report = build(&message, &location, &backtrace);
         match write_new(&mut report) {
             Ok(path) => {
