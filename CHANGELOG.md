@@ -39,12 +39,17 @@ the release does not publish without one (`tests/release_corpus.rs`,
   so a program with blocks of nine sizes had a huge page for the ninth, however little it held.
   Now the first 2 MB behind them go by what begins them. Five of the ten everyday programs hold 2 MB
   less of their 9 to 12, and none of those takes longer.
+- **A block of 16 KB or more comes in whole** (#388, decision 0055). Where the heap has small pages
+  such a block took a page fault for each 4 KB of it, 5,000 cycles each. Now it takes one call to
+  the system. Over 26 short programs that's 0.997 of the cycles, `strings` takes 0.96 and
+  `regex-ish` 0.95.
 - **Functions call each other for less in machine code** (#388, decision 0053). A call hands over
   what the caller has in registers, and the registers and records of a run lie where they stay
   until it's over, so nobody asks where they are. cig reserves up to 171 MiB of addresses for
   that, and no memory for them. Under `ulimit -v` it's 16 MiB, or a 64th of the limit if that is
   more, and a program that needs all of its limit but for that much may be refused memory now that
-  it got before.
+  it got before. Windows counts what a process could write to: 16 MiB for a run there, and 128 KiB
+  more for each builtin that runs a function inside of another.
 - **The board can be objected to, and says what it can't read** (#388). `bench/field/objections.toml`
   has everything that was ever said against it, a cell has a `?` until that's settled, and
   `field.py again PROGRAM SIDE` measures a cell once more and says whether it agrees. Of energy,
