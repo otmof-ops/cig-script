@@ -1,8 +1,8 @@
 [
     {
-        "name": "cf-order",
+        "name": "cf-split",
         "repository": "cig-compile",
-        "commit": "d077758be6b506748bf60cb1324f80769f9db2fc",
+        "commit": "93404f4d46e0f3ffbe40eacdfa10a29afad588d2",
         "bins": "cigcompile cig-cherry",
         "trained": true
     }
