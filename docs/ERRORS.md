@@ -2573,6 +2573,7 @@ the command line and the environment.
 | [`E808`](#e808-record-from-a-newer-cig) | record from a newer cig | don't have any over here | cig versions add <the version that wrote it>; cig unburn then hands the run to that version |
 | [`E809`](#e809-cannot-read-this-caveat) | cannot read this caveat | not one of the four | write one of: within <path>, until <time>, for <span>, boxed, network none, network <host,host>, args <one pattern per argument> [...], cig >= <version>, build <id>, agent <name>, once, max <n>, needs <kind> |
 | [`E810`](#e810-a-stream-where-a-file-is-needed) | a stream where a file is needed | don't have any over here | save the script to a file and give cig that file |
+| [`E811`](#e811-a-packed-part-that-cannot-come-out) | a packed part that cannot come out | these are MY ciggies | allow it for this program, or use a cig that is built from its source: cargo build --release packs nothing |
 
 ### E800 usage error
 
@@ -2764,6 +2765,25 @@ The script came from a pipe, a named pipe, a process substitution or a device. S
 3. cig cherry warm or cig pin was given a stream: native code is kept for later runs of a file, and a pin is written into one (no probe; a suggestion, not a finding). **Remedy:** save the script to a file and warm or pin that
 
 Related: `E801`, `E807`.
+
+
+### E811 a packed part that cannot come out
+
+*usage · since 1.27.0 · arises in any*
+
+**Kind of no:** these are MY ciggies (the door: it knows you and said no; 403 Forbidden; permission denied; a lock; a refusal by policy).
+
+A release of cig for Linux has the code that hardly any run needs packed in its file, and unpacks a piece of it into memory when a run comes there. This piece cannot come out: the system lets no memory run that a program has written, and no file that lies in memory either, or the file of the program is damaged. So the program ends at once. What it has burned until then is in the journal, as after any other end: the next cig run says so, and cig unburn puts it back. Compiled programs, cigcompile and cig-cherry are made the same way.
+
+**What to type next:** allow it for this program, or use a cig that is built from its source: cargo build --release packs nothing
+
+**Known causes**, ranked; doctor checks them in this order:
+
+1. the service that runs cig has MemoryDenyWriteExecute=yes, and its filter forbids files in memory too (no probe; a suggestion, not a finding). **Remedy:** leave MemoryDenyWriteExecute= out of that service, or allow memfd_create in its SystemCallFilter=
+2. SELinux keeps the program in a domain that has neither execmem nor the right to run its own files in memory (no probe; a suggestion, not a finding). **Remedy:** ausearch -m avc -c cig shows what was refused; give that domain execmem
+3. the file of the program isn't what it was: a disk or a copy that lost something (no probe; a suggestion, not a finding). **Remedy:** install it again (ciginstaller update cig), and compile a program again
+
+Related: `E801`, `E901`.
 
 
 ## update (`E850`–`E869`)

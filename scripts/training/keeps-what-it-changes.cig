@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# For the training of a release (scripts/start_first.py): what cig does when a script changes files
+# that are there already. Each is kept in the tin first, packed, the large one in pieces. At the end
+# nothing of it is left.
+
+stick here = "kept-by-training"
+stick words = "the quick brown fox jumps over the lazy dog and runs home again".split(" ")
+
+pull line(i) {
+  snuff "${i} ${words[i % words.len()]} ${words[(i * 7) % words.len()]} ${i * i % 1000}"
+}
+pull text_of(lines) {
+  snuff range(0, lines).map(line).join("\n") + "\n"
+}
+pull told(what, found) { exhale "${what}: ${found}" }
+
+burn {
+  fs.mkdir("${here}/deep/deeper")
+  fs.write_text("${here}/long.txt", text_of(9000))
+  fs.write_text("${here}/short.txt", "one\ntwo\n")
+  for i in 0..12 { fs.write_text("${here}/deep/file-${i}.txt", text_of(40 + i)) }
+  json.save("${here}/settings.json", {name: "shop", ports: [80, 443], on: true, limit: 1.5})
+}
+told("long", fs.size("${here}/long.txt"))
+
+# What's there is written over, added to, moved and deleted.
+burn {
+  fs.write_text("${here}/long.txt", text_of(9100).upper())
+  fs.append_text("${here}/short.txt", "three\n")
+  for i in 0..12 { fs.write_text("${here}/deep/file-${i}.txt", text_of(30 + i)) }
+  fs.mv("${here}/deep/file-1.txt", "${here}/deep/deeper/moved.txt")
+  fs.cp("${here}/long.txt", "${here}/long-again.txt")
+  fs.rm("${here}/deep/file-2.txt")
+}
+burn {
+  roll settings = json.load("${here}/settings.json")
+  settings.on = false
+  settings.ports.push(8080)
+  json.save("${here}/settings.json", settings)
+}
+told("lines", fs.read_lines("${here}/long.txt").len())
+told("files", fs.list("${here}/deep").len())
+told("ports", json.load("${here}/settings.json").ports)
+
+# This one goes wrong half way, and the script goes on with what there is.
+try {
+  burn {
+    fs.write_text("${here}/short.txt", "gone")
+    fs.rm("${here}/deep/deeper")
+    cough "half way"
+  }
+} ashtray e {
+  told("failed", e.message)
+}
+told("short", fs.read_text("${here}/short.txt"))
+burn { fs.rm(here) }
+told("left", fs.exists(here))
