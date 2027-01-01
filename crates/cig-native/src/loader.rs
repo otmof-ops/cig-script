@@ -602,6 +602,11 @@ pub struct Helpers {
     /// runs. How much room it gets is the runtime's to say. A list that grows by an item at a
     /// time isn't moved for each.
     ///
+    /// **A list keeps its kind.** The room is for an item as those are that it has: a value, a
+    /// whole number, a float or a bool that lies as such ([`mod@block`](crate::block)). So a body
+    /// asks this for a list with one item at least, and puts one of the same kind there. The
+    /// first item of a list, and one of another kind, go by way of [`Helpers::push`].
+    ///
     /// This one asks nothing of the frame either, and runs none of a script's code. A panic in
     /// it ends the process, since what it gives is an address that the body writes to.
     pub make_room: native!(fn(ctx: *mut Context, list: u64) -> u64),
@@ -624,6 +629,71 @@ pub struct Helpers {
     /// panic in it ends the process, since what it gives is an address that the body reads and
     /// writes.
     pub new_function: native!(fn(ctx: *mut Context, which: u32, n: u32, at: u64) -> u64),
+    /// Offset 208. `item_of(ctx, list, index)`: the item of the list whose block is at `list` at the
+    /// place `index`, however its items lie: its tag, and its word. An index below zero counts from
+    /// the end, as a script's does. [`layout::NO_ITEM`] in the tag's place where there is no such
+    /// item.
+    ///
+    /// **The value is lent.** No holder is counted for it: it's the list's for as long as nobody
+    /// changes that.
+    ///
+    /// The list stays as it is, whatever kind it has. This one asks nothing of the frame either,
+    /// lets go of nothing and runs none of a script's code.
+    pub item_of: native!(fn(ctx: *mut Context, list: u64, index: i64) -> Gave),
+    /// Offset 216. `new_flat(ctx, kind, room)`: a new list as [`Helpers::new_list`] makes one, whose
+    /// memory is for `room` items of a kind that lies as such: [`block::INTS`](crate::block::INTS),
+    /// [`block::FLOATS`](crate::block::FLOATS) or [`block::BOOLS`](crate::block::BOOLS). All of its
+    /// lengths are zero. The body writes the items from the first on and then the length of their
+    /// kind, before anything else of the runtime is asked.
+    ///
+    /// Any other `kind` gives a list of values. A panic in it ends the process, as in `new_list`.
+    pub new_flat: native!(fn(ctx: *mut Context, kind: u32, room: u32) -> u64),
+    /// Offset 224. `settles(ctx, list)`: the list whose block is at `list` has its items as such
+    /// from here on, if they lie in it as values and are all whole numbers, all floats or all bools.
+    /// Any other stays as it is. It's for a list that the body made and has filled, whose items it
+    /// didn't know when it was compiled: then the rule for how a list is made is the same as
+    /// anywhere else.
+    ///
+    /// The body is its one holder, and nobody else has seen it. What the body knew of where its
+    /// items lie, and of how many there are, isn't so any more.
+    ///
+    /// This one asks nothing of the frame either, and runs none of a script's code.
+    pub settles: native!(fn(ctx: *mut Context, list: u64)),
+    /// Offset 232. `append(ctx, list, tag, word)`: the value of this tag and word goes behind the last
+    /// item of the list whose block is at `list`, in whatever form the items lie. The list chooses
+    /// that with its first item, gets memory where it has none left, and has its items as values
+    /// from here on if this one is of another kind.
+    ///
+    /// The holder that the value had is the list's now, and the body has it no longer. Where the
+    /// items lie, and how many there are, is to be read anew.
+    ///
+    /// This one asks nothing of the frame, and runs none of a script's code. A panic in it ends the
+    /// process: the body goes on as if the item were there.
+    pub append: native!(fn(ctx: *mut Context, list: u64, tag: u32, word: u64)),
+    /// Offset 240. `put_over(ctx, list, index, tag, word)`: the same in place of the item at the
+    /// place `index`, which an index below zero counts from the end. 1 where that is done. The item
+    /// that was there has lost the list for a holder, and is gone if that was its last.
+    ///
+    /// 0 where the list has no such item. Then nothing has changed, and the value is the body's
+    /// still.
+    ///
+    /// This one asks nothing of the frame either, and runs none of a script's code.
+    pub put_over: native!(fn(ctx: *mut Context, list: u64, index: i64, tag: u32, word: u64) -> u64),
+    /// Offset 248. `made_plain(ctx, list, more)`: the list whose block is at `list` has its items as
+    /// values from here on, whatever they were, and room for `more` items behind them. What comes
+    /// back is the address where the first one lies. How many there are stays as it is, and is to be
+    /// read anew: the length that a list of values has may have been zero.
+    ///
+    /// **This is for code that takes a list for one of values since nobody could tell it how the
+    /// items lie.** The list stays one of values for good. So it's asked once for each list, and all
+    /// that reads that list later finds values. Nothing that only looks at a list for a script, a
+    /// builtin that changes nothing among it, may do that by itself: other code may expect its
+    /// numbers as such.
+    ///
+    /// Somebody holds the list, and nobody has it open. A loop that walks it goes by the index, and
+    /// finds each item where it lies by then. This one asks nothing of the frame either, lets go of
+    /// nothing, and runs none of a script's code. A panic in it ends the process, as in `make_room`.
+    pub made_plain: native!(fn(ctx: *mut Context, list: u64, more: u32) -> u64),
 }
 
 /// What [`Helpers::look`] found, as it answers.
@@ -684,6 +754,12 @@ const _: () = {
     assert!(core::mem::offset_of!(Helpers, at_key) == layout::HELPERS_AT_KEY);
     assert!(core::mem::offset_of!(Helpers, make_room) == layout::HELPERS_MAKE_ROOM);
     assert!(core::mem::offset_of!(Helpers, new_function) == layout::HELPERS_NEW_FUNCTION);
+    assert!(core::mem::offset_of!(Helpers, item_of) == layout::HELPERS_ITEM_OF);
+    assert!(core::mem::offset_of!(Helpers, new_flat) == layout::HELPERS_NEW_FLAT);
+    assert!(core::mem::offset_of!(Helpers, settles) == layout::HELPERS_SETTLES);
+    assert!(core::mem::offset_of!(Helpers, append) == layout::HELPERS_APPEND);
+    assert!(core::mem::offset_of!(Helpers, put_over) == layout::HELPERS_PUT_OVER);
+    assert!(core::mem::offset_of!(Helpers, made_plain) == layout::HELPERS_MADE_PLAIN);
 
     // Every helper by name, with no `..`, as the context's fields are.
     const _: fn(&Helpers) = |it| {
@@ -714,6 +790,12 @@ const _: () = {
             at_key: _,
             make_room: _,
             new_function: _,
+            item_of: _,
+            new_flat: _,
+            settles: _,
+            append: _,
+            put_over: _,
+            made_plain: _,
         } = it;
     };
 };
@@ -935,11 +1017,13 @@ pub trait Host {
     /// Stand in the call in place the context names ([`Context::within`]), with
     /// the frames made of it and of the ones around it: the next [`Host::run`]
     /// or [`Host::again`] is for that call's function, on its registers
-    /// ([`Helpers::run_in`], [`Helpers::again_in`]). `false` with nothing
-    /// changed when the body has no such call.
-    fn step_in(&mut self, ctx: &mut Context) -> bool;
+    /// ([`Helpers::run_in`], [`Helpers::again_in`]), and goes on at `pc` there. So the
+    /// registers of these frames have what the bytecode has in them at that place, the
+    /// functions that nobody has made as well ([`Placed::LATE`](crate::Placed::LATE)).
+    /// `false` with nothing changed when the body has no such call.
+    fn step_in(&mut self, ctx: &mut Context, pc: u32) -> bool;
     /// Stand in the body's own function again, after [`Host::step_in`], with
-    /// the frames gone and the context the body's.
+    /// the frames gone and the context the body's. Those functions are gone, too.
     fn step_out(&mut self, ctx: &mut Context);
     /// [`Host::quick`] for the instruction at `pc` of the function of the call
     /// in place the context names, on its registers ([`Helpers::quick_in`]).
@@ -995,10 +1079,41 @@ pub trait Host {
     fn at_key(_how: ByKey, _map: &Self::Value, _key: &Self::Value) -> Lies<Self::Value> {
         Lies::AnotherWay
     }
-    /// The list `list` has room for one item more: the address where its items lie
+    /// The list `list` has room for one item more of its own kind: the address where its items lie
     /// ([`Helpers::make_room`]).
     fn make_room(_list: &Self::Value) -> u64 {
         none_to_give("room in a list")
+    }
+    /// The tag and the word of the item of `list` at the place `index`, which stays the list's
+    /// ([`Helpers::item_of`]). `None` where there is no such item.
+    fn item_of(_list: &Self::Value, _index: i64) -> Option<(u8, u64)> {
+        None
+    }
+    /// The address of a new list's block whose memory is for `room` items of this kind
+    /// ([`Helpers::new_flat`]).
+    fn new_flat(_kind: u16, room: u32) -> u64 {
+        Self::new_list(room)
+    }
+    /// `list`, which nobody else holds, has its items as such if it can
+    /// ([`Helpers::settles`]).
+    fn settles(_list: &Self::Value) {}
+    /// `value` goes behind the last item of `list`, which it is lent ([`Helpers::append`]).
+    fn append(_list: &Self::Value, _value: Self::Value) {
+        none_to_give("place for an item");
+    }
+    /// The items of `list` are values from here on, with room for `more` behind them
+    /// ([`Helpers::made_plain`]): the address where they lie.
+    fn made_plain(_list: &Self::Value, _more: u32) -> u64 {
+        none_to_give("values in a list")
+    }
+    /// `value` in place of the item of `list` at the place `index` ([`Helpers::put_over`]): the one
+    /// that was there. `value` itself is given back where there is none, with nothing changed.
+    fn put_over(
+        _list: &Self::Value,
+        _index: i64,
+        value: Self::Value,
+    ) -> Result<Self::Value, Self::Value> {
+        Err(value)
     }
     /// A new value of the program's function `which` over what the body `laid` down for it
     /// ([`Helpers::new_function`]). The host stands where it stood: nothing of a frame is looked at.
@@ -1593,6 +1708,12 @@ macro_rules! helpers_of {
             at_key: glue::at_key_c::<$host>,
             make_room: glue::make_room_c::<$host>,
             new_function: glue::new_function_c::<$host>,
+            item_of: glue::item_of_c::<$host>,
+            new_flat: glue::new_flat_c::<$host>,
+            settles: glue::settles_c::<$host>,
+            append: glue::append_c::<$host>,
+            put_over: glue::put_over_c::<$host>,
+            made_plain: glue::made_plain_c::<$host>,
         }
     };
 }
@@ -2181,7 +2302,7 @@ mod glue {
 
     use super::{ByKey, Came, Compare, Gave, Host, Item, LaidDown, Lies, Stop};
     use crate::frames::HERE;
-    use crate::{layout, value, Context};
+    use crate::{block, layout, value, Context};
     use core::mem::{align_of, size_of};
     use std::any::Any;
     use std::cell::{Cell, RefCell};
@@ -2655,6 +2776,140 @@ mod glue {
     }
 
     native! {
+        /// The glue for `Host::item_of`.
+        pub(super) unsafe fn item_of_c<H: Host>(_ctx: *mut Context, list: u64, index: i64) -> Gave {
+            let mut gave = Gave {
+                what: layout::NO_ITEM,
+                word: 0,
+            };
+            // As in `let_go_c`: no body knows the values of such a host.
+            if !value::is_laid_out::<H::Value>() {
+                return gave;
+            }
+            let list = Given::of(u32::from(value::LIST), list);
+            by_itself(|| {
+                // SAFETY: as in `compares_c`: a list that somebody holds for as long as this
+                // runs. The host is lent it, and it is not dropped here.
+                let list = unsafe { &*core::ptr::from_ref(&list).cast::<H::Value>() };
+                if let Some((tag, word)) = H::item_of(list, index) {
+                    gave = Gave {
+                        what: u64::from(tag),
+                        word,
+                    };
+                }
+            });
+            gave
+        }
+    }
+
+    native! {
+        /// The glue for `Host::new_flat`.
+        pub(super) unsafe fn new_flat_c<H: Host>(
+            _ctx: *mut Context,
+            kind: u32,
+            room: u32,
+        ) -> u64 {
+            an_address(|| H::new_flat(kind as u16 & block::KIND_BITS, room))
+        }
+    }
+
+    native! {
+        /// The glue for `Host::settles`.
+        pub(super) unsafe fn settles_c<H: Host>(_ctx: *mut Context, list: u64) {
+            // As in `let_go_c`: no body knows the values of such a host.
+            if !value::is_laid_out::<H::Value>() {
+                return;
+            }
+            let list = Given::of(u32::from(value::LIST), list);
+            by_itself(|| {
+                // SAFETY: as in `make_room_c`.
+                H::settles(unsafe { &*core::ptr::from_ref(&list).cast::<H::Value>() });
+            });
+        }
+    }
+
+    native! {
+        /// The glue for `Host::append`.
+        pub(super) unsafe fn append_c<H: Host>(
+            _ctx: *mut Context,
+            list: u64,
+            tag: u32,
+            word: u64,
+        ) {
+            let (list, value) = (Given::of(u32::from(value::LIST), list), Given::of(tag, word));
+            an_address(|| {
+                // As in `let_go_c`: no body knows the values of such a host.
+                assert!(value::is_laid_out::<H::Value>(), "a value of another host's");
+                // SAFETY: as in `make_room_c` for the list. The value is a tag and a word of the
+                // host's too, and the holder that the body had of it goes to the host here: the
+                // body has it no longer.
+                let (list, value) = unsafe {
+                    let lent = &*core::ptr::from_ref(&list).cast::<H::Value>();
+                    (lent, core::ptr::from_ref(&value).cast::<H::Value>().read())
+                };
+                H::append(list, value);
+                0
+            });
+        }
+    }
+
+    native! {
+        /// The glue for `Host::put_over`.
+        pub(super) unsafe fn put_over_c<H: Host>(
+            _ctx: *mut Context,
+            list: u64,
+            index: i64,
+            tag: u32,
+            word: u64,
+        ) -> u64 {
+            // As in `let_go_c`: no body knows the values of such a host.
+            if !value::is_laid_out::<H::Value>() {
+                return 0;
+            }
+            // Only a value that is given back is the body's still. A panic takes it along, and
+            // the body doesn't touch it any more.
+            let mut is_done = true;
+            let (list, value) = (Given::of(u32::from(value::LIST), list), Given::of(tag, word));
+            by_itself(|| {
+                // SAFETY: as in `append_c`. Where the host gives the value back it's forgotten
+                // here, and the body has the holder that it had.
+                let (list, value) = unsafe {
+                    let lent = &*core::ptr::from_ref(&list).cast::<H::Value>();
+                    (lent, core::ptr::from_ref(&value).cast::<H::Value>().read())
+                };
+                match H::put_over(list, index, value) {
+                    Ok(old) => drop(old),
+                    Err(value) => {
+                        core::mem::forget(value);
+                        is_done = false;
+                    }
+                }
+            });
+            u64::from(is_done)
+        }
+    }
+
+    native! {
+        /// The glue for `Host::made_plain`.
+        pub(super) unsafe fn made_plain_c<H: Host>(
+            _ctx: *mut Context,
+            list: u64,
+            more: u32,
+        ) -> u64 {
+            let list = Given::of(u32::from(value::LIST), list);
+            an_address(|| {
+                // As in `let_go_c`: no body knows the values of such a host.
+                assert!(value::is_laid_out::<H::Value>(), "a value of another host's");
+                // SAFETY: as in `make_room_c`.
+                H::made_plain(
+                    unsafe { &*core::ptr::from_ref(&list).cast::<H::Value>() },
+                    more,
+                )
+            })
+        }
+    }
+
+    native! {
         /// The glue for `Host::new_function`.
         pub(super) unsafe fn new_function_c<H: Host>(
             ctx: *mut Context,
@@ -2776,7 +3031,7 @@ mod glue {
         // SAFETY: the caller's word. The host and the context are borrowed for
         // the length of each question alone: `ask` begins after the first and
         // ends before the second.
-        if !unsafe { asked::<H, _>(ctx, false, |host, cx| host.step_in(cx)) } {
+        if !unsafe { asked::<H, _>(ctx, false, |host, cx| host.step_in(cx, pc)) } {
             return Stop::Defect(pc).bits();
         }
         // SAFETY: the table is the one `Code::enter` made for this call of the

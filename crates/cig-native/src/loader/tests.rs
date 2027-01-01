@@ -916,7 +916,7 @@ pub(crate) mod convention {
         fn captured(&mut self, _up: u32) -> *const u64 {
             unreachable!("captured is not asked for")
         }
-        fn step_in(&mut self, _ctx: &mut Context) -> bool {
+        fn step_in(&mut self, _ctx: &mut Context, _pc: u32) -> bool {
             unreachable!("step_in is not asked for")
         }
         fn step_out(&mut self, _ctx: &mut Context) {
@@ -1614,6 +1614,7 @@ mod in_no_file {
 ))]
 pub(crate) mod on_linux {
     use super::*;
+    use crate::block;
     use crate::fixture::{counting_section, entry_section, leaving_section, stopping_section};
     use crate::format::{op, Body, Entry, Exit, Rule, Section, Site, Ty};
     use crate::frames::{HERE, NEW};
@@ -2275,8 +2276,8 @@ pub(crate) mod on_linux {
                 false => core::ptr::null(),
             }
         }
-        fn step_in(&mut self, ctx: &mut Context) -> bool {
-            self.push_calls.push((STEP_IN, ctx.within, 0));
+        fn step_in(&mut self, ctx: &mut Context, pc: u32) -> bool {
+            self.push_calls.push((STEP_IN, ctx.within, pc));
             ctx.within != 0
         }
         fn step_out(&mut self, _ctx: &mut Context) {
@@ -2542,6 +2543,36 @@ pub(crate) mod on_linux {
             asked_for("room", list.word << 8 | u64::from(list.tag));
             0x6000 + list.word
         }
+        fn item_of(list: &Held, index: i64) -> Option<(u8, u64)> {
+            asked_for("item", list.word << 8 | u64::from(list.tag));
+            assert_ne!(index, 13, "an item blew up");
+            (index.unsigned_abs() < 3).then_some((3, index as u64))
+        }
+        fn new_flat(kind: u16, room: u32) -> u64 {
+            asked_for("flat", u64::from(kind) << 32 | u64::from(room));
+            0x8000 + u64::from(room)
+        }
+        fn settles(list: &Held) {
+            asked_for("settles", list.word << 8 | u64::from(list.tag));
+        }
+        fn append(list: &Held, value: Held) {
+            asked_for("append", list.word << 8 | u64::from(list.tag));
+            asked_for("takes", value.word << 8 | u64::from(value.tag));
+            core::mem::forget(value);
+        }
+        fn put_over(list: &Held, index: i64, value: Held) -> Result<Held, Held> {
+            asked_for("over", list.word << 8 | u64::from(list.tag));
+            match index {
+                13 => panic!("a write blew up"),
+                0..3 => {
+                    asked_for("takes", value.word << 8 | u64::from(value.tag));
+                    core::mem::forget(value);
+                    let word = if index == 2 { FALLS } else { 0x55 };
+                    Ok(Held { tag: 6, word })
+                }
+                _ => Err(value),
+            }
+        }
         fn new_function(&mut self, which: u32, laid: LaidDown<'_, Held>) -> Option<Held> {
             asked_for("function", u64::from(which) << 8 | laid.count() as u64);
             for it in laid.each() {
@@ -2613,7 +2644,7 @@ pub(crate) mod on_linux {
         fn captured(&mut self, _up: u32) -> *const Held {
             unreachable!("captured is not asked for")
         }
-        fn step_in(&mut self, _ctx: &mut Context) -> bool {
+        fn step_in(&mut self, _ctx: &mut Context, _pc: u32) -> bool {
             unreachable!("step_in is not asked for")
         }
         fn step_out(&mut self, _ctx: &mut Context) {
@@ -2953,6 +2984,87 @@ pub(crate) mod on_linux {
         assert_eq!((made, asked), (0, vec![]));
     }
 
+    /// What a body asks about a list whose items may lie as such: the host is lent the list, and
+    /// nothing is dropped. What an item is comes back in two words.
+    #[test]
+    fn a_list_is_asked_for_an_item_and_made_of_a_kind_with_nothing_dropped() {
+        fn said<T>(ask: impl FnOnce(*mut Context) -> T) -> (T, Vec<(&'static str, u64)>) {
+            ASKED.with(|all| all.borrow_mut().clear());
+            let gave = ask(&mut Context::new(100, 10));
+            (gave, ASKED.with(|all| all.borrow_mut().drain(..).collect()))
+        }
+        let list = 0x77 << 8 | u64::from(value::LIST);
+        let item = |index: i64| {
+            // SAFETY: the host of this glue looks at no address that it's lent.
+            let (gave, asked) =
+                said(|ctx| unsafe { (glue::item_of_c::<Making>)(ctx, 0x77, index) });
+            assert_eq!(asked, [("item", list)]);
+            (gave.what, gave.word)
+        };
+        assert_eq!((item(2), item(-1)), ((3, 2), (3, u64::MAX)));
+        assert_eq!(item(3), (layout::NO_ITEM, 0));
+        // A panic is no item, and waits for the body to return.
+        assert_eq!(item(13), (layout::NO_ITEM, 0));
+        assert!(glue::take_panic().is_some());
+        for kind in [block::INTS, block::FLOATS, block::BOOLS, 0] {
+            // Whatever else is in that word is no kind.
+            let word = u32::from(kind) | 0xF_0001;
+            // SAFETY: as above.
+            let (made, asked) = said(|ctx| unsafe { (glue::new_flat_c::<Making>)(ctx, word, 9) });
+            assert_eq!(
+                (made, asked),
+                (0x8009, vec![("flat", u64::from(kind) << 32 | 9)])
+            );
+        }
+        // SAFETY: as above.
+        let ((), asked) = said(|ctx| unsafe { (glue::settles_c::<Making>)(ctx, 0x77) });
+        assert_eq!(asked, [("settles", list)]);
+        // A host whose values lie otherwise is asked nothing about them.
+        // SAFETY: as above.
+        let (gave, asked) = said(|ctx| unsafe {
+            (glue::settles_c::<Recording>)(ctx, 0x77);
+            (glue::item_of_c::<Recording>)(ctx, 0x77, 0)
+        });
+        assert_eq!((gave.what, asked), (layout::NO_ITEM, vec![]));
+    }
+
+    /// An item that a body puts into a list goes over with its holder. Where the list has no such
+    /// place the body has it still, and what was there before is dropped by nobody but the host's
+    /// side.
+    #[test]
+    fn an_item_goes_into_a_list_with_its_holder_or_stays_the_bodys() {
+        fn said<T>(ask: impl FnOnce(*mut Context) -> T) -> (T, Vec<(&'static str, u64)>) {
+            ASKED.with(|all| all.borrow_mut().clear());
+            let gave = ask(&mut Context::new(100, 10));
+            (gave, ASKED.with(|all| all.borrow_mut().drain(..).collect()))
+        }
+        let (list, item) = (0x77 << 8 | u64::from(value::LIST), 0x22 << 8 | 5);
+        // SAFETY: the host of this glue looks at no address that it's lent or given.
+        let ((), asked) = said(|ctx| unsafe { (glue::append_c::<Making>)(ctx, 0x77, 5, 0x22) });
+        assert_eq!(asked, [("append", list), ("takes", item)]);
+        let over = |index: i64| {
+            // SAFETY: as above.
+            said(|ctx| unsafe { (glue::put_over_c::<Making>)(ctx, 0x77, index, 5, 0x22) })
+        };
+        let gone = ("drop", 0x55 << 8 | 6);
+        assert_eq!(over(1), (1, vec![("over", list), ("takes", item), gone]));
+        assert_eq!(over(7), (0, vec![("over", list)]));
+        // What was there panics as it goes: the new one is in its place all the same.
+        let (done, asked) = over(2);
+        assert_eq!((done, asked.len()), (1, 3));
+        assert!(glue::take_panic().is_some());
+        // The host panics before it has put anything there: the value is gone with that, and the
+        // body doesn't have it any more.
+        let gone = ("drop", item);
+        assert_eq!(over(13), (1, vec![("over", list), gone]));
+        assert!(glue::take_panic().is_some());
+        // A host whose values lie otherwise is asked for nothing.
+        // SAFETY: as above.
+        let (gave, asked) =
+            said(|ctx| unsafe { (glue::put_over_c::<Recording>)(ctx, 0x77, 0, 5, 0x22) });
+        assert_eq!((gave, asked), (0, vec![]));
+    }
+
     #[test]
     fn a_panic_in_what_asks_no_host_is_resumed_once_the_body_has_returned() {
         // The second of three values panics as it goes. All three are gone.
@@ -3121,7 +3233,8 @@ pub(crate) mod on_linux {
                 };
                 let steps = match offset {
                     104 => vec![(QUICK_IN, within, 3)],
-                    _ => vec![(STEP_IN, within, 0), (STEP_OUT, 0, 0)],
+                    // (At the pc that the helper is asked for.)
+                    _ => vec![(STEP_IN, within, 3), (STEP_OUT, 0, 0)],
                 };
                 if within != 0 {
                     assert_eq!(stop, gives, "{offset}");
@@ -3233,7 +3346,7 @@ pub(crate) mod on_linux {
             fn captured(&mut self, _up: u32) -> *const u32 {
                 unreachable!("captured is not called in this test");
             }
-            fn step_in(&mut self, _ctx: &mut Context) -> bool {
+            fn step_in(&mut self, _ctx: &mut Context, _pc: u32) -> bool {
                 unreachable!("step_in is not called in this test")
             }
             fn step_out(&mut self, _ctx: &mut Context) {

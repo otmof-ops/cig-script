@@ -41,11 +41,9 @@ pub fn binary(op: BinOp, l: Value, r: Value, span: Span) -> Eval {
                 Ok(Str(Text::joined(a, b)))
             }
             (List(a), List(b)) => {
-                let values = a.borrow().len().saturating_add(b.borrow().len());
+                let values = a.len().saturating_add(b.len());
                 crate::value::check_list(values, "this list", span)?;
-                let mut v = a.borrow().to_vec();
-                v.extend(b.borrow().iter().cloned());
-                Ok(Value::list(v))
+                Ok(List(a.joined(b)))
             }
             (Str(_), other) | (other, Str(_)) if !matches!(other, Str(_)) => Err(type_err("add")
                 .with_hint(
