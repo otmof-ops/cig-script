@@ -153,6 +153,7 @@ CALL = b"\x01\x00\x00\xd4" if ARM else b"\x0f\x05"  # `svc #0`, `syscall`
 # call, what it's given, and what it comes back with.
 AT, NUMBER, GIVEN, CAME = (32, 8, (0, 1, 2), 0) if ARM else (16, 10, (14, 13, 12), 10)
 MPROTECT, CLOSED, OPEN = 226 if ARM else 10, 0, 1
+PRCTL, SET_DUMPABLE = 167 if ARM else 157, 4
 PAGE = mmap.PAGESIZE
 
 
@@ -280,19 +281,22 @@ class Program(Elf):
         run this program are planted too. With `by` it's that program that is run, and this one
         is watched wherever it's started."""
 
+        order = {}
+
         def late(*_):
-            fail(f"{' '.join(map(str, [self.path, *args]))} did not end in {LIMIT} seconds")
+            last = self.names.get(next(reversed(order), None), ["none"])[0]
+            fail(f"{' '.join(map(str, [self.path, *args]))} did not end in {LIMIT} seconds: {last} came last")
 
         # What is followed ends with this process (EXITKILL).
         before = signal.signal(signal.SIGALRM, late)
         signal.alarm(LIMIT)
         try:
-            return self.followed(args, cwd, env, str(by or self.path))
+            return self.followed(args, cwd, env, str(by or self.path), order)
         finally:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, before)
 
-    def followed(self, args, cwd, env, by):
+    def followed(self, args, cwd, env, by, order):
         first = os.fork()
         if first == 0:
             try:
@@ -307,7 +311,7 @@ class Program(Elf):
         os.waitpid(first, 0)
         events = sum(1 << event for event in (FORK, VFORK, CLONE, EXEC))
         ptrace(SETOPTIONS, first, 0, EXITKILL | TELL_CALLS | events)
-        processes, order, code = {first: Process(first, self)}, {}, None
+        processes, code = {first: Process(first, self)}, None
         self.read = set()
         ptrace(CALLS, first)
         while True:
@@ -321,14 +325,18 @@ class Program(Elf):
                     code = os.waitstatus_to_exitcode(how)
                 continue
             event, sent = how >> 16, os.WSTOPSIG(how)
-            # One that stands can be killed all the same, and is gone when it's asked.
-            with contextlib.suppress(ProcessLookupError, FileNotFoundError, PermissionError):
+            with whoever_is_gone(pid):
                 if pid not in processes:
                     # A new one. Who made it may have ended by now and can't be asked. A thread has
                     # its process's memory. A process has a copy of its maker's, or the very same
                     # until it runs something else, and is planted anew.
                     of = thread_of(pid)
-                    processes[pid] = processes[of] if of in processes else Process(pid, self)
+                    if of in processes:
+                        processes[pid] = processes[of]
+                    else:
+                        missed = shows_itself(pid)
+                        processes[pid] = Process(pid, self)
+                        processes[pid].missed[pid] = missed
                 elif event == EXEC:
                     processes[pid] = Process(pid, self)
                 elif sent == signal.SIGTRAP and not event:
@@ -345,6 +353,60 @@ class Program(Elf):
                 if not sent and pid in processes:
                     sent = processes[pid].missed.pop(pid, 0)
                 ptrace(CALLS, pid, 0, sent)
+
+
+@contextlib.contextmanager
+def whoever_is_gone(pid):
+    """One that stands can be killed all the same, and is gone when it's asked. Nobody may read its
+    memory then, and that is no error. It is one if `pid` still stands."""
+    with contextlib.suppress(ProcessLookupError, FileNotFoundError):
+        try:
+            yield
+        except PermissionError:
+            registers(pid)
+            raise
+
+
+def asks(pid, door, number, *given):
+    """Has `pid` make a system call for us at `door`, a place in its code that makes one, and go on
+    from where it stood. Returns the signal that came for it meanwhile, or 0."""
+    own = registers(pid)
+    new = type(own)(*own)
+    for register, value in zip(GIVEN, given):
+        new[register] = value
+    new[NUMBER], new[AT] = number, door
+    if not ARM:
+        new[15] = 2**64 - 1  # It's in no system call that could have to be made again.
+    registers(pid, new)
+    missed = sent = 0
+    while sent != signal.SIGTRAP:
+        ptrace(STEP, pid)
+        _, how = os.waitpid(pid, WALL)
+        if not os.WIFSTOPPED(how):
+            raise ProcessLookupError(f"process {pid} ended in a system call of ours")
+        sent = os.WSTOPSIG(how)
+        if sent != signal.SIGTRAP:
+            missed = sent
+    came = registers(pid)
+    if came[CAME]:
+        fail(f"system call {number} of process {pid} came back with {came[CAME]:#x}")
+    goes_on(pid, own, came)
+    return missed
+
+
+def goes_on(pid, own, now):
+    """`pid`, which has the registers `now`, gets its `own` back."""
+    if ARM:
+        # Where a thread stands at a system call the system shows something else in this one.
+        own[7] = now[7]
+    registers(pid, own)
+
+
+def shows_itself(pid):
+    """Has the new process `pid` let us into its memory. Who has a key in there lets nobody in, and
+    what it starts inherits that until it runs another program. A new one stands right behind the
+    system call that made it, which can make one for us. Returns what [`asks`] does."""
+    return asks(pid, registers(pid)[AT] - len(CALL), PRCTL, SET_DUMPABLE, 1)
 
 
 def thread_of(pid):
@@ -399,35 +461,10 @@ class Process:
         return address
 
     def asks(self, pid, program, number, *given):
-        """Has `pid` make a system call for us, and go on from where it stood."""
-        own = registers(pid)
-        new = type(own)(*own)
-        for register, value in zip(GIVEN, given):
-            new[register] = value
-        new[NUMBER], new[AT] = number, self.base + program.door
-        if not ARM:
-            new[15] = 2**64 - 1  # It's in no system call that could have to be made again.
-        registers(pid, new)
-        sent = 0
-        while sent != signal.SIGTRAP:
-            ptrace(STEP, pid)
-            _, how = os.waitpid(pid, WALL)
-            if not os.WIFSTOPPED(how):
-                raise ProcessLookupError(f"process {pid} ended in a system call of ours")
-            sent = os.WSTOPSIG(how)
-            if sent != signal.SIGTRAP:
-                self.missed[pid] = sent
-        came = registers(pid)
-        if came[CAME]:
-            fail(f"system call {number} of process {pid} came back with {came[CAME]:#x}")
-        self.goes_on(pid, own, came)
-
-    def goes_on(self, pid, own, now):
-        """`pid`, which has the registers `now`, gets its `own` back."""
-        if ARM:
-            # Where a thread stands at a system call the system shows something else in this one.
-            own[7] = now[7]
-        registers(pid, own)
+        """Has `pid` make a system call for us. A signal that comes meanwhile waits for it."""
+        missed = asks(pid, self.base + program.door, number, *given)
+        if missed:
+            self.missed[pid] = missed
 
     def opens(self, pid, program, places):
         """Opens the pages of constants that hold `places`, which were read. False if none does."""
@@ -461,7 +498,7 @@ class Process:
             before[AT] -= len(CALL)
             if not ARM:
                 before[NUMBER] = before[15]
-            self.goes_on(pid, before, registers(pid))
+            goes_on(pid, before, registers(pid))
         else:
             self.again.pop(pid, None)
 
@@ -645,11 +682,14 @@ class Starts:
         return most_first(runs)
 
     def ends(self, what, *args, program=None, **env):
-        """The functions of a run that comes to an end, be it one with an error."""
+        """The functions of a run that comes to an end, be it one with an error: it's the end that it
+        comes to when nobody watches."""
         program = program or self.program
         met, ended = self.watched(program, args, env)
-        if ended is None or not 0 <= ended < 64:
-            fail(f"{what} ended with {ended}")
+        how = {"env": self.env | env, "cwd": self.dir, "capture_output": True, "timeout": 60}
+        alone = subprocess.run([program.path, *map(str, args)], stdin=subprocess.DEVNULL, **how).returncode
+        if ended != alone or not 0 <= alone < 64:
+            fail(f"{what} ended with {ended} when it was watched, and by itself with {alone}")
         return met
 
 
