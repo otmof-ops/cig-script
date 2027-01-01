@@ -1,0 +1,277 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# For the training of a release (scripts/start_first.py): a script as long as people's tools get,
+# with some fifty functions. What cig does for a long one it doesn't do for the short ones of the
+# tests. It's a made-up workshop: orders come in as lines, get priced, planned and told.
+
+stick months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+stick rates = {oak: 42.5, pine: 18.0, steel: 31.25, glass: 55.0, rope: 3.2}
+stick days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+# ----- texts
+
+pull padded(text, wide) { snuff str(text).pad_right(wide) }
+pull right(text, wide) { snuff str(text).pad_left(wide) }
+pull money(n) {
+  stick cents = int(math.round(n * 100.0))
+  stick whole = int(math.floor(cents / 100))
+  snuff "${grouped(whole)}.${str(cents % 100).pad_left(2, "0")}"
+}
+pull grouped(n) {
+  roll digits = str(n)
+  roll out = ""
+  while len(digits) > 3 {
+    out = "," + digits.slice(len(digits) - 3) + out
+    digits = digits.slice(0, len(digits) - 3)
+  }
+  snuff digits + out
+}
+pull titled(text) {
+  snuff text.split(" ").map(pack(w) => w.slice(0, 1).upper() + w.slice(1)).join(" ")
+}
+pull plural(n, word) {
+  if n == 1 { snuff "${n} ${word}" }
+  snuff "${n} ${word}s"
+}
+pull ruled(title, wide) { snuff "${title} ${"-".repeat(math.max(0, wide - len(title) - 1))}" }
+pull clipped(text, most) {
+  if len(text) <= most { snuff text }
+  snuff text.slice(0, most - 2) + ".."
+}
+
+# ----- dates
+
+pull is_leap(year) { snuff year % 4 == 0 and (year % 100 != 0 or year % 400 == 0) }
+pull days_in(year, month) {
+  if month == 2 and is_leap(year) { snuff 29 }
+  snuff days[month - 1]
+}
+pull days_of(year) {
+  if is_leap(year) { snuff 366 }
+  snuff 365
+}
+pull day_of(text) {
+  stick parts = text.split("-").map(int)
+  roll n = parts[2]
+  for m in 1..parts[1] { n += days_in(parts[0], m) }
+  for y in 2020..parts[0] { n += days_of(y) }
+  snuff n
+}
+pull date_of(n) {
+  roll left = n
+  roll year = 2020
+  while left > days_of(year) {
+    left -= days_of(year)
+    year += 1
+  }
+  roll month = 1
+  while left > days_in(year, month) {
+    left -= days_in(year, month)
+    month += 1
+  }
+  snuff {year: year, month: month, day: left}
+}
+pull shown(n) {
+  stick d = date_of(n)
+  snuff "${right(d.day, 2)} ${months[d.month - 1]} ${d.year}"
+}
+pull is_work_day(n) { snuff n % 7 < 5 }
+pull next_work_day(n) {
+  roll d = n
+  while not is_work_day(d) { d += 1 }
+  snuff d
+}
+
+# ----- orders
+
+pull order_of(line, at) {
+  stick cells = line.split(",").map(pack(c) => c.trim())
+  if len(cells) != 5 { cough {message: "line ${at} has ${plural(len(cells), "cell")}", code: "shape"} }
+  if not rates.has(cells[2]) { cough {message: "line ${at}: nobody sells ${cells[2]}", code: "what"} }
+  snuff {id: cells[0], who: cells[1], what: cells[2], n: int(cells[3]), due: day_of(cells[4]), at: at}
+}
+pull read_all(text) {
+  stick good = []
+  stick bad = []
+  roll at = 0
+  for line in text.lines() {
+    at += 1
+    if line.trim().is_empty() or line.starts_with("#") { continue }
+    try { good.push(order_of(line, at)) } ashtray e { bad.push(e.message) }
+  }
+  snuff {good: good, bad: bad}
+}
+pull off_for(n) {
+  if n >= 100 { snuff 0.15 }
+  if n >= 50 { snuff 0.1 }
+  if n >= 10 { snuff 0.05 }
+  snuff 0.0
+}
+pull price_of(order) { snuff order.n * rates[order.what] * (1.0 - off_for(order.n)) }
+pull hours_of(order) {
+  stick each = {oak: 1.5, pine: 0.75, steel: 2.25, glass: 3.0, rope: 0.1}
+  snuff order.n * each[order.what] + 0.5
+}
+pull priced(order) {
+  snuff order.merge({price: price_of(order), hours: hours_of(order)})
+}
+pull total_of(orders, field) { snuff orders.map(pack(o) => o[field]).sum() }
+pull grouped_by(orders, field) {
+  stick out = {}
+  for o in orders {
+    if not out.has(o[field]) { out[o[field]] = [] }
+    out[o[field]].push(o)
+  }
+  snuff out
+}
+pull best_of(groups) {
+  roll name = null
+  roll most = -1.0
+  for key in groups {
+    stick sum = total_of(groups[key], "price")
+    if sum > most {
+      most = sum
+      name = key
+    }
+  }
+  snuff {name: name, sum: most}
+}
+pull by_day_and_price(a) { snuff [a.due, -a.price, a.id] }
+
+# ----- a plan: benches that work so many hours a day
+
+pull new_bench(name, hours) {
+  stick self = {name: name, hours: hours, jobs: [], load: {}}
+  self.free_on = pack(day) => self.hours - (self.load.get(str(day)) ?? 0.0)
+  self.takes = pack(order, day) {
+    roll left = order.hours
+    roll d = next_work_day(day)
+    stick start = d
+    while left > 0.0001 {
+      stick now = math.min(left, self.free_on(d))
+      if now > 0.0 {
+        self.load[str(d)] = (self.load.get(str(d)) ?? 0.0) + now
+        left -= now
+      }
+      if left > 0.0001 { d = next_work_day(d + 1) }
+    }
+    self.jobs.push({id: order.id, from: start, to: d, late: d > order.due})
+    snuff d
+  }
+  snuff self
+}
+pull least_busy(benches) {
+  roll best = null
+  roll least = 0.0
+  for b in benches {
+    stick busy = b.load.values().sum() / b.hours
+    if best == null or busy < least {
+      least = busy
+      best = b
+    }
+  }
+  snuff best
+}
+pull planned(orders, benches, day) {
+  roll last = day
+  for o in orders { last = math.max(last, least_busy(benches).takes(o, day)) }
+  snuff last
+}
+pull late_ones(benches) { snuff benches.map(pack(b) => b.jobs.filter(pack(j) => j.late)).flatten() }
+pull share_of(bench, from, to) {
+  stick open = range(from, to + 1).filter(is_work_day).len() * bench.hours
+  if open == 0 { snuff 0.0 }
+  snuff bench.load.values().sum() / open
+}
+
+# ----- what's told
+
+pull row_of(o) {
+  snuff [o.id, clipped(titled(o.who), 14), o.what, o.n, money(o.price), shown(o.due)]
+}
+pull widths(rows) {
+  roll out = []
+  for row in rows {
+    for i in 0..len(row) {
+      if i >= len(out) { out.push(0) }
+      out[i] = math.max(out[i], len(str(row[i])))
+    }
+  }
+  snuff out
+}
+pull table(rows) {
+  stick wide = widths(rows)
+  snuff rows.map(pack(row) => row.enumerate().map(pack(c) => padded(c[1], wide[c[0]])).join("  ").trim_end())
+}
+pull bar(part, wide) {
+  stick full = int(math.round(part * wide))
+  snuff "[" + "#".repeat(full) + ".".repeat(wide - full) + "]"
+}
+pull spread(values) {
+  stick mean = values.sum() / len(values)
+  stick off = values.map(pack(v) => (v - mean) * (v - mean)).sum() / len(values)
+  snuff {mean: mean, sd: math.sqrt(off), least: values.min(), most: values.max()}
+}
+pull counted(words) {
+  stick out = {}
+  for w in words { out.inc(w) }
+  snuff out.entries().sort_by(pack(e) => [-e[1], e[0]])
+}
+pull summary(orders) {
+  stick by = grouped_by(orders, "what")
+  stick parts = by.keys().sort().map(pack(k) => "${k} ${len(by[k])}")
+  snuff "${plural(len(orders), "order")}: ${parts.join(", ")}"
+}
+pull when_of(job) {
+  if job.late { snuff "late, on ${shown(job.to)}" }
+  snuff "ready on ${shown(job.to)}"
+}
+pull letter(order, job) {
+  snuff text.template("Dear {{who}}, your {{n}} of {{what}} will be {{when}}.", {
+    who: titled(order.who),
+    n: order.n,
+    what: order.what,
+    when: when_of(job),
+  })
+}
+
+# ----- and all of it
+
+pull made_up(n) {
+  stick people = ["ann lee", "bob stone", "cid park", "dee van der berg", "eve", "fay o'hara", "gus li"]
+  stick things = rates.keys()
+  stick out = ["# id, who, what, how many, when"]
+  for i in 0..n {
+    stick day = "2026-${str(i * 5 % 12 + 1).pad_left(2, "0")}-${str(i * 11 % 28 + 1).pad_left(2, "0")}"
+    out.push("o${100 + i}, ${people[i * 3 % len(people)]}, ${things[i * 2 % len(things)]}, ${i * 37 % 120 + 1}, ${day}")
+  }
+  out.push("o900, nobody, lead, 3, 2026-01-02")
+  out.push("o901, short")
+  out.push("o902, eve, oak, many, 2026-01-02")
+  snuff out.join("\n")
+}
+pull main() {
+  stick read = read_all(made_up(60))
+  for b in read.bad { exhale "left out: ${b}" }
+  stick orders = read.good.map(priced).sort_by(by_day_and_price)
+  exhale ruled(summary(orders), 60)
+  for line in table(orders.slice(0, 8).map(row_of)) { exhale line }
+  stick benches = [new_bench("north", 8.0), new_bench("south", 6.5), new_bench("yard", 10.0)]
+  stick first = orders[0].due
+  stick last = planned(orders, benches, first)
+  exhale ruled("plan to ${shown(last)}", 60)
+  for b in benches {
+    stick part = share_of(b, first, last)
+    exhale "${padded(b.name, 6)} ${bar(part, 20)} ${right(int(math.round(part * 100.0)), 3)}% ${plural(len(b.jobs), "job")}"
+  }
+  exhale "late: ${late_ones(benches).map(pack(j) => j.id).sort().join(" ")}"
+  stick top = best_of(grouped_by(orders, "who"))
+  exhale "most from ${titled(top.name)}: ${money(top.sum)} of ${money(total_of(orders, "price"))}"
+  stick s = spread(orders.map(pack(o) => o.price))
+  exhale "prices ${money(s.least)} to ${money(s.most)}, mean ${money(s.mean)}, sd ${money(s.sd)}"
+  stick jobs = benches.map(pack(b) => b.jobs).flatten()
+  for o in orders.slice(0, 3) { exhale letter(o, jobs.find(pack(j) => j.id == o.id)) }
+  for e in counted(orders.map(pack(o) => o.who.split(" ")[0])).slice(0, 4) { exhale "${right(e[1], 3)} ${e[0]}" }
+  exhale json.stringify(orders[1]).len() > 50
+}
+main()
