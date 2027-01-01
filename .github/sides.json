@@ -1,21 +1,9 @@
 [
-  {
-    "name": "rel5",
-    "repository": "cig-script",
-    "commit": "04660ec3c0603ac7f1a970d6654c95a8bfd3820a",
-    "bins": "cig",
-    "trained": true,
-    "layouts": {
-      "plain": [],
-      "never": [
-        "-Cllvm-args=-enable-split-machine-functions",
-        "-Cllvm-args=-mfs-psi-cutoff=0"
-      ],
-      "rare": [
-        "-Cllvm-args=-enable-split-machine-functions"
-      ]
-    },
-    "compiler": "fc03dd3bb5e99b588c7be1354217b636a0c11afb",
-    "compiler_for": "both"
-  }
+    {
+        "name": "cf-never",
+        "repository": "cig-compile",
+        "commit": "890ae39723af3e23fcf8a46f811a83995a89efd0",
+        "bins": "cigcompile cig-cherry",
+        "trained": true
+    }
 ]
