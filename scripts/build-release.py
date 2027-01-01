@@ -12,7 +12,7 @@ leaves its own. In between it
 2. trains it: that cig runs the repository's scripts, each on every machine the VM
    has, and starts many times;
 3. builds cig from those counts, on Linux with what a start runs in front of the rest
-   (scripts/start_first.py);
+   (scripts/start_first.py), and what the training never ran apart from it;
 4. holds the result to the expected output of every program of bench/compute.
 
 CIG_COMPILER is a cigcompile that makes programs for this very cig. With one the scripts train
@@ -66,6 +66,11 @@ FIXED = ["aarch64-unknown-linux-musl"]
 # Targets whose linker is told what a start runs: scripts/start_first.py looks at it, which takes
 # Linux and a machine that can run the target.
 ORDERED = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
+
+# And there what the training never ran is split off each function, into a section of its own. Without
+# the second flag LLVM goes by a percentile of all counts: what each start runs once is nothing
+# beside the VM's loop, so it was split off and ran all the same.
+SPLIT = ["-Cllvm-args=-enable-split-machine-functions", "-Cllvm-args=-mfs-psi-cutoff=0"]
 
 # Built without a profile, and why. Try each again when rust-toolchain.toml moves.
 PLAIN = {
@@ -142,7 +147,7 @@ class Home:
         kept = {k: v for k, v in os.environ.items() if not k.startswith(others)}
         own = dict.fromkeys(("HOME", "USERPROFILE", "TMPDIR"), self.dir)
         # No native code and no other process: each script runs as this cig runs it.
-        cig_env = {"CIG_SEAL_KEY": "file", "CIG_REPORTS": "never", "CIG_DOCTOR": "0", "CIG_WARM": "off"}
+        cig_env = {"CIG_SEAL_KEY": "file", "CIG_DOCTOR": "0", "CIG_WARM": "off"}
         self.env = {**kept, **own, **cig_env, "NO_COLOR": "1", **dict(more)}
 
     def __enter__(self):
@@ -303,7 +308,9 @@ def main():
     # Each run is told where its counts go. The folder is for one that is not.
     generate = f"-Cprofile-generate={counts.folder.as_posix()}"
     train(build(target, folder / "counting", [generate, "--cfg=cig_counts_itself"]), counts)
-    cig = build(target, folder, [f"-Cprofile-use={counts.profile().as_posix()}"], ordered=target in ORDERED)
+    ordered = target in ORDERED
+    flags = [f"-Cprofile-use={counts.profile().as_posix()}", *(SPLIT if ordered else [])]
+    cig = build(target, folder, flags, ordered=ordered)
     check(cig)
     if target in ORDERED:
         together(cig)

@@ -64,10 +64,10 @@ TRAINING = [
 ]
 CHANGES = re.compile(r"\b(burn|shell|fs\.(write|append|mkdir|rm|cp|mv)|net|http|cmd)\b")
 
-# What a program is given in every other run: arguments, and a setting. People do that, and the
-# scripts here ask for neither.
+# What a program is given in every other run: arguments, and as many steps as it wants. People do
+# that, and the scripts here ask for neither.
 GIVEN = ("7", "two words")
-SET = {"CIG_MAX_STEPS": "1000000000"}
+SET = {"CIG_MAX_STEPS": "0"}
 
 # A script of the everyday kind, for what a start runs beyond a greeting's.
 EVERYDAY = """\
@@ -379,6 +379,15 @@ def most_first(runs):
     return sorted(who, key=lambda f: (-len(who[f]), who[f], place[f]))
 
 
+def halves(program, order):
+    """What is split off the functions in `order`, in the same order. Where somebody was seen in such
+    a half it's in `order` by itself. But another program comes to blocks that nobody was seen in, and
+    most of those belong to what most programs call. Anywhere else each would bring a piece of its own."""
+    half = {name: f for f in program.cold for name in program.names[f]}
+    names = [f"{name}.cold" for f in dict.fromkeys(order) for name in program.names.get(f, ())]
+    return [half[name] for name in names if name in half]
+
+
 class Starts:
     """Starts of `cig` in a home of their own, and the functions they come to."""
 
@@ -435,7 +444,8 @@ class Starts:
         (self.dir / "start").write_bytes(compiled(self.cig, version, hello.read_bytes(), module))
         (self.dir / "start").chmod(0o755)
         order += self.of(program=Program(self.dir / "start"))
-        order += self.by_machine_code() + self.first_runs()
+        order += self.by_machine_code()
+        order += halves(self.program, order) + self.first_runs()
         order += self.of("run", self.script("everyday", EVERYDAY))
         order += self.of("run", self.script("wrong", "exhale [1, 2][5]\n"), code=1)
         order += self.of("run", self.script("no-script", "roll = 3\n"), code=2)
