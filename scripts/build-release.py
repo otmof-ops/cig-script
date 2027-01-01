@@ -35,6 +35,7 @@ import sys
 import tempfile
 import time
 
+import pack_cold
 import pack_names
 import start_first
 
@@ -89,9 +90,9 @@ def fail(text):
     sys.exit(f"build-release: {text}")
 
 
-def build(target, folder, flags, ordered=False):
+def build(target, folder, flags, ordered=False, idle=None):
     """cig for `target` with rustc's `flags` beside the ones of .cargo/config.toml, and with what a
-    start runs in front, where it is `ordered`."""
+    start runs in front, where it is `ordered`, and apart from it what the file `idle` names."""
     env = {k: v for k, v in os.environ.items() if k not in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS")}
     # The C in it (zstd) neither counts nor is built from the counts. Where the C compiler is
     # a clang, its build hands it rustc's profile flags. That clang is another one than rustc's
@@ -106,6 +107,8 @@ def build(target, folder, flags, ordered=False):
     if ordered:
         if COMPILER:
             env["START_FIRST_COMPILER"] = COMPILER
+        if idle:
+            env["START_FIRST_IDLE"] = str(idle)
         env["START_FIRST_CC"] = env.get(name, "cc")
         env[name] = str(ROOT / "scripts" / "start_first.py")
     start = time.time()
@@ -208,6 +211,9 @@ class Counts:
         profile = self.folder / "cig.profdata"
         never = UNTRAINED_BY_PROGRAMS if self.programs else UNTRAINED
         subprocess.run([self.tool, "merge", f"--no-function={never}", "-o", profile, self.whole], check=True)
+        # And what may be packed: what was counted and never ran, but for those.
+        self.idle = self.folder / "idle.txt"
+        self.idle.write_text("\n".join(pack_cold.idle(self.tool, self.whole, never)) + "\n", encoding="utf-8")
         return profile
 
 
@@ -229,8 +235,9 @@ def train(cig, counts):
         hello.write_text('exhale "hello"\n', encoding="utf-8", newline="\n")
         for _ in range(STARTS):
             counts.of(home, "run", hello)
-        for args in (["--version"], ["--help"], ["run", "--help"], ["fmt", "--check", hello], ["runs"]):
-            counts.of(home, *args)
+        for args in ([*args] for args, _ in start_first.COMMANDS):
+            counts.of(home, *(hello if a is start_first.SCRIPT else a for a in args))
+        counts.of(home, "run", "--help")
     if COMPILER and os.environ.get("CIG_COMPILER_FOR") != "order":
         programs(cig, counts)
     say(f"trained on {ran} scripts, {counts.runs} runs, {counts.programs} of them programs, in {time.time() - start:.0f} s")
@@ -329,11 +336,13 @@ def main():
     train(build(target, folder / "counting", [generate, "--cfg=cig_counts_itself"]), counts)
     ordered = target in ORDERED
     flags = [f"-Cprofile-use={counts.profile().as_posix()}", *(SPLIT if ordered else [])]
-    cig = build(target, folder, flags, ordered=ordered)
+    cig = build(target, folder, flags, ordered=ordered, idle=counts.idle)
     check(cig)
     if ordered:
         together(cig)
         say(pack_names.pack(cig, ROOT))
+        say(pack_cold.pack(cig))
+        check(cig)
         crashes(cig)
 
 

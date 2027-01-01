@@ -32,15 +32,68 @@
 //! one names the library it needs, and goes on at once. (cargo doesn't tell a `build.rs`
 //! which of the two is built.)
 //!
-//! A binary has them by one line at its root, [`begins_at_once!`](crate::begins_at_once).
+//! # What was made right can't be written any more
+//!
+//! Most of those pointers are constants: tables of functions, and addresses of texts. A program says
+//! in its headers which part of it that is, to be read and no more to be written once the addresses
+//! are right (RELRO). For a dynamic program the loader sees to it. A static one on musl has nobody, so
+//! up to 1.26.0 those 277 KB of cig could be written as long as it ran. Now [`closes`] is the first
+//! function that the C library calls, on x86-64 and on 64-bit ARM, and takes the right away.
+//!
+//! A binary has all of this by one line at its root, [`begins_at_once!`](crate::begins_at_once).
 //! Its `build.rs` names them to the linker, and asks for the packed table:
 //! `-Wl,--entry=cig_entry` and `-Wl,-z,pack-relative-relocs`.
 
-/// The first instructions of a static binary on x86-64 ([`mod@crate::begin`]), and nothing on any
-/// other target.
+/// What of this program has had its addresses added can't be written from here on, as its headers ask.
+/// Where a system refuses, the program goes on as it is.
+///
+/// # Safety
+/// Once, when the addresses are right, and before anybody else runs.
+#[cfg(all(target_os = "linux", target_env = "musl", target_pointer_width = "64"))]
+#[doc(hidden)]
+pub unsafe extern "C" fn closes() {
+    extern "C" {
+        static __ehdr_start: libc::Elf64_Ehdr;
+    }
+    // SAFETY: the program's own headers, which the linker has at this name and which are in memory
+    // with the first part of it. Nobody writes what they say is not to be written.
+    unsafe {
+        let program = core::ptr::addr_of!(__ehdr_start);
+        let first = program.cast::<u8>().add((*program).e_phoff as usize);
+        let parts = core::slice::from_raw_parts(
+            first.cast::<libc::Elf64_Phdr>(),
+            usize::from((*program).e_phnum),
+        );
+        // Where the file begins in memory, and where the headers say it does.
+        let said = |p: &&libc::Elf64_Phdr| p.p_type == libc::PT_LOAD && p.p_offset == 0;
+        let Some(said) = parts.iter().find(said) else {
+            return;
+        };
+        let moved = (program as usize).wrapping_sub(said.p_vaddr as usize);
+        let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
+        for part in parts.iter().filter(|p| p.p_type == libc::PT_GNU_RELRO) {
+            let from = moved.wrapping_add(part.p_vaddr as usize);
+            let end = (from + part.p_memsz as usize) & !(page - 1);
+            let from = from & !(page - 1);
+            if from < end {
+                libc::mprotect(from as *mut libc::c_void, end - from, libc::PROT_READ);
+            }
+        }
+    }
+}
+
+/// The first instructions of a static binary on x86-64 ([`mod@crate::begin`]), what closes the part
+/// that they made right, there and on 64-bit ARM, and nothing on any other target.
 #[macro_export]
 macro_rules! begins_at_once {
     () => {
+        #[cfg(all(target_os = "linux", target_env = "musl", target_pointer_width = "64"))]
+        const _: () = {
+            // The C library calls what stands here before `main`, in the order of their numbers.
+            #[used]
+            #[link_section = ".init_array.00098"]
+            static CLOSES: unsafe extern "C" fn() = $crate::begin::closes;
+        };
         #[cfg(all(target_os = "linux", target_env = "musl", target_arch = "x86_64"))]
         core::arch::global_asm!(
             ".globl cig_entry",

@@ -442,6 +442,14 @@ name = "cig-cherry-stand-in"
 version = "0.0.0"
 
 [[package]]
+name = "cig-cold"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "zstd-sys",
+]
+
+[[package]]
 name = "cig-copy"
 version = "0.1.0"
 
@@ -501,6 +509,7 @@ dependencies = [
  "chacha20poly1305",
  "chrono",
  "cig-bytecode",
+ "cig-cold",
  "cig-copy",
  "cig-heap",
  "cig-native",
