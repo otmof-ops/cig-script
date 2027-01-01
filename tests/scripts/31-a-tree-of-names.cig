@@ -1,0 +1,102 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# A tree that keeps names in order: what is put in, looked up, taken out, and visited.
+
+pull node(key, value) { snuff {key: key, value: value, left: null, right: null, high: 1} }
+pull high(n) {
+  if n == null { snuff 0 }
+  snuff n.high
+}
+pull measured(n) {
+  n.high = math.max(high(n.left), high(n.right)) + 1
+  snuff n
+}
+pull turned_right(n) {
+  stick l = n.left
+  n.left = l.right
+  l.right = measured(n)
+  snuff measured(l)
+}
+pull turned_left(n) {
+  stick r = n.right
+  n.right = r.left
+  r.left = measured(n)
+  snuff measured(r)
+}
+pull level(n) {
+  measured(n)
+  stick lean = high(n.left) - high(n.right)
+  if lean > 1 {
+    if high(n.left.left) < high(n.left.right) { n.left = turned_left(n.left) }
+    snuff turned_right(n)
+  }
+  if lean < -1 {
+    if high(n.right.right) < high(n.right.left) { n.right = turned_right(n.right) }
+    snuff turned_left(n)
+  }
+  snuff n
+}
+pull put(n, key, value) {
+  if n == null { snuff node(key, value) }
+  if key < n.key { n.left = put(n.left, key, value) } else if key > n.key { n.right = put(n.right, key, value) } else {
+    n.value = value
+    snuff n
+  }
+  snuff level(n)
+}
+pull found(n, key) {
+  roll here = n
+  while here != null {
+    if key == here.key { snuff here.value }
+    if key < here.key { here = here.left } else { here = here.right }
+  }
+  snuff null
+}
+pull without(n, key) {
+  if n == null { cough {message: "no ${key} in the tree", code: "unknown"} }
+  if key < n.key { n.left = without(n.left, key) } else if key > n.key { n.right = without(n.right, key) } else {
+    if n.left == null { snuff n.right }
+    if n.right == null { snuff n.left }
+    roll next = n.right
+    while next.left != null { next = next.left }
+    n.key = next.key
+    n.value = next.value
+    n.right = without(n.right, next.key)
+  }
+  snuff level(n)
+}
+pull visit(n, f) {
+  if n == null { snuff 0 }
+  stick before = visit(n.left, f)
+  f(n.key, n.value)
+  snuff before + 1 + visit(n.right, f)
+}
+pull drawn(n, deep) {
+  if n == null { snuff [] }
+  snuff drawn(n.right, deep + 1) + ["${"   ".repeat(deep)}${n.key}"] + drawn(n.left, deep + 1)
+}
+
+roll tree = null
+for name in "mia leo zoe ada ben ivy kai eli sam noa uma tom".split(" ") { tree = put(tree, name, name.len() + name.count("a")) }
+for line in drawn(tree, 0) { exhale line }
+roll names = []
+exhale visit(tree, pack(k, v) { names.push("${k}:${v}") }), names.join(" "), tree.high
+for name in ["mia", "ada", "tom"] { tree = without(tree, name) }
+try { tree = without(tree, "bob") } ashtray e { exhale e.message, e.code }
+names = []
+visit(tree, pack(k, v) { names.push(k) })
+exhale names, found(tree, "ivy"), found(tree, "mia")
+
+roll numbers = null
+for i in 0..500 { numbers = put(numbers, (i * 7919) % 1009, i) }
+roll last = -1
+roll in_order = true
+roll sum = 0
+stick n = visit(numbers, pack(k, v) {
+  if k <= last { in_order = false }
+  last = k
+  sum += v
+})
+exhale n, numbers.high, in_order, sum
+for i in 0..250 { numbers = without(numbers, (i * 7919) % 1009) }
+exhale visit(numbers, pack(k, v) => null), numbers.high, found(numbers, (300 * 7919) % 1009), found(numbers, 0)

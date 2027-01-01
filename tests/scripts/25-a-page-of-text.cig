@@ -1,0 +1,115 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# A page: paragraphs broken into lines, set to both edges, with headings, a list and a table.
+
+stick source = [
+  "= A short walk",
+  "The old harbor lies an hour from the station, and nobody who has the time should take the bus. Behind the last houses the path goes down through the pines.",
+  "",
+  "* bring water",
+  "* the kiosk closes at five, earlier when it rains and nobody comes",
+  "* dogs are welcome",
+  "",
+  "= What it costs",
+  "| thing | price | note |",
+  "| ferry | 4.50 | both ways |",
+  "| museum | 12 | under 18: free |",
+  "| ice | 2.25 | two scoops |",
+  "",
+  "Prices are those of last summer. They may have changed since, as everything does, but not by much.",
+].join("\n")
+
+pull broken(words, width) {
+  roll lines = []
+  roll line = []
+  roll long = 0
+  for w in words {
+    if long + line.len() + w.len() > width and line.len() > 0 {
+      lines.push(line)
+      line = []
+      long = 0
+    }
+    line.push(w)
+    long += w.len()
+  }
+  if line.len() > 0 { lines.push(line) }
+  snuff lines
+}
+pull set_to_both(words, width) {
+  if words.len() == 1 { snuff words[0] }
+  stick blanks = width - words.map(pack(w) => w.len()).sum()
+  stick gaps = words.len() - 1
+  stick least = math.floor(blanks / gaps)
+  roll more = blanks - least * gaps
+  roll out = words[0]
+  for w in words.slice(1) {
+    out += " ".repeat(least)
+    if more > 0 {
+      out += " "
+      more -= 1
+    }
+    out += w
+  }
+  snuff out
+}
+pull paragraph(text, width) {
+  stick lines = broken(text.split(), width)
+  roll out = []
+  for i in 0..lines.len() {
+    if i == lines.len() - 1 { out.push(lines[i].join(" ")) } else { out.push(set_to_both(lines[i], width)) }
+  }
+  snuff out
+}
+pull table(rows, width) {
+  stick cells = rows.map(pack(r) => r.slice(1, r.len() - 1).split("|").map(pack(c) => c.trim()))
+  roll wide = [0].repeat(cells[0].len())
+  for row in cells {
+    for i in 0..row.len() { wide[i] = math.max(wide[i], row[i].len()) }
+  }
+  roll out = []
+  for n in 0..cells.len() {
+    roll line = []
+    for i in 0..cells[n].len() {
+      stick c = cells[n][i]
+      if n > 0 and text.matches(c, '^[0-9.]+$') { line.push(c.pad_left(wide[i])) } else { line.push(c.pad_right(wide[i])) }
+    }
+    out.push("  " + line.join("  ").trim_end())
+    if n == 0 { out.push("  " + "-".repeat(wide.sum() + 2 * (wide.len() - 1))) }
+  }
+  snuff out
+}
+
+pull page(source, width) {
+  roll out = []
+  for part in source.split("\n\n") {
+    stick lines = part.lines()
+    roll plain = []
+    roll rows = []
+    for l in lines {
+      if l.starts_with("= ") {
+        stick title = l.slice(2).upper()
+        out.push(" ".repeat(math.floor((width - title.len()) / 2)) + title)
+      } else if l.starts_with("* ") {
+        stick item = paragraph(l.slice(2), width - 4)
+        for i in 0..item.len() { out.push(["    ", "  - "][int(i == 0)] + item[i]) }
+      } else if l.starts_with("|") {
+        rows.push(l)
+      } else {
+        plain.push(l)
+      }
+    }
+    if rows.len() > 0 { out.extend(table(rows, width)) }
+    if plain.len() > 0 { out.extend(paragraph(plain.join(" "), width)) }
+    out.push("")
+  }
+  snuff out
+}
+
+for l in page(source, 48) { exhale l }
+roll letters = 0
+for width in [24, 30, 36, 60, 72] {
+  stick lines = page(source, width)
+  letters += lines.join("").len()
+  exhale "${width}: ${lines.len()} lines, the longest ${lines.map(pack(l) => l.len()).max()}"
+}
+exhale letters

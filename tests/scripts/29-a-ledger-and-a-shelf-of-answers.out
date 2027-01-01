@@ -1,0 +1,15 @@
+entry 1
+entry 2
+no: bob has -49.50, not 1.00 (funds) 50
+no: no account cid (unknown)
+no: ann is taken (taken)
+no: nothing is open (closed)
+no: 0.05 came from nowhere (sum)
+no: one at a time (open)
+ann 637.16
+bob -47.87
+shop 636.21
+122550 90 null
+4 places: 49 of 300 were there, 4954, ["41", "19", "40", "22"]
+16 places: 214 of 300 were there, 4954, ["21", "33", "6", "1"]
+64 places: 279 of 300 were there, 4954, ["32", "34", "38", "3"]

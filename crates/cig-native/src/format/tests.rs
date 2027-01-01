@@ -219,7 +219,7 @@ fn the_layout_is_the_documents_byte_for_byte() {
         b"CIGNATV1",
         &[4, 0, 0, 0],
         &[1, 0, 0, 0],
-        &[21, 0, 0, 0],
+        &[22, 0, 0, 0],
         &[3, 0, 0, 0],
         &[1, 0, 0, 0],
         &[1, 0, 0, 0],
@@ -241,7 +241,7 @@ fn the_layout_is_the_documents_byte_for_byte() {
 #[test]
 fn the_constants_are_the_layouts() {
     assert_eq!(&MAGIC, b"CIGNATV1");
-    assert_eq!((VERSION, INTERFACE), (4, 21));
+    assert_eq!((VERSION, INTERFACE), (4, 22));
     let rows = (ENTRY_LEN, SITE_LEN, BODY_LEN, PLACED_LEN);
     assert_eq!(rows, (24, 24, 24, 16));
     assert_eq!((RESUME_LEN, FOOTER_LEN), (4, 80));
@@ -1433,6 +1433,42 @@ fn a_call_in_place_is_inside_of_none_or_of_one_before_it() {
         }
         .to_string(),
         "call 1 of body 4 is inside of call 7, which is none before it"
+    );
+}
+
+/// Behind the calls of a body are the registers of theirs that have a function which nobody has
+/// made. Each names one of the calls, and no call comes behind such a row.
+#[test]
+fn a_register_with_a_function_that_nobody_made_is_of_one_of_the_calls() {
+    let with = |rows: &[Placed]| {
+        let mut s = sample_with_bodies();
+        s.bodies[0].calls.extend(rows);
+        s
+    };
+    let calls = sample_with_bodies().bodies[0].calls.len();
+    let late = |of: usize| placed(Placed::LATE | of as u32, 3);
+    // One that is of no call is of the body's own function.
+    let whole = with(&[late(0), late(1), late(calls), late(1)]);
+    let bytes = whole.to_bytes().expect("written");
+    let read = Section::parse(&bytes).expect("it reads");
+    assert_eq!(read.bodies[0].calls, whole.bodies[0].calls);
+    for (rows, wrong) in [(vec![late(calls + 1)], 0), (vec![late(1), placed(1, 4)], 1)] {
+        let refused = FormatError::CallWithinNone {
+            at: 0,
+            call: calls + wrong,
+            within: rows[wrong].within,
+        };
+        assert_eq!(with(&rows).to_bytes(), Err(refused));
+    }
+    let within = Placed::LATE | 7;
+    assert_eq!(
+        FormatError::CallWithinNone {
+            at: 4,
+            call: 2,
+            within
+        }
+        .to_string(),
+        "row 3 of body 4 is of a register of call 7, which is none of the calls before it"
     );
 }
 

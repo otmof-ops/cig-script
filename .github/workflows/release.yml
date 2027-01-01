@@ -202,8 +202,25 @@ jobs:
             done
             sleep $((i * 15))
           done
-      # Built once to count what it runs, trained on the repository's scripts, built again from the
-      # counts, and held to the programs of bench/compute (docs/decisions/0014).
+      # Programs of machine code train it too, and a compiler has to make them for this very cig. The
+      # main of cig-compile does wherever a release can be cut: the two speak one interface then, and the
+      # build stops where they don't. It makes nothing that goes into the asset.
+      - name: a cigcompile for this cig
+        if: matrix.tool == 'cargo' && matrix.target != 'aarch64-pc-windows-msvc'
+        shell: bash
+        run: |
+          set -euo pipefail
+          at="$RUNNER_TEMP/cig-compile"
+          git clone --quiet --depth 1 https://github.com/otmof-ops/cig-compile "$at"
+          cd "$at"
+          echo "cig-compile $(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
+          cargo build --release --locked --bin cigcompile
+          made="$at/target/release/cigcompile${{ matrix.ext }}"
+          if command -v cygpath > /dev/null; then made="$(cygpath -w "$made")"; fi
+          echo "CIG_COMPILER=$made" >> "$GITHUB_ENV"
+      # Built once to count what it runs, trained on the repository's scripts and on programs made of
+      # them, built again from the counts, and held to the programs of bench/compute
+      # (docs/decisions/0014).
       - name: build it from a profile of what it runs
         if: matrix.tool == 'cargo'
         shell: bash
