@@ -22,7 +22,9 @@ bench/compute come to, those first that most of them do.
 Linux, on x86-64 and 64-bit ARM, with GNU's linker or LLVM's.
 """
 
+import bisect
 import collections
+import contextlib
 import ctypes
 import hashlib
 import json
@@ -37,12 +39,30 @@ import subprocess
 import sys
 import tempfile
 
-# In how many pieces of 64 KB the code of a start may lie in the end. It is 12; far above that
-# the linker did not take the order.
+# In how many pieces of 64 KB the code of a start may lie in the end, and that of a compiled
+# program of bench/compute. They are 12 and some 20; far above that the linker did not take the
+# order.
 PIECES = 20
+PROGRAM_PIECES = 34
 
-# The programs that tell what a longer run comes to.
-PROGRAMS = pathlib.Path(__file__).resolve().parent.parent / "bench" / "compute"
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+# What a release is trained on (build-release.py), and what tells which functions runs come to:
+# every script of these folders that changes nothing. What is not run here is compiled for size
+# and moved out of the way, an arm of the VM's loop too: trained without a loop over floats, cig
+# ran one 15% slower than a plain build. So an instruction, or a kind of value it works on, that
+# no script here has needs one. And a function that none comes to lies somewhere by itself, and
+# brings its 64 KB in where it's needed.
+TRAINING = [
+    "bench/compute",
+    "bench/micro",
+    "docs/research/data/calls/programs",
+    "tests/corpus",
+    "tests/scripts",
+    "tests/steps",
+    "tests/walker",
+]
+CHANGES = re.compile(r"\b(burn|shell|fs\.(write|append|mkdir|rm|cp|mv)|net|http|cmd)\b")
 
 # A script of the everyday kind, for what a start runs beyond a greeting's.
 EVERYDAY = """\
@@ -75,8 +95,34 @@ exhale names.map(pack(x) => x + "!").filter(pack(x) => len(x) > 3)
 exhale json.stringify(seen)
 """
 
+# One that changes things, in the folder that it's started in, and leaves nothing there. Scripts of
+# the folders above that do are left out, since nobody knows where.
+CHANGING = """\
+stick rows = [{name: "ann", n: 3}, {name: "bob", n: 12}, {name: "cid", n: 7}]
+burn {
+  fs.mkdir("notes/old")
+  fs.write_text("notes/a.txt", "one\\ntwo\\n")
+  fs.append_text("notes/a.txt", "three\\n")
+  fs.cp("notes/a.txt", "notes/b.txt")
+  fs.mv("notes/b.txt", "notes/old/b.txt")
+  csv.write("notes/rows.csv", rows, {header: true})
+  json.save("notes/rows.json", {rows: rows, when: time.now_iso()})
+}
+stick read = csv.read("notes/rows.csv", {header: true})
+exhale fs.read_lines("notes/a.txt").len(), read.map(pack(r) => int(r.n)).sum(), fs.list("notes").len()
+exhale json.load("notes/rows.json").rows.len(), fs.size("notes/a.txt"), hash.sha256_file("notes/old/b.txt")
+burn {
+  if cig.os() == "windows" {
+    exhale proc.text("cmd", ["/c", "echo done"]).trim()
+  } else {
+    exhale proc.text("echo", ["done"]).trim()
+  }
+  fs.rm("notes")
+}
+"""
+
 # What `ptrace` is asked for, and the events it is told to stop at (linux/ptrace.h).
-TRACEME, CONT, GETREGS, SETREGS, SETOPTIONS, GETEVENTMSG, GETREGSET = 0, 7, 12, 13, 0x4200, 0x4201, 0x4204
+TRACEME, CONT, GETREGS, SETREGS, SETOPTIONS, GETREGSET = 0, 7, 12, 13, 0x4200, 0x4204
 FORK, VFORK, CLONE, EXEC, EXITKILL = 1, 2, 3, 4, 1 << 20
 WALL = 0x40000000  # `waitpid` for threads too
 ARM = platform.machine() == "aarch64"
@@ -142,23 +188,42 @@ class Program(Elf):
         self.code = [s[3:6] for s in self.sections if s[1] == 1 and s[2] & 4]
         self.names, self.length = {}, {}
         for name, kind, section, address, length in self.symbols:
-            if kind == 2 and 0 < section < len(self.sections) and self.sections[section][2] & 4:
-                self.names.setdefault(address, []).append(self.text(name))
-                self.length[address] = max(length, self.length.get(address, 0))
+            if kind in (0, 2) and 0 < section < len(self.sections) and self.sections[section][2] & 4:
+                name = self.text(name)
+                # LLVM gives the symbol of what it splits off no type.
+                if kind == 2 or name.endswith(".cold"):
+                    self.names.setdefault(address, []).append(name)
+                    self.length[address] = max(length, self.length.get(address, 0))
+        # What a compiler has split off a function, since its profile says that it isn't run. It's
+        # jumped into, and at any place.
+        self.cold = sorted(f for f, names in self.names.items() if any(n.endswith(".cold") for n in names))
 
     def planted(self):
-        """The code with a breakpoint on each function: address and bytes of each section."""
+        """The code with a breakpoint on each function, and over the whole of what is split off one:
+        address and bytes of each section."""
+        cold = set(self.cold)
         for start, at, length in self.code:
             code = bytearray(self.data[at : at + length])
             for f in self.names:
                 if start <= f < start + length:
-                    code[f - start : f - start + len(STOP)] = STOP
+                    stops = STOP * max(1, self.length[f] // len(STOP) if f in cold else 1)
+                    code[f - start : f - start + len(stops)] = stops
             yield start, bytes(code)
 
-    def first_come(self, args, cwd, env):
+    def stood_at(self, address):
+        """The function that the breakpoint at `address` is for, and how many bytes of it there are
+        to put back. `None` if there is none."""
+        if address in self.names and address not in self.cold:
+            return address, len(STOP)
+        n = bisect.bisect_right(self.cold, address)
+        f = self.cold[n - 1] if n else address
+        return (f, max(len(STOP), self.length[f])) if n and address < f + max(1, self.length[f]) else None
+
+    def first_come(self, args, cwd, env, by=None):
         """The addresses of the functions that a run with `args` comes to, in the order it first
         does, and its exit code. The threads and processes it starts are followed, and those that
-        run this program are planted too."""
+        run this program are planted too. With `by` it's that program that is run, and this one
+        is watched wherever it's started."""
 
         def late(*_):
             fail(f"{' '.join(map(str, [self.path, *args]))} did not end in {LIMIT} seconds")
@@ -167,12 +232,12 @@ class Program(Elf):
         before = signal.signal(signal.SIGALRM, late)
         signal.alarm(LIMIT)
         try:
-            return self.followed(args, cwd, env)
+            return self.followed(args, cwd, env, str(by or self.path))
         finally:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, before)
 
-    def followed(self, args, cwd, env):
+    def followed(self, args, cwd, env, by):
         first = os.fork()
         if first == 0:
             try:
@@ -181,12 +246,12 @@ class Program(Elf):
                     os.dup2(nothing, stream)
                 os.chdir(cwd)
                 ptrace(TRACEME, 0)
-                os.execve(self.path, [self.path, *map(str, args)], env)
+                os.execve(by, [by, *map(str, args)], env)
             finally:
                 os._exit(127)
         os.waitpid(first, 0)
         ptrace(SETOPTIONS, first, 0, EXITKILL | sum(1 << event for event in (FORK, VFORK, CLONE, EXEC)))
-        processes, early, order, code = {first: Process(first, self)}, set(), {}, None
+        processes, order, code = {first: Process(first, self)}, {}, None
         ptrace(CONT, first)
         while True:
             try:
@@ -197,29 +262,28 @@ class Program(Elf):
                 if pid == first:
                     code = os.waitstatus_to_exitcode(how)
                 continue
-            if pid not in processes:
-                # It is new, and what its maker says of it is still to come: it waits.
-                early.add(pid)
-                continue
             event, sent = how >> 16, os.WSTOPSIG(how)
-            if event in (FORK, VFORK, CLONE):
-                new = ctypes.c_ulong()
-                ptrace(GETEVENTMSG, pid, 0, ctypes.addressof(new))
-                # Its memory is this one's, or a copy of it with the breakpoints it had.
-                own = processes[pid].copied(new.value) if event == FORK else processes[pid]
-                processes[new.value] = own
-                if new.value in early:
-                    early.remove(new.value)
-                    ptrace(CONT, new.value)
-            elif event == EXEC:
-                processes[pid] = Process(pid, self)
-            elif sent == signal.SIGTRAP:
-                order.setdefault(processes[pid].met(pid, self))
-            try:
-                # A new thread begins with a stop that is no signal of the program's.
+            # One that stands can be killed all the same, and is gone when it's asked.
+            with contextlib.suppress(ProcessLookupError, FileNotFoundError, PermissionError):
+                if pid not in processes:
+                    # A new one. Who made it may have ended by now and can't be asked. A thread has
+                    # its process's memory. A process has a copy of its maker's, or the very same
+                    # until it runs something else, and is planted anew.
+                    of = thread_of(pid)
+                    processes[pid] = processes[of] if of in processes else Process(pid, self)
+                elif event == EXEC:
+                    processes[pid] = Process(pid, self)
+                elif sent == signal.SIGTRAP and not event:
+                    order.setdefault(processes[pid].met(pid, self))
+            with contextlib.suppress(ProcessLookupError):
+                # A new one begins with a stop that is no signal of the program's.
                 ptrace(CONT, pid, 0, 0 if sent in (signal.SIGTRAP, signal.SIGSTOP) else sent)
-            except ProcessLookupError:
-                pass
+
+
+def thread_of(pid):
+    """The process that `pid` is a thread of: itself, if it's one."""
+    with open(f"/proc/{pid}/status") as status:
+        return next(int(line.split()[1]) for line in status if line.startswith("Tgid:"))
 
 
 class Process:
@@ -238,14 +302,6 @@ class Process:
             for address, code in program.planted():
                 os.pwrite(self.memory, code, self.base + address)
 
-    def copied(self, pid):
-        """The same program in the memory of `pid`, which is a copy of this one."""
-        copy = object.__new__(Process)
-        copy.base = self.base
-        if copy.base is not None:
-            copy.memory = os.open(f"/proc/{pid}/mem", os.O_RDWR)
-        return copy
-
     def met(self, pid, program):
         """The function whose breakpoint `pid` stands at. It is taken out, and `pid` goes on there."""
         registers = (ctypes.c_uint64 * 34)()
@@ -257,12 +313,13 @@ class Process:
             # A process that met an `int3` stands behind it.
             ptrace(GETREGS, pid, 0, ctypes.addressof(registers))
             at = registers[16] = registers[16] - 1
-        address = at - (self.base or 0)
-        if self.base is None or address not in program.names:
+        stood = program.stood_at(at - self.base) if self.base is not None else None
+        if stood is None:
             fail(f"process {pid} stopped at {at:#x}, where no breakpoint was")
+        address, length = stood
         start, place, _ = next(c for c in program.code if c[0] <= address < c[0] + c[2])
         own = place + address - start
-        os.pwrite(self.memory, program.data[own : own + len(STOP)], at)
+        os.pwrite(self.memory, program.data[own : own + length], self.base + address)
         if not ARM:
             ptrace(SETREGS, pid, 0, ctypes.addressof(registers))
         return address
@@ -287,6 +344,32 @@ def compiled(cig, version, source, module):
     payload += table
     head = sha256(record + table).digest()
     return runtime + payload + struct.pack("<8sQIHH32s", b"CIGPROG2", len(payload), len(record), 2, 0, head)
+
+
+def training():
+    """The training set: each script with its text."""
+    for folder in TRAINING:
+        found = sorted((ROOT / folder).glob("*.cig"))
+        if not found:
+            fail(f"{folder} has no script: say in this file where they are now")
+        for path in found:
+            text = path.read_text(encoding="utf-8")
+            code = "\n".join(line for line in text.split("\n") if not line.lstrip().startswith("#"))
+            if not CHANGES.search(code):
+                yield path, text
+    for name, text in (("everyday.cig", EVERYDAY), ("changing.cig", CHANGING)):
+        yield pathlib.Path(name), text
+
+
+def most_first(runs):
+    """The functions that `runs` come to: first the ones that most of them do. Among those that as
+    many do, the ones that the same runs come to lie together, in the order they come in."""
+    who, place = collections.defaultdict(list), {}
+    for run, met in enumerate(runs):
+        for n, f in enumerate(met):
+            who[f].append(run)
+            place[f] = n
+    return sorted(who, key=lambda f: (-len(who[f]), who[f], place[f]))
 
 
 class Starts:
@@ -334,8 +417,9 @@ class Starts:
         return hello, self.of("run", hello)
 
     def all(self):
-        """The functions that starts come to: the plainest one's first, then what others add. Behind
-        them what programs come to beyond that."""
+        """The functions that starts come to: the plainest one's first. Behind them what compiled
+        programs come to beyond that, then what the first runs of scripts do, and last what only
+        other starts need."""
         hello, order = self.plainest()
         # The one module the tin has by now. Its own bytes come after what seals them.
         (kept,) = (self.dir / ".cigscript/tin/modules").glob("*/*")
@@ -344,31 +428,60 @@ class Starts:
         (self.dir / "start").write_bytes(compiled(self.cig, version, hello.read_bytes(), module))
         (self.dir / "start").chmod(0o755)
         order += self.of(program=Program(self.dir / "start"))
-        everyday = self.script("everyday", EVERYDAY)
-        order += self.of("run", everyday) + self.of("run", everyday)
+        order += self.by_machine_code() + self.first_runs()
+        order += self.of("run", self.script("everyday", EVERYDAY))
         order += self.of("run", self.script("wrong", "exhale [1, 2][5]\n"), code=1)
         order += self.of("run", self.script("no-script", "roll = 3\n"), code=2)
-        order += self.of("run", hello, CIGSCRIPT_HOME=str(self.dir / "elsewhere" / "cig"))
         for args in (["--version"], ["check", hello], ["runs"], ["--help"]):
             order += self.of(*args)
         shutil.rmtree(self.dir / ".cigscript")
-        order += self.of("run", hello) + self.shared()
+        order += self.of("run", hello)
         return list(dict.fromkeys(order))
 
-    def shared(self):
-        """The functions that programs come to: first the ones that most of them do, and among those
-        that as many do, the ones that come first in a run."""
-        runs = [self.of("run", program) for program in sorted(PROGRAMS.glob("*.cig"))]
-        if not runs:
-            fail(f"no program in {PROGRAMS}")
-        many = collections.Counter(f for met in runs for f in met)
-        place = {f: n for met in runs for n, f in enumerate(met)}
-        return sorted(many, key=lambda f: (-many[f], place[f]))
+    def by_machine_code(self):
+        """The functions that compiled programs come to, those first that most of them do. They lie
+        right behind a start's: a program runs nothing of what a check or the tree-walker needs.
+        START_FIRST_COMPILER is a cigcompile that makes programs for this cig. Without one there
+        are none."""
+        compiler = os.environ.get("START_FIRST_COMPILER")
+        runs = [met for _, met in self.programs(compiler, training())] if compiler else []
+        if compiler and len(runs) < 60:
+            fail(f"{compiler} makes {len(runs)} programs for this cig")
+        return most_first(runs)
+
+    def programs(self, compiler, scripts):
+        """Each of `scripts` that `compiler` takes as a program over this cig, and the functions that
+        it comes to."""
+        for path, text in scripts:
+            script, made = self.script("program", text), self.dir / "made"
+            args = [compiler, "build", script, "-o", made, "--runtime", self.cig]
+            how = {"env": self.env, "cwd": self.dir, "capture_output": True, "timeout": 300}
+            if subprocess.run([*map(str, args)], **how).returncode == 0:
+                program = Program(made)
+                yield program, self.ends(path.name, program=program)
+
+    def first_runs(self):
+        """The functions that the first runs of scripts come to, each in a home that never saw one,
+        those first that most of them do."""
+        runs = []
+        for n, (path, text) in enumerate(training()):
+            home = str(self.dir / "elsewhere" / str(n))
+            runs.append(self.ends(path.name, "run", self.script("first", text), CIGSCRIPT_HOME=home))
+            shutil.rmtree(home, ignore_errors=True)
+        return most_first(runs)
+
+    def ends(self, what, *args, program=None, **env):
+        """The functions of a run that comes to an end, be it one with an error."""
+        program = program or self.program
+        met, ended = program.first_come(args, self.dir, self.env | env)
+        if ended is None or not 0 <= ended < 64:
+            fail(f"{what} ended with {ended}")
+        return met
 
 
 def constants(path, functions):
     """The sections of constants in the object `path` that the functions in `functions` refer to,
-    and the ones that the tables they refer to point at."""
+    and the ones that the tables they refer to point at, in the order of the functions."""
     elf = Elf(path)
     names = elf.section_name
     # What each section refers to, by the relocations in it.
@@ -383,8 +496,11 @@ def constants(path, functions):
         return sorted(n for n in there if names[n].startswith(kind))
 
     plain = lambda name: re.sub(r"^\.text\.((unlikely|hot|startup)\.)?|\.\d+$", "", name)
-    code = [n for n in pointed if plain(names[n]) in functions]
-    found = to(code, ".rodata.") + to(to(code, ".data.rel.ro."), ".rodata.")
+    place = {name: n for n, name in enumerate(functions)}
+    code = sorted((n for n in pointed if plain(names[n]) in place), key=lambda n: place[plain(names[n])])
+    found = []
+    for n in code:
+        found += to([n], ".rodata.") + to(to([n], ".data.rel.ro."), ".rodata.")
     # What the linker merges (numbers, texts of C) is one section for the whole program.
     merged = (".rodata.cst", ".rodata.str")
     return [name for name in dict.fromkeys(names[n] for n in found) if not name.startswith(merged)]
@@ -401,9 +517,12 @@ def in_front(program, order, objects):
     for name in functions:
         # A section has its function's name. One that is hot, cold or for the start says so first.
         sections = [f".text.{kind}{name}" for kind in ("", "unlikely.", "hot.", "startup.")]
+        # The cold half of a function that was split has a name and a section of its own.
+        if name.endswith(".cold"):
+            sections = [f".text.split.{name.removesuffix('.cold')}"]
         copies = [f"{section}.[0-9]*" for section in sections if name in several]
         lines.append(" ".join(sections + copies))
-    texts = [name for path in objects for name in constants(path, set(functions))]
+    texts = [name for path in objects for name in constants(path, functions)]
     texts += [".rodata.cst*", ".rodata.str*"]
     script = ""
     # `.text` alone is assembly that nobody named: 3 KB in all. The constants begin on a page of
@@ -435,33 +554,58 @@ def runnable(path):
     return found
 
 
+def pieces(program, met):
+    """In how many pieces of 64 KB the functions `met` of `program` lie, how many they are, and
+    how large."""
+    length = program.length
+    there = {piece for f in met for piece in range(f >> 16, (f + max(length[f], 1) - 1 >> 16) + 1)}
+    return len(there), len(met), sum(length[f] for f in met)
+
+
 def together(cig):
     """In how many pieces of 64 KB the functions lie that the plainest start of `cig` runs, how
     many they are, and how large."""
     with Starts(cig) as starts:
         _, met = starts.plainest()
-        length = starts.program.length
-    pieces = {piece for f in met for piece in range(f >> 16, (f + max(length[f], 1) - 1 >> 16) + 1)}
-    return len(pieces), len(met), sum(length[f] for f in met)
+        return pieces(starts.program, met)
+
+
+def programs_together(cig, compiler):
+    """The same of compiled programs, made by `compiler` of bench/compute: of the one whose
+    functions lie in the most pieces."""
+    with Starts(cig) as starts:
+        of_bench = [(path, text) for path, text in training() if path.parent.name == "compute"]
+        return max(pieces(program, met) for program, met in starts.programs(compiler, of_bench))
+
+
+def link_twice(cc, args, watched):
+    """Links by the C compiler `cc` as `args` say, and then once more with the functions in front
+    that `watched` names of the program that came of it: it's given the program's path, and gives
+    it back as a `Program` with their addresses, in order."""
+    link = [cc, *args]
+    out = pathlib.Path(args[args.index("-o") + 1])
+    subprocess.run(link, check=True)
+    # GNU's linker keeps code in pages of its own on x86-64, and on ARM it does not.
+    apart = not runnable(out)
+    program, met = watched(out)
+    # The one object that is all of its Rust.
+    objects = [a for a in args if a.endswith(".rcgu.o")]
+    order = out.with_name(f"{out.name}.ld")
+    order.write_text(in_front(program, met, objects), encoding="utf-8")
+    subprocess.run([*link, f"-Wl,-T,{order}"], check=True)
+    if apart and runnable(out):
+        fail(f"{runnable(out)[0]} of {out} lies in pages that can be run, and only code did before")
+
+
+def starts_of(cig):
+    with Starts(cig) as starts:
+        return starts.program, starts.all()
 
 
 def main(args):
     if "-o" not in args:
         sys.exit(__doc__)
-    link = [os.environ.get("START_FIRST_CC", "cc"), *args]
-    out = pathlib.Path(args[args.index("-o") + 1])
-    subprocess.run(link, check=True)
-    # GNU's linker keeps code in pages of its own on x86-64, and on ARM it does not.
-    apart = not runnable(out)
-    with Starts(out) as starts:
-        # The one object that is all of cig's Rust.
-        objects = [a for a in args if a.endswith(".rcgu.o")]
-        script = in_front(starts.program, starts.all(), objects)
-    order = out.with_name(f"{out.name}.ld")
-    order.write_text(script, encoding="utf-8")
-    subprocess.run([*link, f"-Wl,-T,{order}"], check=True)
-    if apart and runnable(out):
-        fail(f"{runnable(out)[0]} of {out} lies in pages that can be run, and only code did before")
+    link_twice(os.environ.get("START_FIRST_CC", "cc"), args, starts_of)
 
 
 if __name__ == "__main__":

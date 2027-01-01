@@ -1,0 +1,40 @@
+shop on 127.0.0.1:9000, log in app.log
+shop on 127.0.0.1:81, log in shop.log
+shop on 127.0.0.1:9000, log in app.log
+could not be read: what is now? (usage)
+no: server.port is 70000, and has to be from 1 to 65535; server.tls.on is string, and has to be bool; paths is empty
+no: server.tls.on is string, and has to be bool; paths is empty
+no: server.port is 70000, and has to be from 1 to 65535; server.tls.on is string, and has to be bool; paths is empty
+could not be read: what is now? (usage)
+no: name is empty; server.host is missing; log.level is "loud", and has to be one of debug, info, warn, error; nobody knows colour
+no: name is empty; server.host is missing; log.level is "loud", and has to be one of debug, info, warn, error; nobody knows colour
+no: name is empty; server.host is missing; log.level is "loud", and has to be one of debug, info, warn, error; nobody knows colour
+could not be read: what is now? (usage)
+could not be read: json.parse: EOF while parsing a value (runtime)
+could not be read: json.parse: EOF while parsing a value (runtime)
+could not be read: json.parse: EOF while parsing a value (runtime)
+could not be read: json.parse: EOF while parsing a value (runtime)
+{
+  "name": "shop",
+  "server": {
+    "host": "127.0.0.1",
+    "port": 9000,
+    "tls": {
+      "on": false,
+      "cert": null
+    }
+  },
+  "limits": {
+    "requests": 100,
+    "seconds": 1.5
+  },
+  "paths": [
+    "/",
+    "/health"
+  ],
+  "log": {
+    "level": "debug",
+    "file": "logs/app.log"
+  }
+}
+8080 etc/app/settings.json gz b
