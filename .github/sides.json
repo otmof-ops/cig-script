@@ -1,15 +1,28 @@
 [
   {
-    "name": "rel6",
+    "name": "rel7",
     "repository": "cig-script",
     "commit": "68827827458d35a389d821426d557c2c369151bf",
     "bins": "cig",
     "trained": true,
     "layouts": {
-      "plain": [],
-      "never": [
+      "cold0": [
         "-Cllvm-args=-enable-split-machine-functions",
-        "-Cllvm-args=-mfs-psi-cutoff=0"
+        "-Cllvm-args=-mfs-psi-cutoff=0",
+        "-Cllvm-args=-inline-cold-callsite-threshold=0",
+        "-Cllvm-args=-inlinecold-threshold=0"
+      ],
+      "outline": [
+        "-Cllvm-args=-enable-split-machine-functions",
+        "-Cllvm-args=-mfs-psi-cutoff=0",
+        "-Cllvm-args=-enable-machine-outliner=optimistic-pgo"
+      ],
+      "both": [
+        "-Cllvm-args=-enable-split-machine-functions",
+        "-Cllvm-args=-mfs-psi-cutoff=0",
+        "-Cllvm-args=-inline-cold-callsite-threshold=0",
+        "-Cllvm-args=-inlinecold-threshold=0",
+        "-Cllvm-args=-enable-machine-outliner=optimistic-pgo"
       ]
     },
     "compiler": "fc03dd3bb5e99b588c7be1354217b636a0c11afb",
