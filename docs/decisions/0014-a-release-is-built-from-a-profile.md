@@ -89,7 +89,7 @@ What a compiled program costs by what the release knew of it: 49 programs, over 
 | `bench/compute`, which trains it | 25 | 0.61 | 0.95 | 0.98 |
 | all of them | 49 | **0.60** | **0.96** | 0.98 |
 
-Sieve of Are We Fast Yet holds 2.2 MB where it held 4.5, Json 6.1 for 8.0, and a greeting 1.4 for 1.7. Of the 49 programs 26 hold less than 2.5 MB, where 4 did. A start of `cig run` takes 0.96 of its time and holds 1.2 MB for 1.7.
+Sieve of Are We Fast Yet holds 2.2 MB where it held 4.5, Json 6.1 for 8.0, and a greeting 1.4 for 1.7. Of the 49 programs 26 hold less than 2.5 MB, where 4 did. A start holds 1.2 MB for 1.7, and takes 0.95 of its time as a compiled program and 0.97 by `cig run`.
 
 - **More scripts in the list did no better.** With those of `tests/scripts` as well the ports hold 0.16 MB less at their peak, and everyday scripts 0.4 MB less where the file was read from the disk. The other rows hold 0.1 to 0.2 MB more, and a script of ten lines 0.45. By the lengths of the functions it had looked better for all of them.
 - **A start's constants in front of the others' made no difference** for a start, neither in page faults nor in memory, and the script stayed simpler without.
