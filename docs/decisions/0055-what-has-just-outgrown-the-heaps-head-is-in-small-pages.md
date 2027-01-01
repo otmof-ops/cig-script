@@ -21,7 +21,7 @@ A program of many small objects fills the head with those. The piece that comes 
 
 ## What was measured
 
-Six rules in one build, chosen by a variable, 49 compiled programs by turns on a fast core of an Intel Core Ultra 7 255H, and the medians of 5 to 21 runs each. Cycles are the program's and the kernel's together. "Over 9 MB" are the 18 programs that hold more than that today. Their cycles are given without `lists`: a system that has run for weeks doesn't always have a huge page to give, `lists` takes 2.1 times as long then, and that fell on some rows and not on others.
+Six rules in one build, chosen by a variable, 49 compiled programs by turns on a fast core of an Intel Core Ultra 7 255H, and the medians of 5 to 21 runs each. Cycles are the program's and the kernel's together. "Over 9 MB" are the 18 programs that hold more than that today. Their cycles are given without `lists`: a system doesn't always have a huge page to give, `lists` takes 1.8 times as long then, and that fell on some rows and not on others.
 
 | in small pages is | peak memory, all | over 9 MB | cycles, over 9 MB | who loses |
 |---|---:|---:|---:|---|
