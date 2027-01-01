@@ -57,6 +57,7 @@ pub mod timings;
 pub mod tracker;
 pub mod trial;
 pub mod tripwire;
+pub mod unwinding;
 pub mod update;
 pub mod value;
 pub mod vm;

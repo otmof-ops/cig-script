@@ -1,0 +1,5 @@
+1 open: waited 156.64 in the mean, 322.44 at the most, 1 not at all; 77 in line; closed at 612.2
+2 open: waited 10.06 in the mean, 15.91 at the most, 5 not at all; 9 in line; closed at 308.8
+3 open: waited 0.21 in the mean, 3.88 at the most, 125 not at all; 3 in line; closed at 302.3
+4 open: waited 0.01 in the mean, 1.11 at the most, 145 not at all; 1 in line; closed at 278.7
+["and", "dog", "fox", "the", "the", "away", "lazy", "over", "runs", "brown", "jumps", "quick"]

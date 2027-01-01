@@ -12,8 +12,14 @@ leaves its own. In between it
 2. trains it: that cig runs the repository's scripts, each on every machine the VM
    has, and starts many times;
 3. builds cig from those counts, on Linux with what a start runs in front of the rest
-   (scripts/start_first.py);
-4. holds the result to the expected output of every program of bench/compute.
+   (scripts/start_first.py), and what the training never ran apart from it;
+4. holds the result to the expected output of every program of bench/compute;
+5. there, packs the names of cig's functions, and has it crash to see that it names the
+   one it crashed in.
+
+CIG_COMPILER is a cigcompile that makes programs for this very cig. With one the scripts train
+it as programs of machine code too, and what those run lies right behind a start's. A release
+has one. Without it, what only machine code calls is compiled as in a plain build.
 
 TARGET has to be one this machine can run. It needs the toolchain's `llvm-tools`
 component, and adds it with rustup where it is missing. A target that cannot be built from
@@ -23,31 +29,16 @@ a profile (PLAIN) is built without one, and held to the same output.
 import json
 import os
 import pathlib
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
+import pack_names
 import start_first
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-
-# What it is trained on: every script of these folders that changes nothing. What is
-# not run here is compiled for size and moved out of the way, an arm of the VM's loop
-# too: trained without a loop over floats, cig ran one 15% slower than a plain build.
-# So an instruction, or a kind of value it works on, that no script here has needs one.
-TRAINING = [
-    "bench/compute",
-    "bench/micro",
-    "docs/research/data/calls/programs",
-    "tests/corpus",
-    "tests/scripts",
-    "tests/steps",
-    "tests/walker",
-]
-CHANGES = re.compile(r"\b(burn|shell|fs\.(write|append|mkdir|rm|cp|mv)|net|http|cmd)\b")
 
 # The machines a script runs on beside the one a run picks (`CIG_COUNT_ON`, src/vm/mod.rs).
 MACHINES = ["bodied", "late", "late-plain"]
@@ -64,6 +55,11 @@ UNTRAINED = (
 )
 
 
+# Where there is one (above), what only native code calls is trained too, but for what reads the
+# tin's own.
+COMPILER = os.environ.get("CIG_COMPILER")
+UNTRAINED_BY_PROGRAMS = "11nativecache"
+
 # Targets rustc links at a fixed address, though their code may lie anywhere:
 # scripts/static-pie.sh links these (decision 0026). Try each without it when
 # rust-toolchain.toml moves.
@@ -72,6 +68,11 @@ FIXED = ["aarch64-unknown-linux-musl"]
 # Targets whose linker is told what a start runs: scripts/start_first.py looks at it, which takes
 # Linux and a machine that can run the target.
 ORDERED = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
+
+# And there what the training never ran is split off each function, into a section of its own. Without
+# the second flag LLVM goes by a percentile of all counts: what each start runs once is nothing
+# beside the VM's loop, so it was split off and ran all the same.
+SPLIT = ["-Cllvm-args=-enable-split-machine-functions", "-Cllvm-args=-mfs-psi-cutoff=0"]
 
 # Built without a profile, and why. Try each again when rust-toolchain.toml moves.
 PLAIN = {
@@ -86,22 +87,6 @@ def say(text):
 
 def fail(text):
     sys.exit(f"build-release: {text}")
-
-
-def rustc(*args):
-    return subprocess.run(["rustc", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
-
-
-def profdata():
-    """The toolchain's own llvm-profdata: it reads what this rustc's build writes."""
-    host = re.search(r"^host: (\S+)$", rustc("-vV"), re.M).group(1)
-    folder = pathlib.Path(rustc("--print", "sysroot").strip(), "lib", "rustlib", host, "bin")
-    for _ in range(2):
-        found = shutil.which("llvm-profdata", path=str(folder))
-        if found:
-            return found
-        subprocess.run(["rustup", "component", "add", "llvm-tools"], cwd=ROOT, check=True)
-    fail(f"no llvm-profdata in {folder}")
 
 
 def build(target, folder, flags, ordered=False):
@@ -119,6 +104,8 @@ def build(target, folder, flags, ordered=False):
         env.setdefault("CIG_STATIC_PIE_CC", env.get(name, "cc"))
         env[name] = str(ROOT / "scripts" / "static-pie.sh")
     if ordered:
+        if COMPILER:
+            env["START_FIRST_COMPILER"] = COMPILER
         env["START_FIRST_CC"] = env.get(name, "cc")
         env[name] = str(ROOT / "scripts" / "start_first.py")
     start = time.time()
@@ -140,10 +127,13 @@ class Home:
 
     def __init__(self, cig, more=()):
         self.cig, self.dir = str(cig), tempfile.mkdtemp(prefix="cig-build-")
-        kept = {k: v for k, v in os.environ.items() if not k.startswith(("CIG", "LLVM_PROFILE"))}
+        # What a build machine has and nobody at home does would train the wrong ways: cig looks for
+        # its folders where XDG_CONFIG_HOME says, and asks nobody anything where CI is set.
+        others = ("CIG", "LLVM_PROFILE", "XDG_", "CI", "GITHUB_", "RUNNER_", "ACTIONS_")
+        kept = {k: v for k, v in os.environ.items() if not k.startswith(others)}
         own = dict.fromkeys(("HOME", "USERPROFILE", "TMPDIR"), self.dir)
         # No native code and no other process: each script runs as this cig runs it.
-        cig_env = {"CIG_SEAL_KEY": "file", "CIG_REPORTS": "never", "CIG_DOCTOR": "0", "CIG_WARM": "off"}
+        cig_env = {"CIG_SEAL_KEY": "file", "CIG_DOCTOR": "0", "CIG_WARM": "off"}
         self.env = {**kept, **own, **cig_env, "NO_COLOR": "1", **dict(more)}
 
     def __enter__(self):
@@ -167,19 +157,6 @@ class Home:
             return None
 
 
-def scripts():
-    """The training set: each script with its text."""
-    for folder in TRAINING:
-        found = sorted((ROOT / folder).glob("*.cig"))
-        if not found:
-            fail(f"{folder} has no script: say in this file where they are now")
-        for path in found:
-            text = path.read_text(encoding="utf-8")
-            code = "\n".join(line for line in text.split("\n") if not line.lstrip().startswith("#"))
-            if not CHANGES.search(code):
-                yield path, text
-
-
 class Counts:
     """What the training counted: a file for each run, gathered into one profile.
 
@@ -195,7 +172,7 @@ class Counts:
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(parents=True)
         self.tool, self.folder, self.whole = tool, folder, folder / "whole.profdata"
-        self.runs, self.files = 0, []
+        self.runs, self.files, self.programs = 0, [], 0
 
     def of(self, home, *args, **env):
         """One run of the counting cig in `home`: it comes to an end, and leaves its counts."""
@@ -229,19 +206,20 @@ class Counts:
         """What cig is built from: the counts, but for what the training cannot reach."""
         self.gather()
         profile = self.folder / "cig.profdata"
-        subprocess.run([self.tool, "merge", f"--no-function={UNTRAINED}", "-o", profile, self.whole], check=True)
+        never = UNTRAINED_BY_PROGRAMS if self.programs else UNTRAINED
+        subprocess.run([self.tool, "merge", f"--no-function={never}", "-o", profile, self.whole], check=True)
         return profile
 
 
 def train(cig, counts):
     start, ran = time.time(), 0
     with Home(cig) as home:
-        for path, text in scripts():
+        for path, text in start_first.training():
             script = pathlib.Path(home.dir, path.name)
             script.write_text(text, encoding="utf-8", newline="\n")
             # The second is from the module the first kept.
             counts.of(home, "run", script)
-            counts.of(home, "run", script)
+            counts.of(home, "run", script, "--", *start_first.GIVEN, **start_first.settings(text))
             for machine in MACHINES:
                 counts.of(home, "run", "--engine", "vm", script, CIG_COUNT_ON=machine)
             counts.of(home, "run", "--engine", "tree", script)
@@ -253,7 +231,27 @@ def train(cig, counts):
             counts.of(home, "run", hello)
         for args in (["--version"], ["--help"], ["run", "--help"], ["fmt", "--check", hello], ["runs"]):
             counts.of(home, *args)
-    say(f"trained on {ran} scripts, {counts.runs} runs, in {time.time() - start:.0f} s")
+    if COMPILER and os.environ.get("CIG_COMPILER_FOR") != "order":
+        programs(cig, counts)
+    say(f"trained on {ran} scripts, {counts.runs} runs, {counts.programs} of them programs, in {time.time() - start:.0f} s")
+
+
+def programs(cig, counts):
+    """Scripts as programs of machine code, over the cig that counts. One that the compiler doesn't take is left out."""
+    with Home(cig) as home:
+        made = pathlib.Path(home.dir, "made")
+        for path, text in start_first.training():
+            script = pathlib.Path(home.dir, path.name)
+            script.write_text(text, encoding="utf-8", newline="\n")
+            args = [COMPILER, "build", str(script), "-o", str(made), "--runtime", home.cig]
+            if subprocess.run(args, cwd=home.dir, env=home.env, capture_output=True, timeout=300).returncode:
+                continue
+            with Home(made) as alone:
+                counts.of(alone)
+                counts.of(alone, *start_first.GIVEN, **start_first.settings(text))
+                counts.programs += 2
+    if counts.programs < 100:
+        fail(f"{counts.programs} runs of programs: {COMPILER} makes none for this cig")
 
 
 def check(cig):
@@ -278,6 +276,42 @@ def together(cig):
     say(f"a start runs {functions} functions, {size // 1024} KB, in {pieces} pieces of 64 KB")
     if pieces > start_first.PIECES:
         fail(f"that is more than {start_first.PIECES}: the linker did not take the order of scripts/start_first.py")
+    if COMPILER:
+        pieces, functions, size = start_first.programs_together(cig, COMPILER)
+        say(f"a compiled program runs {functions} functions, {size // 1024} KB, in {pieces} pieces at the most")
+        if pieces > start_first.PROGRAM_PIECES:
+            fail(f"that is more than {start_first.PROGRAM_PIECES}")
+
+
+# The ways to have cig crash (`CIG_INTERNAL_PANIC`): with which engine, and a part of the name of the
+# function that it happens in.
+CRASHES = {
+    "1": ("vm", "cigscript::cli::enter"),
+    "eval": ("tree", "::run_program"),
+    "after-burn": ("vm", "::effect"),
+    "lower": ("vm", "cigscript::lower::"),
+}
+
+# The third comes behind the second burn.
+BURNS = 'burn { fs.write_text("a.txt", "1") }\nburn { fs.write_text("b.txt", "2") }\n'
+
+
+def crashes(cig):
+    """A cig that crashes says so itself and nobody else says a word, and its report begins with the
+    function that it happened in."""
+    for way, (engine, where) in CRASHES.items():
+        with Home(cig) as home:
+            script = pathlib.Path(home.dir, "crash.cig")
+            script.write_text(BURNS, encoding="utf-8", newline="\n")
+            run = home.run("run", "--engine", engine, script, CIG_INTERNAL_PANIC=way)
+            said = run.stderr.decode(errors="replace") if run else "nothing in two minutes"
+            if said.count("error[E901 internal]: cig crashed: deliberate test panic") != 1 or "libunwind" in said:
+                fail(f"a crash ({way}) says {said}")
+            reports = [json.loads(p.read_text("utf-8")) for p in pathlib.Path(home.dir).rglob("ashtray/*.json")]
+            frames = [report["backtrace"] for report in reports]
+            if len(frames) != 1 or not frames[0] or where not in frames[0][0]:
+                fail(f"a crash ({way}) in a function with {where} in its name is reported as {frames}")
+    say(f"{len(CRASHES)} crashes name the function they happened in")
 
 
 def main():
@@ -287,14 +321,18 @@ def main():
     if target in PLAIN:
         say(f"no profile for {target}: {PLAIN[target]}")
         return check(build(target, folder, []))
-    counts = Counts(profdata(), folder / "counting" / "counts")
+    counts = Counts(pack_names.tool("llvm-profdata", ROOT), folder / "counting" / "counts")
     # Each run is told where its counts go. The folder is for one that is not.
     generate = f"-Cprofile-generate={counts.folder.as_posix()}"
     train(build(target, folder / "counting", [generate, "--cfg=cig_counts_itself"]), counts)
-    cig = build(target, folder, [f"-Cprofile-use={counts.profile().as_posix()}"], ordered=target in ORDERED)
+    ordered = target in ORDERED
+    flags = [f"-Cprofile-use={counts.profile().as_posix()}", *(SPLIT if ordered else [])]
+    cig = build(target, folder, flags, ordered=ordered)
     check(cig)
-    if target in ORDERED:
+    if ordered:
         together(cig)
+        say(pack_names.pack(cig, ROOT))
+        crashes(cig)
 
 
 if __name__ == "__main__":

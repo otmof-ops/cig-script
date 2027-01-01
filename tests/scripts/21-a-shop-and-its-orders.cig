@@ -1,0 +1,98 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# A shop: what lies on its shelf, orders that are taken whole or not at all, and the day's list.
+
+pull shop(name) {
+  stick self = {name: name, shelf: {}, orders: [], takings: 0.0}
+  self.put = pack(what, price, count) {
+    if self.shelf.has(what) {
+      self.shelf[what].count += count
+      self.shelf[what].price = price
+    } else {
+      self.shelf[what] = {what: what, price: price, count: count, sold: 0}
+    }
+    snuff self
+  }
+  self.take = pack(what, count) {
+    stick thing = self.shelf.get(what)
+    if thing == null { cough {message: "no ${what} in ${self.name}", code: "unknown"} }
+    if thing.count < count {
+      cough {message: "only ${thing.count} ${what} left", code: "short", left: thing.count}
+    }
+    thing.count -= count
+    thing.sold += count
+    snuff thing.price * count
+  }
+  self.order = pack(who, lines) {
+    roll total = 0.0
+    roll taken = []
+    try {
+      for line in lines {
+        total += self.take(line[0], line[1])
+        taken.push(line)
+      }
+    } ashtray e {
+      for line in taken {
+        stick thing = self.shelf[line[0]]
+        thing.count += line[1]
+        thing.sold -= line[1]
+      }
+      snuff {who: who, ok: false, why: e.message, code: e.code}
+    }
+    if lines.len() > 2 { total = total * 0.95 }
+    self.takings += total
+    stick receipt = {
+      number: self.orders.len() + 1,
+      who: who,
+      ok: true,
+      total: math.round(total, 2),
+      lines: lines.len(),
+    }
+    self.orders.push(receipt)
+    snuff receipt
+  }
+  snuff self
+}
+
+stick corner = shop("the corner shop")
+corner.put("tea", 4.5, 20).put("milk", 1.95, 12).put("bread", 3.2, 6)
+corner.put("apples", 0.6, 100)
+corner.put("milk", 2.05, 8)
+
+stick wishes = [
+  ["ann", [["tea", 2], ["milk", 1]]],
+  ["bob", [["bread", 4], ["apples", 12], ["milk", 2]]],
+  ["cid", [["apples", 5], ["bread", 3]]],
+  ["dee", [["tea", 1], ["jam", 1]]],
+  ["ann", [["bread", 2]]],
+  ["eve", []],
+]
+for wish in wishes {
+  stick r = corner.order(wish[0], wish[1])
+  if r.ok {
+    exhale "#${r.number} ${r.who.pad_right(4)} ${str(r.total).pad_left(7)}"
+  } else {
+    exhale "-- ${r.who.pad_right(4)} ${r.why} (${r.code})"
+  }
+}
+
+# A long day: whoever comes takes some of each thing, and the shelf is filled when it's short.
+roll refused = 0
+for i in 0..240 {
+  stick what = ["tea", "milk", "bread", "apples"][i % 4]
+  stick r = corner.order("guest ${i % 9}", [[what, 1 + i % 5]])
+  if not r.ok {
+    refused += 1
+    corner.put(what, corner.shelf[what].price, 25)
+  }
+}
+exhale "orders ${corner.orders.len()}, refused ${refused}, takings ${math.round(corner.takings, 2)}"
+for thing in corner.shelf.values().sort_by(pack(t) => [-t.sold, t.what]) {
+  exhale "${thing.what.pad_right(8)} sold ${str(thing.sold).pad_left(4)} left ${str(thing.count).pad_left(3)}"
+}
+
+stick by_guest = {}
+for r in corner.orders { by_guest[r.who] = by_guest.get(r.who, 0.0) + r.total }
+stick best = by_guest.entries().sort_by(pack(e) => -e[1]).slice(0, 3)
+exhale best.map(pack(e) => "${e[0]} ${math.round(e[1], 2)}").join(", ")
+exhale json.stringify(corner.orders.slice(0, 2))

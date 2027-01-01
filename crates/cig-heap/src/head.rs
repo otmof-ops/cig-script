@@ -31,16 +31,25 @@
 //! block. mimalloc takes 512 KiB of the arena for each size of block from 8 to
 //! 64 KiB, and eight sizes fill the head, however little of them is in use. The
 //! ninth had a page of 2 MiB for itself. So mimalloc asks [`piece`] before it
-//! uses any piece of the arena, and the first 2 MiB behind the head are in small
-//! pages too where such a piece begins them. Five of the ten everyday programs
-//! hold 2 MB less of their 9 to 12, and run no slower. Where a program of small
-//! objects has filled the head, the piece that comes next is one for those: it
-//! stays in a huge page, as all behind it does. What the rule can cost is a page
-//! fault for each 4 KiB of 2 MiB, once: `maps`, which runs for 5 ms and fills
-//! them, takes 6% longer. Pieces of 4 MiB, for blocks of 64 to 512 KiB, keep
-//! their huge pages, though lists that grow leave many of them nearly empty:
-//! long texts are read from end to end in them, and `json` took 1.29 of its
-//! cycles with the first half of each in small pages.
+//! uses any piece of the arena, and where such a piece is the first in its 2 MiB
+//! those are in small pages too. Four of the ten everyday programs hold 2 to 4 MB
+//! less of their 12 to 17, and run no slower. That's so for the first three times
+//! 2 MiB that such a piece begins: who has more of those blocks fills them, and
+//! huge pages are faster then. Where a program of small objects has filled the
+//! head, the piece that comes next is one for those, and has a huge page.
+//!
+//! Pieces of 4 MiB, for blocks of 64 to 512 KiB, keep their huge pages, though
+//! lists that grow leave many of them nearly empty: long texts are read from end
+//! to end in them, and `json` took 1.29 of its cycles with the first half of each
+//! in small pages. So one of them has no more than its first half a megabyte in
+//! such 2 MiB: the 64 KiB in front of that are kept back ([`keep_back`]), and
+//! nothing of 4 MiB has room across them. Who uses little of it touches no huge
+//! page, and who uses all of it has the rest in huge ones. (Begun right behind the
+//! middling blocks it had 1.5 MiB in small pages, and `maps`, whose tables those
+//! were, took 1.05 of its cycles.)
+//!
+//! And where a block grows to 16 KiB or more and lies in small pages, its new ones
+//! come in with one call ([`comes_in`]), not with a page fault for each 4 KiB.
 //!
 //! mimalloc's page map is mapped and first
 //! touched while transparent huge pages are off for the process
@@ -62,7 +71,7 @@
 //! has begun is read from the environment then, as before.
 
 use std::ffi::{c_char, c_int, c_void};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// What mimalloc asks before it uses a piece of an arena (`mi_commit_fun_t`): whether it's wanted or
 /// let go of, where it is and how long, whether it's zeros (to be said), and what was handed over
@@ -82,6 +91,9 @@ extern "C" {
         commit_arg: *mut c_void,
         arena_id: *mut *mut c_void,
     ) -> bool;
+    /// Takes `n` pieces of 64 KiB, from the one with the number `at` on, out of an arena's free ones,
+    /// if all of them are free (`src/bitmap.c`).
+    fn mi_bbitmap_try_clearNC(free: *mut c_void, at: usize, n: usize) -> bool;
     fn mi_malloc(size: usize) -> *mut c_void;
     fn mi_free(p: *mut c_void);
     /// The C library's list of the environment: pointers to
@@ -99,11 +111,28 @@ pub const SMALL_HEAD_BYTES: usize = 4 << 20;
 /// record for each 64 KiB in use. A hello has some thirty, which is a page.
 pub const ARENA_BOOKS_BYTES: usize = 6 << 12;
 const HUGE: usize = 2 << 20;
-/// What mimalloc takes of an arena at a time for blocks of 8 to 64 KiB (`MI_MEDIUM_PAGE_SIZE`).
+/// The least that mimalloc takes of an arena (`MI_ARENA_SLICE_SIZE`).
+const SLICE: usize = 64 << 10;
+/// What it takes at a time for blocks of 8 to 64 KiB (`MI_MEDIUM_PAGE_SIZE`).
 const FOR_MIDDLING_BLOCKS: usize = 512 << 10;
+/// So much of a piece for larger blocks may lie in small pages behind the head.
+const AS_MUCH_OF_A_LARGE_PIECE: usize = 512 << 10;
 /// `MADV_POPULATE_WRITE`, Linux 5.14 and later. A kernel that does not
 /// know it says so, and the pages come in as they are touched.
 const POPULATE_WRITE: c_int = 23;
+/// From this size on the pages of a block that grows come in together ([`comes_in`]): four and more.
+pub(crate) const SOME_PAGES: usize = 16 << 10;
+const PAGE: usize = 4 << 10;
+/// The head's own 2 MiB, a bit each.
+const HEAD: u32 = (1 << (SMALL_HEAD_BYTES / HUGE)) - 1;
+/// As many 2 MiB behind it may be in small pages.
+const MOST_BEHIND_IT: u32 = 3;
+
+/// Where the arena lies. 0 where there is none, or the system can't bring pages in together.
+static ARENA: AtomicUsize = AtomicUsize::new(0);
+/// Which of its pages [`comes_in`] has asked for, a bit each.
+static ASKED_FOR: [AtomicU64; ARENA_BYTES / PAGE / 64] =
+    [const { AtomicU64::new(0) }; ARENA_BYTES / PAGE / 64];
 
 /// Whether `before_mimalloc` turned transparent huge pages off, so
 /// `small_head` turns them back on (and never one the parent set).
@@ -206,8 +235,11 @@ pub extern "C" fn small_head() {
     unsafe { options_read(arena_and_page_map) }
 }
 
-/// Whether anything of the 2 MiB behind the head has been asked for.
-static IS_BEGUN: AtomicBool = AtomicBool::new(false);
+/// The arena's 2 MiB that anything has been asked for in, a bit each.
+static BEGUN: AtomicU32 = AtomicU32::new(HEAD);
+/// And the ones in small pages.
+static IN_SMALL_PAGES: AtomicU32 = AtomicU32::new(HEAD);
+const _: () = assert!(ARENA_BYTES / HUGE <= 32);
 
 /// mimalloc's question about a piece of the arena that begins at `arena`, before it uses that, or
 /// when it has let it go for so long that the system can have it back. It asks from any thread.
@@ -227,21 +259,116 @@ extern "C" fn piece(
         return false;
     }
     let from = (start as usize).wrapping_sub(arena as usize);
-    let behind_head = SMALL_HEAD_BYTES..SMALL_HEAD_BYTES + HUGE;
-    if from < behind_head.end
-        && from.saturating_add(bytes) > behind_head.start
-        && !IS_BEGUN.swap(true, Ordering::Relaxed)
-        && bytes == FOR_MIDDLING_BLOCKS
-    {
-        // SAFETY: inside of the arena, which is there for the life of the process, and nothing of
-        // it has been used yet. To have the advice refused harms nothing.
-        unsafe {
-            let unit = arena.cast::<u8>().add(behind_head.start);
-            libc::madvise(unit.cast(), HUGE, libc::MADV_NOHUGEPAGE);
+    let its = (from / HUGE)..(from + bytes).min(ARENA_BYTES).div_ceil(HUGE);
+    let all = { its }.fold(0, |all, n| all | 1 << n);
+    let first = all & !BEGUN.fetch_or(all, Ordering::Relaxed);
+    if first != 0 && bytes == FOR_MIDDLING_BLOCKS {
+        let behind_it = IN_SMALL_PAGES.load(Ordering::Relaxed) & !HEAD;
+        if behind_it.count_ones() < MOST_BEHIND_IT {
+            has_small_pages(arena, first.trailing_zeros() as usize);
         }
     }
     // The memory is there. (Whether it's zeros mimalloc knows by itself.)
     true
+}
+
+/// The 2 MiB with the number `n` are in small pages from here on. Nothing of them has been used.
+#[cold]
+fn has_small_pages(arena: *mut c_void, n: usize) {
+    IN_SMALL_PAGES.fetch_or(1 << n, Ordering::Relaxed);
+    // SAFETY: inside of the arena, which is there for the life of the process. To have the advice
+    // refused harms nothing. And the arena is the one that `piece` was handed over with.
+    unsafe {
+        libc::madvise(arena.byte_add(n * HUGE), HUGE, libc::MADV_NOHUGEPAGE);
+        keep_back(
+            arena,
+            ((n + 1) * HUGE - AS_MUCH_OF_A_LARGE_PIECE) / SLICE - 1,
+        );
+    }
+}
+
+/// What mimalloc has at the beginning of an arena, as far as [`keep_back`] reads it (`mi_arena_t`,
+/// `include/mimalloc/types.h`).
+#[repr(C)]
+struct Books {
+    memid: [usize; 3],
+    subproc: *mut c_void,
+    index: usize,
+    slices: usize,
+    info_slices: usize,
+    numa_node: c_int,
+    is_exclusive: bool,
+    purge_expire: i64,
+    commit: Option<Commit>,
+    commit_arg: *mut c_void,
+    total_size: usize,
+    parent: *mut c_void,
+    free: *mut c_void,
+}
+
+/// Has mimalloc never use the 64 KiB with the number `slice` of our arena: it takes them for used.
+/// Nobody writes to them, so they cost no memory. Another thread may have them already, and that
+/// harms nothing either.
+///
+/// # Safety
+/// `arena` is the one that `mi_manage_memory` was given with [`piece`].
+unsafe fn keep_back(arena: *mut c_void, slice: usize) {
+    // SAFETY: mimalloc has its books there, for the life of the process, and doesn't change the
+    // fields that are read. They're held to what it was given: a mimalloc that keeps them in
+    // another order is let alone. What is free it changes with atomic instructions only, and so
+    // does the function that's called, which is its own.
+    unsafe {
+        let books = &*arena.cast::<Books>();
+        let commit = books.commit.map(|commit| commit as usize);
+        if commit == Some(piece as Commit as usize)
+            && books.commit_arg == arena
+            && books.slices == ARENA_BYTES / SLICE
+        {
+            mi_bbitmap_try_clearNC(books.free, slice, 1);
+        }
+    }
+}
+
+/// The `bytes` from `block` on will be written to, all of them or nearly. What of them lies in the
+/// arena's small pages comes in with one call to the system, each page once in the process.
+///
+/// A page fault costs some 3,700 cycles of the kernel's, and 1,300 more of the program's own, which
+/// has to begin again with nothing at hand. One call for many pages costs 2,000 a page, most of it
+/// to clear them, and the program notices nothing.
+pub(crate) fn comes_in(block: *mut u8, bytes: usize) {
+    let arena = ARENA.load(Ordering::Relaxed);
+    let from = (block as usize).wrapping_sub(arena);
+    if arena == 0
+        || from >= ARENA_BYTES
+        || IN_SMALL_PAGES.load(Ordering::Relaxed) & 1 << (from / HUGE) == 0
+    {
+        return;
+    }
+    // Not into the next 2 MiB: those may have a huge page.
+    let end = (from + bytes).min((from / HUGE + 1) * HUGE).div_ceil(PAGE);
+    let first = from / PAGE;
+    let mut is_new = false;
+    for (n, asked_for) in ASKED_FOR
+        .iter()
+        .enumerate()
+        .take(end.div_ceil(64))
+        .skip(first / 64)
+    {
+        let (from, to) = (first.max(n * 64) - n * 64, end.min(n * 64 + 64) - n * 64);
+        let own = (u64::MAX >> (64 - (to - from))) << from;
+        if asked_for.load(Ordering::Relaxed) & own != own {
+            asked_for.fetch_or(own, Ordering::Relaxed);
+            is_new = true;
+        }
+    }
+    if is_new {
+        let start = (arena + first * PAGE) as *mut c_void;
+        // SAFETY: whole pages of the arena, which is there for the life of the process. They are
+        // there afterwards as a write would bring them in, and what they hold stays as it is.
+        if unsafe { libc::madvise(start, (end - first) * PAGE, POPULATE_WRITE) } != 0 {
+            ARENA.store(0, Ordering::Relaxed);
+        }
+    }
 }
 
 fn arena_and_page_map() {
@@ -269,8 +396,6 @@ fn arena_and_page_map() {
                 libc::munmap(raw, lead);
             }
             let start = raw.cast::<u8>().add(lead);
-            #[cfg(test)]
-            tests::ARENA.store(start as usize, Ordering::Relaxed);
             let tail = HUGE - lead;
             if tail > 0 {
                 libc::munmap(start.add(ARENA_BYTES).cast(), tail);
@@ -298,6 +423,8 @@ fn arena_and_page_map() {
                 &mut id,
             ) {
                 libc::munmap(start.cast(), ARENA_BYTES);
+            } else {
+                ARENA.store(start as usize, Ordering::Relaxed);
             }
         }
         // The page map's first touch, while huge pages are still off.
@@ -373,10 +500,6 @@ mod tests {
         ("arena_is_numa_local", 0),
     ];
 
-    /// Where the first arena lies.
-    pub(super) static ARENA: std::sync::atomic::AtomicUsize =
-        std::sync::atomic::AtomicUsize::new(0);
-
     /// The child of the test below: a process that has used little of its heap.
     #[test]
     #[ignore = "a helper: the_arenas_books_are_as_long_as_they_are_asked_for runs it"]
@@ -423,6 +546,130 @@ mod tests {
 
     /// What kind of pages the system was told to use for the byte at `at`: `Some(true)` for huge
     /// ones. `None` where it has none and takes no advice about them.
+    /// How many of `bytes` at `at` are in memory, in pages.
+    fn there(at: usize, bytes: usize) -> usize {
+        let first = at / PAGE * PAGE;
+        let mut there = vec![0u8; (at + bytes).div_ceil(PAGE) - first / PAGE];
+        // SAFETY: pages that are mapped, and a byte for each.
+        let asked = unsafe {
+            libc::mincore(
+                first as *mut c_void,
+                there.len() * PAGE,
+                there.as_mut_ptr().cast(),
+            )
+        };
+        assert_eq!(asked, 0);
+        there.iter().filter(|page| **page & 1 == 1).count()
+    }
+
+    /// The child of the test below: behind a head full of middling blocks come large ones.
+    #[test]
+    #[ignore = "a helper: a_piece_for_large_blocks_has_little_in_small_pages runs it"]
+    fn helper_large_blocks() {
+        if !is_child("helper_large_blocks") {
+            return;
+        }
+        let arena = ARENA.load(Ordering::Relaxed);
+        let place = |block: &Vec<u8>| (block.as_ptr() as usize).wrapping_sub(arena);
+        // A block of each size that has 512 KiB for itself, until one lies behind the head.
+        let sizes = (0..).map(|n| (10 << 10) + n * (2 << 10));
+        let mut blocks: Vec<Vec<u8>> = Vec::new();
+        for bytes in sizes.take_while(|bytes| *bytes <= 64 << 10) {
+            blocks.push(vec![1; bytes]);
+            if place(&blocks[blocks.len() - 1]) >= SMALL_HEAD_BYTES {
+                break;
+            }
+        }
+        let first = place(&blocks[blocks.len() - 1]);
+        let end = SMALL_HEAD_BYTES + HUGE;
+        assert!((SMALL_HEAD_BYTES..end).contains(&first), "{first:#x}");
+        // And one that has 4 MiB, the first of them in small pages.
+        let large = vec![1u8; 100 << 10];
+        let (at, begins) = (place(&large), end - AS_MUCH_OF_A_LARGE_PIECE);
+        assert!((begins..end).contains(&at), "{at:#x}");
+        // The next middling ones have the room between, but for what is kept back.
+        let more: Vec<Vec<u8>> = (0..12).map(|_| vec![1; 60 << 10]).collect();
+        let lie_in = |room: std::ops::Range<usize>| {
+            more.iter()
+                .filter(|block| room.contains(&place(block)))
+                .count()
+        };
+        assert!(lie_in(first..begins) > 0);
+        assert_eq!(lie_in(begins - SLICE..begins), 0);
+        // Behind the large one they begin 2 MiB again, and a third time, and then no more.
+        let all: Vec<Vec<u8>> = (0..400).map(|_| vec![1; 60 << 10]).collect();
+        assert!(all
+            .iter()
+            .any(|block| place(block) > ARENA_BYTES - 2 * HUGE));
+        let behind = IN_SMALL_PAGES.load(Ordering::Relaxed) & !HEAD;
+        assert_eq!(behind.count_ones(), MOST_BEHIND_IT, "{behind:#b}");
+    }
+
+    #[test]
+    fn a_piece_for_large_blocks_has_little_in_small_pages() {
+        held("helper_large_blocks");
+    }
+
+    /// The child of the test below: blocks that have grown.
+    #[test]
+    #[ignore = "a helper: a_block_that_grows_comes_in_whole runs it"]
+    fn helper_blocks_that_grow() {
+        if !is_child("helper_blocks_that_grow") {
+            return;
+        }
+        let arena = ARENA.load(Ordering::Relaxed);
+        let is_small = |block: &Vec<u8>| block.as_ptr() as usize - arena < SMALL_HEAD_BYTES;
+        for bytes in [SOME_PAGES, 50_000, 64 << 10] {
+            let mut block: Vec<u8> = (0..1000).map(|n| n as u8).collect();
+            block.reserve_exact(bytes);
+            let at = block.as_ptr() as usize;
+            assert!(is_small(&block), "{at:#x} of {arena:#x}");
+            // All of it is there, and it has what it had.
+            assert!(there(at, bytes) * PAGE >= bytes, "{bytes}");
+            assert!(block.iter().enumerate().all(|(n, byte)| *byte == n as u8));
+        }
+        // One that's made with room for so much may never be filled.
+        let made: Vec<u8> = Vec::with_capacity(60_000);
+        assert!(is_small(&made));
+        assert!(there(made.as_ptr() as usize, 60_000) * PAGE < 30_000);
+        // And what lies further on is the system's to bring in, in pages as large as it likes.
+        let mut far: Vec<u8> = vec![1; 1000];
+        far.reserve_exact(64 << 20);
+        assert!(there(far.as_ptr() as usize, far.capacity()) * PAGE < far.capacity() / 2);
+    }
+
+    #[test]
+    fn a_block_that_grows_comes_in_whole() {
+        held("helper_blocks_that_grow");
+    }
+
+    /// The bits of a block's pages, wherever it begins and ends.
+    #[test]
+    fn each_page_is_asked_for_once() {
+        // 2 MiB that this binary's blocks don't come to.
+        const N: usize = 10;
+        let arena = ARENA.load(Ordering::Relaxed);
+        let bits = || {
+            let words = ASKED_FOR.iter().skip(N * HUGE / PAGE / 64).take(9);
+            let words = words.map(|word| word.load(Ordering::Relaxed).count_ones());
+            words.sum::<u32>()
+        };
+        let asks = |from: usize, bytes: usize| {
+            comes_in((arena + N * HUGE + from) as *mut u8, bytes);
+            bits()
+        };
+        // Huge pages are the system's.
+        assert_eq!(asks(0, 64 * PAGE), 0);
+        IN_SMALL_PAGES.fetch_or(1 << N, Ordering::Relaxed);
+        // From the last byte of a page to the first of another, over the end of a word.
+        assert_eq!(asks(61 * PAGE - 1, 5 * PAGE + 2), 7);
+        assert_eq!(asks(61 * PAGE - 1, 5 * PAGE + 2), 7);
+        assert_eq!(asks(0, 128 * PAGE), 128);
+        // And not into the next 2 MiB.
+        assert_eq!(asks(510 * PAGE, 9 * PAGE), 130);
+        IN_SMALL_PAGES.fetch_and(!(1 << N), Ordering::Relaxed);
+    }
+
     fn is_huge(at: usize) -> Option<bool> {
         let maps = std::fs::read_to_string("/proc/self/smaps").expect("the system's own");
         let mut is_there = false;
@@ -440,20 +687,20 @@ mod tests {
         }
         panic!("nothing is at {at:#x}");
     }
-
-    /// Take blocks of `bytes` until one lies behind the head, and say which pages that lies in
-    /// and which the 2 MiB behind it. The blocks stay: this process ends.
-    fn behind_the_head(bytes: usize) -> [Option<bool>; 2] {
+    /// What kind of pages four times 2 MiB behind the head have, when blocks of `bytes` have come
+    /// to the last of them.
+    fn behind_the_head(bytes: usize) -> Vec<Option<bool>> {
         let behind = ARENA.load(Ordering::Relaxed) + SMALL_HEAD_BYTES;
-        for _ in 0..2 * SMALL_HEAD_BYTES / bytes {
+        let unit = |n: usize| behind + n * HUGE;
+        for _ in 0..ARENA_BYTES / bytes {
             // SAFETY: a block that is never let go of.
             let block = unsafe { mi_malloc(bytes) } as usize;
-            if (behind..behind + HUGE).contains(&block) {
-                assert_eq!(is_huge(behind - 1).unwrap_or(false), false);
-                return [is_huge(behind), is_huge(behind + HUGE)];
+            if (unit(3)..unit(4)).contains(&block) {
+                assert!(!is_huge(behind - 1).unwrap_or(false));
+                return (0..4).map(|n| is_huge(unit(n))).collect();
             }
         }
-        panic!("no block of {bytes} bytes lies behind the head");
+        panic!("no block of {bytes} bytes lies so far behind the head");
     }
 
     /// The child of the test below: the head is filled with blocks of 60 KB.
@@ -461,11 +708,10 @@ mod tests {
     #[ignore = "a helper: a_program_that_has_just_outgrown_the_head_has_small_pages_behind_it runs it"]
     fn helper_middling_blocks() {
         if is_child("helper_middling_blocks") {
-            let [first, next] = behind_the_head(60_000);
-            assert!(
-                matches!((first, next), (Some(false), Some(true)) | (None, None)),
-                "{first:?} {next:?}"
-            );
+            let kinds = behind_the_head(60_000);
+            let (small, huge) = (Some(false), Some(true));
+            let is_right = kinds == [small, small, small, huge] || kinds == [None; 4];
+            assert!(is_right, "{kinds:?}");
             held("helper_middling_blocks");
         }
     }
@@ -475,18 +721,15 @@ mod tests {
     #[ignore = "a helper: a_program_that_has_just_outgrown_the_head_has_small_pages_behind_it runs it"]
     fn helper_small_blocks() {
         if is_child("helper_small_blocks") {
-            let [first, next] = behind_the_head(4_000);
-            assert!(
-                matches!((first, next), (Some(true), Some(true)) | (None, None)),
-                "{first:?} {next:?}"
-            );
+            let kinds = behind_the_head(4_000);
+            assert!(kinds == [Some(true); 4] || kinds == [None; 4], "{kinds:?}");
             held("helper_small_blocks");
         }
     }
 
-    /// The first unit behind the head is in small pages where what comes there is a piece for
-    /// blocks of 8 to 64 KiB, which may hold one of them. A piece for smaller ones says that the
-    /// head is full of those, and has a huge page.
+    /// 2 MiB behind the head are in small pages where the first that comes there is a piece for
+    /// blocks of 8 to 64 KiB, which may hold one of them, and that's so three times. A piece for
+    /// smaller ones says that the head is full of those, and has a huge page.
     #[test]
     fn a_program_that_has_just_outgrown_the_head_has_small_pages_behind_it() {
         for helper in ["helper_middling_blocks", "helper_small_blocks"] {

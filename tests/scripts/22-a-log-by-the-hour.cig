@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# A server's log: each line taken apart, what came in each hour, the slowest, and who failed.
+
+pull two(n) { snuff str(n).pad_left(2, "0") }
+
+stick paths = ["/", "/cart", "/api/items", "/api/items/17", "/login", "/static/app.js"]
+roll lines = []
+roll seed = 7
+for i in 0..420 {
+  seed = (seed * 1103515245 + 12345) % 2147483648
+  stick hour = 8 + math.floor(i / 60)
+  stick status = [200, 200, 200, 304, 200, 404, 200, 500][seed % 8]
+  stick ms = 3 + seed % 97 + (math.floor(seed / 1000) % 50) * (i % 7)
+  stick path = paths[math.floor(seed / 64) % paths.len()]
+  lines.push("2026-03-01T${two(hour)}:${two(i % 60)}:00Z ${["GET", "POST"][i % 2]} ${path} ${status} ${ms}ms")
+}
+lines.insert(100, "-- the log was rotated here --")
+lines.insert(200, "")
+
+pull parsed(line) {
+  stick found = text.captures(line, '^(\d+-\d+-\d+)T(\d+):(\d+):\d+Z (\w+) (\S+) (\d{3}) (\d+)ms$')
+  if found == null { snuff null }
+  snuff {day: found[1], hour: int(found[2]), method: found[4], path: found[5], status: int(found[6]), ms: int(found[7])}
+}
+
+roll rows = []
+roll odd = []
+for line in lines {
+  stick row = parsed(line)
+  if row == null { odd.push(line) } else { rows.push(row) }
+}
+exhale "${rows.len()} requests, ${odd.len()} other lines: ${odd}"
+
+pull percentile(sorted, p) {
+  if sorted.is_empty() { snuff 0 }
+  snuff sorted[math.min(sorted.len() - 1, math.floor(sorted.len() * p / 100))]
+}
+
+roll hours = {}
+for row in rows {
+  stick key = two(row.hour)
+  if not hours.has(key) { hours[key] = {n: 0, failed: 0, times: []} }
+  stick h = hours[key]
+  h.n += 1
+  if row.status >= 500 { h.failed += 1 }
+  h.times.push(row.ms)
+}
+exhale "hour  requests  failed   p50   p95"
+for key in hours.keys().sort() {
+  stick h = hours[key]
+  stick times = h.times.sort()
+  exhale "${key}    ${str(h.n).pad_left(8)}${str(h.failed).pad_left(8)}${str(percentile(times, 50)).pad_left(6)}${str(percentile(times, 95)).pad_left(6)}"
+}
+
+roll by_path = {}
+for row in rows { by_path.inc(row.path) }
+for e in by_path.entries().sort_by(pack(e) => [-e[1], e[0]]) { exhale "${str(e[1]).pad_left(4)} ${e[0]}" }
+
+stick slow = rows.filter(pack(r) => r.ms > 250).sort_by(pack(r) => -r.ms).slice(0, 5)
+for r in slow { exhale "${r.ms} ms ${r.method} ${r.path} at ${r.hour}" }
+stick statuses = rows.map(pack(r) => str(r.status)).counts()
+exhale statuses.keys().sort().map(pack(s) => "${s}: ${statuses[s]}").join(", ")
+exhale text.replace(lines[0], '\d+ms', "fast"), text.find_all(lines[1], '\d+').len()

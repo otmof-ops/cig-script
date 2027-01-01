@@ -9,6 +9,8 @@
 //! and `__wrap_memmove`. A build where those are missing does not link.
 //! `memcmp` and `bcmp` go the same way in every static build: musl compares
 //! byte by byte on any processor (#388).
+//! And the unwinder says nothing beside what a crash has to say
+//! (`src/unwinding.rs`).
 //! Only the `cig` binary is linked this way; every other target of the
 //! package, and every other platform, keeps its C library's routines.
 
@@ -20,6 +22,10 @@ fn main() {
     if cfg("CARGO_CFG_TARGET_ENV") == "musl" {
         for name in ["memcmp", "bcmp"] {
             println!("cargo:rustc-link-arg-bins=-Wl,--wrap={name}");
+        }
+        // 32-bit ARM unwinds in a way of its own.
+        if cfg("CARGO_CFG_TARGET_POINTER_WIDTH") == "64" {
+            println!("cargo:rustc-link-arg-bins=-Wl,--wrap=_Unwind_GetLanguageSpecificData");
         }
     }
     if cfg("CARGO_CFG_TARGET_ARCH") == "x86_64" && cfg("CARGO_CFG_TARGET_ENV") == "musl" {
