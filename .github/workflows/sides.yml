@@ -60,7 +60,8 @@ jobs:
           if [ -n "$LAYOUTS" ]; then
             python3 own/.github/layouts.py "$TARGET" side
           elif [ "$TRAINED" = true ]; then
-            python3 scripts/build-release.py "$TARGET"
+            # cig has it in scripts, its compiler in ci
+            python3 "$(ls scripts/build-release.py ci/build-release.py 2> /dev/null | head -1)" "$TARGET"
           else
             args=(); for b in $BINS; do args+=(--bin "$b"); done
             cargo build --locked --release --target "$TARGET" "${args[@]}"
