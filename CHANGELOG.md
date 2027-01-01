@@ -33,14 +33,14 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
-- **Compiled programs hold a quarter less memory and take 3% fewer cycles** (#388, decision 0014).
-  What only machine code calls had no profile in a release of cig, and lay all over the binary: a
-  compiled Sieve had 3.5 MB of it in memory to run 750 KB. A release builds a compiler for itself
-  first now. Programs of machine code train it beside the scripts, and what they come to lies
-  together, right behind what a start does. Over 49 programs the peak is 0.73 of what it was, and the
-  cycles 0.97: Sieve of Are We Fast Yet holds 3.2 MB and had 4.6, and small programs 2.0 to 2.4 where
-  they had 4.0 to 4.4. Behind that lies what the first run of a script does, which touches 40 pieces of the
-  binary where it touched 53 to 82.
+- **Compiled programs hold 40% less memory and take 4% fewer cycles** (#388, decision 0014). What
+  only machine code calls had no profile in a release of cig, and lay all over the binary: a compiled
+  Sieve had 3.5 MB of it in memory to run 750 KB. A release builds a compiler for itself first now.
+  Programs of machine code train it beside the scripts, and what they come to lies together, right
+  behind what a start does. What the training never ran lies apart, and the constants lie by who
+  reads them. Over 49 programs the peak is 0.60 of what it was and the cycles 0.96: Sieve of Are We
+  Fast Yet holds 2.2 MB and had 4.5. A start of `cig run` holds 1.2 MB and had 1.7. That goes for the
+  static releases for Linux, on x86-64 and on 64-bit ARM.
 - **cig is 2.3 MB smaller, and so is every compiled program** (#388, decision 0014). The linker's
   table of the names of cig's functions was a seventh of the file. They're there for crash reports,
   and a release on Linux has them packed now: 0.19 MB, in a section that's never loaded and that a
