@@ -62,7 +62,7 @@
 //! has begun is read from the environment then, as before.
 
 use std::ffi::{c_char, c_int, c_void};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 /// What mimalloc asks before it uses a piece of an arena (`mi_commit_fun_t`): whether it's wanted or
 /// let go of, where it is and how long, whether it's zeros (to be said), and what was handed over
@@ -104,6 +104,17 @@ const FOR_MIDDLING_BLOCKS: usize = 512 << 10;
 /// `MADV_POPULATE_WRITE`, Linux 5.14 and later. A kernel that does not
 /// know it says so, and the pages come in as they are touched.
 const POPULATE_WRITE: c_int = 23;
+/// From this size on a block's pages come in together ([`comes_in`]): four of them and more.
+pub const SOME_PAGES: usize = 16 << 10;
+const PAGE: usize = 4 << 10;
+/// What of the arena is in small pages, or may be.
+const SMALL_BYTES: usize = SMALL_HEAD_BYTES + HUGE;
+
+/// Where the arena lies. 0 where there is none, or the system can't bring pages in together.
+static ARENA: AtomicUsize = AtomicUsize::new(0);
+/// Which of its small pages [`comes_in`] has asked for, a bit each.
+static ASKED_FOR: [AtomicU64; SMALL_BYTES / PAGE / 64] =
+    [const { AtomicU64::new(0) }; SMALL_BYTES / PAGE / 64];
 
 /// Whether `before_mimalloc` turned transparent huge pages off, so
 /// `small_head` turns them back on (and never one the parent set).
@@ -244,6 +255,43 @@ extern "C" fn piece(
     true
 }
 
+/// A block of `bytes` that begins at `block` was made, and will be written to. What of it lies in
+/// the arena's small pages comes in with one call to the system, each page once in the process.
+///
+/// A page fault costs some 3,700 cycles of the kernel's, and 1,300 more of the program's own, which
+/// has to begin again with nothing at hand. One call for many pages costs 2,000 a page, most of it
+/// to clear them, and the program notices nothing.
+pub(crate) fn comes_in(block: *mut u8, bytes: usize) {
+    let arena = ARENA.load(Ordering::Relaxed);
+    let from = (block as usize).wrapping_sub(arena);
+    if arena == 0 || from >= SMALL_BYTES {
+        return;
+    }
+    let (first, end) = (from / PAGE, (from + bytes).min(SMALL_BYTES).div_ceil(PAGE));
+    let mut is_new = false;
+    for (n, asked_for) in ASKED_FOR
+        .iter()
+        .enumerate()
+        .take(end.div_ceil(64))
+        .skip(first / 64)
+    {
+        let (from, to) = (first.max(n * 64) - n * 64, end.min(n * 64 + 64) - n * 64);
+        let own = (u64::MAX >> (64 - (to - from))) << from;
+        if asked_for.load(Ordering::Relaxed) & own != own {
+            asked_for.fetch_or(own, Ordering::Relaxed);
+            is_new = true;
+        }
+    }
+    if is_new {
+        let start = (arena + first * PAGE) as *mut c_void;
+        // SAFETY: whole pages of the arena, which is there for the life of the process. They are
+        // there afterwards as a write would bring them in, and what they hold stays as it is.
+        if unsafe { libc::madvise(start, (end - first) * PAGE, POPULATE_WRITE) } != 0 {
+            ARENA.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
 fn arena_and_page_map() {
     // SAFETY: an anonymous private mapping of our own, trimmed to a
     // 2 MiB-aligned arena; `madvise` only changes how it is backed;
@@ -269,8 +317,6 @@ fn arena_and_page_map() {
                 libc::munmap(raw, lead);
             }
             let start = raw.cast::<u8>().add(lead);
-            #[cfg(test)]
-            tests::ARENA.store(start as usize, Ordering::Relaxed);
             let tail = HUGE - lead;
             if tail > 0 {
                 libc::munmap(start.add(ARENA_BYTES).cast(), tail);
@@ -298,6 +344,8 @@ fn arena_and_page_map() {
                 &mut id,
             ) {
                 libc::munmap(start.cast(), ARENA_BYTES);
+            } else {
+                ARENA.store(start as usize, Ordering::Relaxed);
             }
         }
         // The page map's first touch, while huge pages are still off.
@@ -373,10 +421,6 @@ mod tests {
         ("arena_is_numa_local", 0),
     ];
 
-    /// Where the first arena lies.
-    pub(super) static ARENA: std::sync::atomic::AtomicUsize =
-        std::sync::atomic::AtomicUsize::new(0);
-
     /// The child of the test below: a process that has used little of its heap.
     #[test]
     #[ignore = "a helper: the_arenas_books_are_as_long_as_they_are_asked_for runs it"]
@@ -423,6 +467,83 @@ mod tests {
 
     /// What kind of pages the system was told to use for the byte at `at`: `Some(true)` for huge
     /// ones. `None` where it has none and takes no advice about them.
+    /// How many of `bytes` at `at` are in memory, in pages.
+    fn there(at: usize, bytes: usize) -> usize {
+        let first = at / PAGE * PAGE;
+        let mut there = vec![0u8; (at + bytes).div_ceil(PAGE) - first / PAGE];
+        // SAFETY: pages that are mapped, and a byte for each.
+        let asked = unsafe {
+            libc::mincore(
+                first as *mut c_void,
+                there.len() * PAGE,
+                there.as_mut_ptr().cast(),
+            )
+        };
+        assert_eq!(asked, 0);
+        there.iter().filter(|page| **page & 1 == 1).count()
+    }
+
+    /// The child of the test below: blocks that nobody has written to yet.
+    #[test]
+    #[ignore = "a helper: a_block_of_some_pages_comes_in_whole runs it"]
+    fn helper_blocks_of_some_pages() {
+        if !is_child("helper_blocks_of_some_pages") {
+            return;
+        }
+        let arena = ARENA.load(Ordering::Relaxed);
+        let is_small = |block: &Vec<u8>| block.as_ptr() as usize - arena < SMALL_HEAD_BYTES;
+        for bytes in [SOME_PAGES, 50_000, 64 << 10] {
+            let mut block: Vec<u8> = Vec::with_capacity(bytes);
+            let at = block.as_ptr() as usize;
+            assert!(is_small(&block), "{at:#x} of {arena:#x}");
+            assert!(there(at, bytes) * PAGE >= bytes, "{bytes}");
+            // It grows, and has what it had.
+            block.extend((0..1000).map(|n| n as u8));
+            block.reserve_exact(2 * bytes);
+            let at = block.as_ptr() as usize;
+            if is_small(&block) {
+                assert!(there(at, 2 * bytes) * PAGE >= 2 * bytes, "{bytes}, grown");
+            }
+            assert!(block.iter().enumerate().all(|(n, byte)| *byte == n as u8));
+        }
+        // Zeros, and they are there.
+        let zeros = vec![0u8; 3 * SOME_PAGES];
+        assert!(is_small(&zeros));
+        assert!(there(zeros.as_ptr() as usize, zeros.len()) * PAGE >= zeros.len());
+        assert!(zeros.iter().all(|byte| *byte == 0));
+        // A block that lies further on is the system's to bring in, in pages as large as it likes.
+        let far: Vec<u8> = Vec::with_capacity(64 << 20);
+        assert!(there(far.as_ptr() as usize, far.capacity()) * PAGE < far.capacity() / 2);
+    }
+
+    #[test]
+    fn a_block_of_some_pages_comes_in_whole() {
+        held("helper_blocks_of_some_pages");
+    }
+
+    /// The bits of a block's pages, wherever it begins and ends.
+    #[test]
+    fn each_page_is_asked_for_once() {
+        // Another test may have asked for these: none asks for pages in the middle of the 2 MiB
+        // behind the head, where this binary's blocks don't come to.
+        let arena = ARENA.load(Ordering::Relaxed);
+        let at = SMALL_HEAD_BYTES + HUGE / 2;
+        let bits = || {
+            let words = ASKED_FOR.iter().skip(at / PAGE / 64).take(3);
+            let words: Vec<u64> = words.map(|word| word.load(Ordering::Relaxed)).collect();
+            words.iter().map(|word| word.count_ones()).sum::<u32>()
+        };
+        assert_eq!(bits(), 0);
+        // From the last byte of a page to the first of another, over the end of a word.
+        let (from, bytes) = (at + 61 * PAGE - 1, 5 * PAGE + 2);
+        comes_in((arena + from) as *mut u8, bytes);
+        assert_eq!(bits(), 7);
+        comes_in((arena + from) as *mut u8, bytes);
+        assert_eq!(bits(), 7);
+        comes_in((arena + at) as *mut u8, 128 * PAGE);
+        assert_eq!(bits(), 128);
+    }
+
     fn is_huge(at: usize) -> Option<bool> {
         let maps = std::fs::read_to_string("/proc/self/smaps").expect("the system's own");
         let mut is_there = false;
