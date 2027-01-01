@@ -288,6 +288,17 @@ fn s_find(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
 /// at its first slice alone ([`Text::is_one_byte`]); any other says where a
 /// character begins ([`Text::byte_of`]). No list of the characters is made.
 fn s_slice(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
+    // The everyday one: two numbers, and a text that's known to be one byte a character.
+    if let [Value::Str(text), Value::Int(start), Value::Int(end)] = a {
+        if Text::is_known_one_byte(text) {
+            let (start, end) = (within(*start, text.len()), within(*end, text.len()));
+            return Ok(match end.saturating_sub(start) {
+                n if n == text.len() => a[0].clone(),
+                1 => crate::value::char_str(char::from(text.as_bytes()[start])),
+                n => Value::Str(Text::part(text, start, start + n)),
+            });
+        }
+    }
     let text = expect_text(a, 0, "slice", s)?;
     let count = Text::characters(text);
     let (start, end) = slice_bounds(a, count, "slice", s)?;
@@ -384,17 +395,21 @@ fn slice_bounds(
     name: &str,
     s: Span,
 ) -> Result<(usize, usize), Diagnostic> {
-    let norm = |i: i64| -> usize {
-        let l = len as i64;
-        let v = if i < 0 { l + i } else { i };
-        v.clamp(0, l) as usize
-    };
-    let start = norm(expect_int(a, 1, name, s)?);
+    let start = within(expect_int(a, 1, name, s)?, len);
     let end = match a.get(2) {
         Some(Value::Null) | None => len,
-        Some(_) => norm(expect_int(a, 2, name, s)?),
+        Some(_) => within(expect_int(a, 2, name, s)?, len),
     };
     Ok((start, end.max(start)))
+}
+
+/// The place `i` in what has `len` of something, counted from its end where that's below zero. What
+/// lies outside is the end it's nearer to.
+#[inline(always)]
+fn within(i: i64, len: usize) -> usize {
+    let len = len as i64;
+    let i = if i < 0 { len + i } else { i };
+    i.clamp(0, len) as usize
 }
 
 // ----- lists -------------------------------------------------------------------
