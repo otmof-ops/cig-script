@@ -260,6 +260,56 @@ fn calls_of_a_bodys_own_nest_as_deep_as_calls_do_and_no_deeper() {
     }
 }
 
+/// How many calls the VM had to make for want of room in six turns of a loop, each of which does this
+/// with calls nested three thousand deep. At a start there are places for the registers of a
+/// thousand. The first call that goes deeper has the rest opened, and every body that stands below
+/// hears of it: so that's one call for the whole loop, and not one in each turn.
+fn refused_in(turn: &str, prints: &str) -> u64 {
+    let down = "pull down(n) {\n  if n == 0 {\n    snuff 0\n  }\n  snuff 1 + down(n - 1)\n}\npull ends(n, xs) {\n  if n == 0 {\n    snuff xs[5]\n  }\n  snuff 1 + ends(n - 1, xs)\n}\npull tried(n) {\n  try {\n    snuff ends(n, [1])\n  } ashtray e {\n    snuff down(n)\n  }\n}\n";
+    let src = format!(
+        "{down}pull many(n) {{\n  roll t = 0\n  for i in 0..n {{\n    t += {turn}\n  }}\n  snuff t\n}}\nexhale many(6)\n"
+    );
+    let (said, [made, back, refused]) = std::thread::scope(|s| {
+        let deep = std::thread::Builder::new().stack_size(256 << 20);
+        let run = deep.spawn_scoped(s, || {
+            super::super::stack_starts_here(256 << 20);
+            let p = script_program(&src);
+            p.attach_test_bodies_for_every_pc();
+            let buf = Buf::default();
+            let mut i = interp();
+            i.out = Box::new(buf.clone());
+            let (end, did) = counted(|| in_style(PLAIN, || run_script(&mut i, &p)));
+            assert!(end.is_ok(), "{:?}", end.err().map(|e| e.message));
+            (buf.text(), did.0)
+        });
+        run.expect("a thread").join().expect("it ends")
+    });
+    println!("{turn}: {made} made, {back} came back, {refused} refused");
+    assert_eq!(said.trim_end(), prints, "{turn}");
+    assert!(made + back > 17_000, "{turn}: {made} {back}");
+    refused
+}
+
+#[test]
+fn a_loop_hears_of_the_room_that_a_recursion_in_it_has_opened() {
+    assert_eq!(refused_in("down(3000)", "18000"), 1);
+}
+
+/// The function that `map` calls runs in a body that a host of its own stands at, and the loop's is
+/// the one below.
+#[test]
+fn a_loop_hears_of_the_room_that_was_opened_in_what_a_builtin_called() {
+    let turn = "[3000].map(pack(x) => down(x))[0] + down(3000)";
+    assert!(refused_in(turn, "36000") <= 2);
+}
+
+/// An error from far down ends three thousand calls at once, and the function that catches it goes
+/// down once more.
+#[test]
+fn a_loop_hears_of_the_room_that_an_error_came_up_through() {
+    assert!(refused_in("tried(3000)", "18000") <= 2);
+}
+
 #[test]
 fn every_body_is_credited_with_the_steps_it_counted_itself() {
     // The caller counts eight a turn, and the function one: it does nothing
@@ -605,7 +655,7 @@ fn behind_the_last_call_there_is_room_for_what_the_next_is_made_with() {
     let mut calls_from = |end: usize| {
         let most = m.room_for_calls(&p, end)?;
         assert!(m.stack.len() > end, "{end}");
-        Some(most - m.frames.len())
+        Some(most.records - m.frames.len())
     };
     for (end, calls) in [
         (0, Some(PLACES - 1)),

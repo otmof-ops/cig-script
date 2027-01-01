@@ -1,0 +1,107 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# Money that goes from one account to another or stays where it was, and a shelf that keeps the
+# answers that were asked for last.
+
+pull bank() { snuff {accounts: {}, entries: [], open: null} }
+pull account(b, name, cents) {
+  if b.accounts.has(name) { cough {message: "${name} is taken", code: "taken"} }
+  b.accounts[name] = {name: name, cents: cents, least: 0}
+}
+pull book(b, name, cents) {
+  stick a = b.accounts.get(name)
+  if a == null { cough {message: "no account ${name}", code: "unknown"} }
+  if a.cents + cents < a.least { cough {message: "${name} has ${shown(a.cents)}, not ${shown(-cents)}", code: "funds", short: a.least - a.cents - cents} }
+  if b.open == null { cough {message: "nothing is open", code: "closed"} }
+  a.cents += cents
+  b.open.push({name: name, cents: cents})
+}
+pull together(b, why, work) {
+  if b.open != null { cough {message: "one at a time", code: "open"} }
+  b.open = []
+  roll done = false
+  try {
+    work()
+    roll sum = 0
+    for e in b.open { sum += e.cents }
+    if sum != 0 { cough {message: "${shown(sum)} came from nowhere", code: "sum"} }
+    b.entries.push({why: why, parts: b.open})
+    done = true
+  } finally {
+    if not done {
+      for e in b.open.reverse() { b.accounts[e.name].cents -= e.cents }
+    }
+    b.open = null
+  }
+  snuff b.entries.len()
+}
+pull move(b, from, to, cents) {
+  snuff together(b, "${from} to ${to}", pack() {
+    book(b, to, cents)
+    book(b, from, -cents)
+  })
+}
+pull shown(cents) {
+  stick less = ["", "-"][int(cents < 0)]
+  stick all = math.abs(cents)
+  snuff "${less}${math.floor(all / 100)}.${str(all % 100).pad_left(2, "0")}"
+}
+
+stick b = bank()
+account(b, "ann", 120000)
+account(b, "bob", 2550)
+account(b, "shop", 0)
+b.accounts.bob.least = -5000
+stick tries = [
+  pack() => move(b, "ann", "shop", 4999),
+  pack() => move(b, "bob", "shop", 7500),
+  pack() => move(b, "bob", "ann", 100),
+  pack() => move(b, "cid", "ann", 100),
+  pack() => account(b, "ann", 1),
+  pack() => book(b, "ann", 1),
+  pack() => together(b, "a gift", pack() { book(b, "ann", 5) }),
+  pack() => together(b, "in one another", pack() { move(b, "ann", "bob", 1) }),
+]
+for t in tries {
+  try { exhale "entry", t() } ashtray e { exhale "no: ${e.message} (${e.code}) ${e?.short ?? ""}".trim() }
+}
+for i in 0..90 {
+  try { move(b, ["ann", "bob", "shop"][i % 3], ["bob", "shop", "ann"][(i * i) % 3], 100 + i * 37) } ashtray e { b.accounts.shop.least = -100 * i }
+}
+for a in b.accounts.values() { exhale a.name, shown(a.cents) }
+exhale b.accounts.values().map(pack(a) => a.cents).sum(), b.entries.len(), b.open
+
+# A shelf with so many places. What nobody has asked for the longest goes first.
+pull shelf(places, find) {
+  stick s = {places: places, kept: {}, asked: 0, found: 0}
+  s.get = pack(key) {
+    s.asked += 1
+    if s.kept.has(key) {
+      s.found += 1
+      stick value = s.kept[key]
+      s.kept.remove(key)
+      s.kept[key] = value
+      snuff value
+    }
+    stick value = find(key)
+    if s.kept.len() >= s.places { s.kept.remove(s.kept.keys().first()) }
+    s.kept[key] = value
+    snuff value
+  }
+  snuff s
+}
+pull steps_to_one(key) {
+  roll n = int(key)
+  roll steps = 0
+  while n != 1 {
+    if n % 2 == 0 { n = n / 2 } else { n = 3 * n + 1 }
+    steps += 1
+  }
+  snuff steps
+}
+for places in [4, 16, 64] {
+  stick s = shelf(places, steps_to_one)
+  roll all = 0
+  for i in 0..300 { all += s.get(str(1 + (i * i) % 41)) }
+  exhale "${places} places: ${s.found} of ${s.asked} were there, ${all}, ${s.kept.keys().slice(0, 4)}"
+}
