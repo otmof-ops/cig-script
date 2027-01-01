@@ -1,13 +1,17 @@
 [
   {
-    "name": "rel4",
+    "name": "rel5",
     "repository": "cig-script",
-    "commit": "18f69651a7ca34495e2c7f48ed9139a6405b2a19",
+    "commit": "04660ec3c0603ac7f1a970d6654c95a8bfd3820a",
     "bins": "cig",
     "trained": true,
     "layouts": {
       "plain": [],
-      "split": [
+      "never": [
+        "-Cllvm-args=-enable-split-machine-functions",
+        "-Cllvm-args=-mfs-psi-cutoff=0"
+      ],
+      "rare": [
         "-Cllvm-args=-enable-split-machine-functions"
       ]
     },
