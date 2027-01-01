@@ -2982,6 +2982,24 @@ probe = "none"
 remedy = "save the script to a file and warm or pin that"
 
 [[code]]
+code = "E811"
+title = "a system that runs nothing a program has written"
+meaning = "A release of cig for Linux has the code that hardly any run needs packed in its file, and unpacks a piece of it into memory when a run comes there. This system lets no memory run that a program has written, and no file that lies in memory either. So the piece can't be had, and the program ends at once. What it has burned until then is in the journal, as after any other end: the next cig run says so, and cig unburn puts it back. Compiled programs, cigcompile and cig-cherry are made the same way."
+fix = "allow it for this program, or use a cig that is built from its source: cargo build --release packs nothing"
+no = "these-are-mine"
+arises = ["any"]
+since = "1.27.0"
+related = ["E801", "E901"]
+[[code.cause]]
+why = "the service that runs cig has MemoryDenyWriteExecute=yes, and its filter forbids files in memory too"
+probe = "none"
+remedy = "leave MemoryDenyWriteExecute= out of that service, or allow memfd_create in its SystemCallFilter="
+[[code.cause]]
+why = "SELinux keeps the program in a domain that has neither execmem nor the right to run its own files in memory"
+probe = "none"
+remedy = "ausearch -m avc -c cig shows what was refused; give that domain execmem"
+
+[[code]]
 code = "E870"
 title = "a known malicious package"
 meaning = "A package in the lockfile is a known malicious package (an OSV MAL- advisory). The guard refuses the task before anything runs. Risk: critical. A finding of cig-orchestrator's guard, registered here so cig explain and doctor know it; the guard renders it in the cig voice at a terminal and plainly in CI, --plain, --json and SARIF."

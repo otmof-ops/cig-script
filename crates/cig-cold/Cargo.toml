@@ -1,0 +1,20 @@
+[package]
+name = "cig-cold"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "cig-cold: what a release of cig never runs in its training is packed, and comes out when it is needed"
+license = "FSL-1.1-ALv2"
+repository = "https://github.com/otmof-ops/cig-script"
+readme = "README.md"
+keywords = ["musl", "size", "zstd"]
+categories = ["no-std"]
+
+[lib]
+name = "cig_cold"
+path = "src/lib.rs"
+
+# The unpacker is the one that cig has for its tin. (The crate `zstd` brings the same.)
+[target.'cfg(target_env = "musl")'.dependencies]
+libc = { version = "0.2", default-features = false }
+zstd-sys = { version = "2", default-features = false }

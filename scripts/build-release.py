@@ -35,6 +35,7 @@ import sys
 import tempfile
 import time
 
+import pack_cold
 import pack_names
 import start_first
 
@@ -334,6 +335,8 @@ def main():
     if ordered:
         together(cig)
         say(pack_names.pack(cig, ROOT))
+        say(pack_cold.pack(cig))
+        check(cig)
         crashes(cig)
 
 

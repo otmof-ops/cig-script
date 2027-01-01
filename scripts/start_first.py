@@ -44,6 +44,8 @@ import subprocess
 import sys
 import tempfile
 
+import pack_cold
+
 # In how many pieces of 64 KB the code of a start may lie in the end, that of a compiled program of
 # bench/compute, and the constants that one of them reads. They are 6, 19 and 4. Far above that the
 # linker did not take the order.
@@ -808,7 +810,8 @@ def in_front(program, order, objects, places, reads):
     ):
         inside = "".join(f"    {one}\n" for one in inputs)
         script += f"SECTIONS\n{{\n{page}  {output}.start :\n  {{\n{inside}  }}\n}}\nINSERT BEFORE {output};\n"
-    return script
+    # And everything else of the code apart from that, so that it can be packed.
+    return script + pack_cold.for_packing()
 
 
 def runnable(path):
