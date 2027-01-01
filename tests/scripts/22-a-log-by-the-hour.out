@@ -1,0 +1,22 @@
+420 requests, 2 other lines: ["-- the log was rotated here --", ""]
+hour  requests  failed   p50   p95
+08          60       7   106   228
+09          60       8   127   271
+10          60       7   102   299
+11          60       8    87   220
+12          60       7   115   288
+13          60       8   123   310
+14          60       7   132   313
+  82 /api/items
+  74 /api/items/17
+  73 /cart
+  67 /login
+  62 /
+  62 /static/app.js
+389 ms GET /static/app.js at 11
+366 ms POST /api/items at 13
+361 ms GET /login at 13
+359 ms GET / at 14
+354 ms GET /api/items at 10
+200: 262, 304: 53, 404: 53, 500: 52
+2026-03-01T08:00:00Z GET /api/items 200 fast 8

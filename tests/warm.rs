@@ -3073,7 +3073,11 @@ fn a_run_that_ends_while_the_process_is_at_its_end_asks_once_more_behind_it() {
 /// comes behind it finds the verdict.
 #[test]
 fn two_runs_at_once_ask_once_more_between_them() {
-    let source = later_until_it_began("");
+    // Each goes on when both have asked and the compiler has the first question. A busy machine had
+    // the first at its end before the second had begun, and that one found nothing that it would
+    // have to ask for. And where the first process took its time, both were at their end before it
+    // read the profile, and there was one thing to ask and not two.
+    let source = later_until_it_began("").replace("\"began\"", "\"both-asked\"");
     let place = Place::new(&source);
     place.stand_in_that_is_held(&source);
     let start = || {
@@ -3081,7 +3085,11 @@ fn two_runs_at_once_ask_once_more_between_them() {
         let run = run.stdout(Stdio::piped()).stderr(Stdio::piped());
         run.spawn().expect("cig starts")
     };
-    for run in [start(), start()] {
+    let both = [start(), start()];
+    place.after(2, 0);
+    until("the first question", || place.questions() > 0);
+    fs::write(place.at("both-asked"), "").expect("lets both go on");
+    for run in both {
         let out = run.wait_with_output().expect("cig ends");
         assert_eq!(text(&out.stdout), LATER_SAYS, "{}", text(&out.stderr));
     }
@@ -3980,7 +3988,13 @@ fn explain_tiers_says_what_a_compiler_made_of_the_script() {
     for _ in 0..2 {
         place.run();
     }
-    let maker: [u8; 32] = place.trusted().expect("trusted").0.try_into().expect("32");
+    let trusted = place.trusted();
+    let what = (place.ended(), place.started(), place.doctor());
+    let maker: [u8; 32] = trusted
+        .unwrap_or_else(|| panic!("nobody is trusted: {what:?}"))
+        .0
+        .try_into()
+        .expect("32");
     place.rewrite_kept(HOT, |kept| {
         kept.maker = maker;
         let sum = kept.functions.iter_mut().find(|f| f.index == 1);
