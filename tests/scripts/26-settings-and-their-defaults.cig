@@ -121,4 +121,4 @@ for file in files {
   }
 }
 exhale json.stringify(laid_over(defaults, json.parse(files[0])), true)
-exhale defaults.server.port, path.join("etc", "app", "settings.json"), path.ext("a/b.tar.gz"), path.stem("a/b.txt")
+exhale defaults.server.port, path.base(path.join("etc", "app", "settings.json")), path.ext("a/b.tar.gz"), path.stem("a/b.txt")
