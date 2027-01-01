@@ -935,11 +935,13 @@ pub trait Host {
     /// Stand in the call in place the context names ([`Context::within`]), with
     /// the frames made of it and of the ones around it: the next [`Host::run`]
     /// or [`Host::again`] is for that call's function, on its registers
-    /// ([`Helpers::run_in`], [`Helpers::again_in`]). `false` with nothing
-    /// changed when the body has no such call.
-    fn step_in(&mut self, ctx: &mut Context) -> bool;
+    /// ([`Helpers::run_in`], [`Helpers::again_in`]), and goes on at `pc` there. So the
+    /// registers of these frames have what the bytecode has in them at that place, the
+    /// functions that nobody has made as well ([`Placed::LATE`](crate::Placed::LATE)).
+    /// `false` with nothing changed when the body has no such call.
+    fn step_in(&mut self, ctx: &mut Context, pc: u32) -> bool;
     /// Stand in the body's own function again, after [`Host::step_in`], with
-    /// the frames gone and the context the body's.
+    /// the frames gone and the context the body's. Those functions are gone, too.
     fn step_out(&mut self, ctx: &mut Context);
     /// [`Host::quick`] for the instruction at `pc` of the function of the call
     /// in place the context names, on its registers ([`Helpers::quick_in`]).
@@ -2776,7 +2778,7 @@ mod glue {
         // SAFETY: the caller's word. The host and the context are borrowed for
         // the length of each question alone: `ask` begins after the first and
         // ends before the second.
-        if !unsafe { asked::<H, _>(ctx, false, |host, cx| host.step_in(cx)) } {
+        if !unsafe { asked::<H, _>(ctx, false, |host, cx| host.step_in(cx, pc)) } {
             return Stop::Defect(pc).bits();
         }
         // SAFETY: the table is the one `Code::enter` made for this call of the

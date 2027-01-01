@@ -1,0 +1,91 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# Cards: a pack that is shuffled, hands that are dealt, what each is worth, and who wins how often.
+
+stick suits = ["clubs", "diamonds", "hearts", "spades"]
+stick marks = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "jack", "queen", "king", "ace"]
+stick kinds = ["nothing", "a pair", "two pairs", "three alike", "a straight", "a flush", "a full house", "four alike", "a straight flush"]
+
+pull chance(seed) {
+  stick c = {seed: seed}
+  c.below = pack(n) {
+    c.seed = (c.seed * 48271) % 2147483647
+    snuff c.seed % n
+  }
+  snuff c
+}
+pull all_cards() {
+  roll out = []
+  for s in 0..4 {
+    for m in 0..13 { out.push({suit: s, mark: m}) }
+  }
+  snuff out
+}
+pull shuffled(cards, c) {
+  roll out = cards.copy()
+  roll i = out.len() - 1
+  while i > 0 {
+    stick j = c.below(i + 1)
+    stick t = out[i]
+    out[i] = out[j]
+    out[j] = t
+    i -= 1
+  }
+  snuff out
+}
+pull shown(card) { snuff "${marks[card.mark]} of ${suits[card.suit]}" }
+
+pull worth(hand) {
+  stick high = hand.map(pack(c) => c.mark).sort().reverse()
+  roll same = {}
+  for m in high { same.inc(str(m)) }
+  stick groups = same.entries().map(pack(e) => [e[1], int(e[0])]).sort().reverse()
+  stick one_suit = hand.all(pack(c) => c.suit == hand[0].suit)
+  roll in_line = groups.len() == 5 and high[0] - high[4] == 4
+  roll top = high[0]
+  if high == [12, 3, 2, 1, 0] {
+    in_line = true
+    top = 3
+  }
+  stick most = groups[0][0]
+  stick second = groups.get(1, [0, 0])[0]
+  roll kind = 0
+  if in_line and one_suit { kind = 8 } else if most == 4 { kind = 7 } else if most == 3 and second == 2 { kind = 6 } else if one_suit { kind = 5 } else if in_line { kind = 4 } else if most == 3 { kind = 3 } else if most == 2 and second == 2 { kind = 2 } else if most == 2 { kind = 1 }
+  snuff {kind: kind, order: [kind, top] + groups.map(pack(g) => g[1])}
+}
+pull is_better(a, b) {
+  for i in 0..math.min(a.len(), b.len()) {
+    if a[i] != b[i] { snuff a[i] > b[i] }
+  }
+  snuff false
+}
+
+stick c = chance(2026)
+stick deck = shuffled(all_cards(), c)
+exhale deck.slice(0, 5).map(shown)
+exhale deck.map(pack(x) => x.suit * 13 + x.mark).sort() == 0..52
+
+pull hand(text) {
+  snuff text.split(" ").map(pack(w) => {suit: "cdhs".find(w[w.len() - 1]), mark: marks.index_of({j: "jack", q: "queen", k: "king", a: "ace"}.get(w.slice(0, w.len() - 1), w.slice(0, w.len() - 1)))})
+}
+for text in ["2c 3c 4c 5c 6c", "ah 2d 3s 4c 5h", "9c 9d 9h 9s 2c", "kd kc kh 4s 4d", "2h 9h jh 4h ah", "qs qd 7c 7d 3h", "10c js qd kh ac", "8d 8c 8h 2s jd", "as 3d 9c 9h 5c", "2c 4d 6h 8s 10c"] {
+  stick w = worth(hand(text))
+  exhale "${text.pad_right(16)} ${kinds[w.kind]}"
+}
+
+roll wins = [0, 0, 0]
+roll seen = [0].repeat(kinds.len())
+for round in 0..60 {
+  stick cards = shuffled(deck, c)
+  stick hands = [0, 1, 2].map(pack(p) => worth(cards.slice(p * 5, p * 5 + 5)))
+  roll best = 0
+  for p in 0..3 {
+    seen[hands[p].kind] += 1
+    if is_better(hands[p].order, hands[best].order) { best = p }
+  }
+  wins[best] += 1
+}
+exhale wins, wins.sum()
+for p in kinds.zip(seen) {
+  if p[1] > 0 { exhale "${str(p[1]).pad_left(4)} ${p[0]}" }
+}

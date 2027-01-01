@@ -3,7 +3,7 @@
 
 # 0039: A loop walks the list itself where nothing writes to it
 
-**Status:** accepted and built, 2026-12-30 (#388: idea I131). Amended 2026-12-31: a loop may write to other lists (section 5).
+**Status:** accepted and built, 2026-12-30 (#388: idea I131). Amended 2026-12-31: a loop may write to other lists (section 5). Amended 2027-01-01: it can be asked with a function known (section 6).
 
 ## Context
 
@@ -58,6 +58,12 @@ What has a copy as before:
 - a loop that writes through more than three registers, or through one whose number needs more than a byte. The answer is one word in the loop's cell, and says of each register what mustn't be there.
 
 **It holds for whoever runs the rest of the loop,** as section 1 does. It's said of the bytecode: no instruction of it writes to the list that lies in the loop's register. Machine code may end in the middle of a loop that it began, or come into one that the VM began, and neither has to know what the other one found. CigCompile reads the same rule (`cigscript::walks`) and looks into the same registers.
+
+### 6. It can be asked with a function known
+
+**Amended 2027-01-01.** `pull each(xs, f) { for x in xs { f(x) } }` calls a value, so by section 1 its loop has a copy. CigCompile writes such a walk in the place of its call, with the function that's handed to it, and there it's known what `f` is. `cigscript::walks::of_a_loop_with` is given the registers that hold a known function. It reads a call of one of them like a call by name, if nothing in the loop writes to that register.
+
+The VM asks as it did, since one frame's loop runs with whatever function comes next. If it goes on in the middle of such a walk, it finds the list itself in the loop's register and the same function in `f`, and so nothing writes to the list there either.
 
 ## What it gives
 

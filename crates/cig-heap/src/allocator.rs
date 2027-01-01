@@ -101,18 +101,6 @@ extern "C" {
     fn mi_usable_size(p: *const std::ffi::c_void) -> usize;
 }
 
-/// `block`, which was just made with `size` bytes or is null. One of some pages is brought in
-/// whole, where the heap's pages are small ([`crate::head`]).
-#[inline]
-fn made(block: *mut u8, size: usize) -> *mut u8 {
-    #[cfg(target_pointer_width = "64")]
-    if size >= crate::head::SOME_PAGES {
-        crate::head::comes_in(block, size);
-    }
-    let _ = size;
-    block
-}
-
 /// mimalloc as cig's global allocator.
 pub struct Mimalloc;
 
@@ -121,8 +109,8 @@ pub struct Mimalloc;
 // by mimalloc's aligned entries when not), or null. No method unwinds:
 // nothing here can panic and mimalloc is C. Nothing here reads or writes
 // through a block but to move one that grows, and no state is kept besides
-// mimalloc's own, which is thread-safe, and which pages were asked for,
-// which nothing but speed hangs on.
+// mimalloc's own, which is thread-safe, and which pages were asked for
+// ([`crate::head`]), which nothing but speed hangs on.
 unsafe impl GlobalAlloc for Mimalloc {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
@@ -131,15 +119,12 @@ unsafe impl GlobalAlloc for Mimalloc {
             // layout asks without being told: to 16 when it is of 16 bytes or
             // more, to its own block size when smaller, and `ordinary` let
             // through an alignment of at most 16 and at most the size.
-            made(unsafe { mi_malloc(layout.size()) }.cast(), layout.size())
+            unsafe { mi_malloc(layout.size()) }.cast()
         } else {
             // SAFETY: the caller's layout: an alignment that is a power of
             // two, which is what `mi_malloc_aligned` requires of it; it
             // answers null for one it cannot serve.
-            made(
-                unsafe { mi_malloc_aligned(layout.size(), layout.align()) }.cast(),
-                layout.size(),
-            )
+            unsafe { mi_malloc_aligned(layout.size(), layout.align()) }.cast()
         }
     }
 
@@ -148,13 +133,10 @@ unsafe impl GlobalAlloc for Mimalloc {
         if ordinary(layout.align(), layout.size()) {
             // SAFETY: as `alloc`'s plain entry; `mi_zalloc` is `mi_malloc`
             // with the block's bytes zero.
-            made(unsafe { mi_zalloc(layout.size()) }.cast(), layout.size())
+            unsafe { mi_zalloc(layout.size()) }.cast()
         } else {
             // SAFETY: as `alloc`'s aligned entry, the bytes zero.
-            made(
-                unsafe { mi_zalloc_aligned(layout.size(), layout.align()) }.cast(),
-                layout.size(),
-            )
+            unsafe { mi_zalloc_aligned(layout.size(), layout.align()) }.cast()
         }
     }
 
@@ -171,15 +153,18 @@ unsafe impl GlobalAlloc for Mimalloc {
         #[cfg(target_pointer_width = "64")]
         // SAFETY: the caller's pointer, a live block of mimalloc's.
         if new_size >= crate::head::SOME_PAGES && new_size > unsafe { mi_usable_size(ptr.cast()) } {
-            // It moves, as `mi_realloc` would have it, but its new pages come in before they're
-            // written to.
-            // SAFETY: the caller's: a size that is not zero and, rounded up to the alignment, is
-            // none too large.
+            // It moves, as `mi_realloc` would have it, but its new pages come in
+            // before they're written to. What grows will be filled: a block
+            // that's made with room for so much may never be.
+            // SAFETY: the caller's: a size that is not zero and, rounded up to
+            // the alignment, is none too large.
             let moved =
                 unsafe { self.alloc(Layout::from_size_align_unchecked(new_size, layout.align())) };
             if !moved.is_null() {
-                // SAFETY: two live blocks, so they lie apart. The old one is of the layout's size,
-                // and the new one is larger than what that one holds. It's freed once, here.
+                crate::head::comes_in(moved, new_size);
+                // SAFETY: two live blocks, so they lie apart. The old one is of
+                // the layout's size, and the new one is larger than what that
+                // one holds. It's freed once, here.
                 unsafe {
                     moved.copy_from_nonoverlapping(ptr, layout.size());
                     self.dealloc(ptr, layout);
