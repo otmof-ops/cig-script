@@ -272,15 +272,17 @@ def check(cig):
 
 def together(cig):
     """What a start of `cig` runs lies side by side."""
-    pieces, functions, size = start_first.together(cig)
-    say(f"a start runs {functions} functions, {size // 1024} KB, in {pieces} pieces of 64 KB")
-    if pieces > start_first.PIECES:
-        fail(f"that is more than {start_first.PIECES}: the linker did not take the order of scripts/start_first.py")
+    what = [("a start", start_first.PIECES, lambda: start_first.together(cig))]
     if COMPILER:
-        pieces, functions, size = start_first.programs_together(cig, COMPILER)
-        say(f"a compiled program runs {functions} functions, {size // 1024} KB, in {pieces} pieces at the most")
-        if pieces > start_first.PROGRAM_PIECES:
-            fail(f"that is more than {start_first.PROGRAM_PIECES}")
+        programs = lambda: start_first.programs_together(cig, COMPILER)
+        what.append(("a compiled program", start_first.PROGRAM_PIECES, programs))
+    for who, most, lie in what:
+        (pieces, functions, size), (constants, read) = lie()
+        say(f"{who} runs {functions} functions, {size // 1024} KB, in {pieces} pieces of 64 KB")
+        say(f"{who} reads {read // 1024} KB of constants, in {constants} pieces")
+        if pieces > most or constants > start_first.CONSTANT_PIECES:
+            most = f"{most} for functions and {start_first.CONSTANT_PIECES} for constants"
+            fail(f"that is more than {most}: the linker did not take the order of scripts/start_first.py")
 
 
 # The ways to have cig crash (`CIG_INTERNAL_PANIC`): with which engine, and a part of the name of the

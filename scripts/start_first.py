@@ -44,11 +44,12 @@ import subprocess
 import sys
 import tempfile
 
-# In how many pieces of 64 KB the code of a start may lie in the end, and that of a compiled
-# program of bench/compute. They are 12 and some 20; far above that the linker did not take the
-# order.
-PIECES = 20
-PROGRAM_PIECES = 34
+# In how many pieces of 64 KB the code of a start may lie in the end, that of a compiled program of
+# bench/compute, and the constants that one of them reads. They are 6, 19 and 4. Far above that the
+# linker did not take the order.
+PIECES = 12
+PROGRAM_PIECES = 30
+CONSTANT_PIECES = 10
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -724,13 +725,14 @@ def constants(path, functions):
 
 def read_first(places, reads):
     """The constants in the pages that runs have read (`reads`: a set of pages for each), as a linker's
-    script names them: first what most runs did, and apart from those the ones that are longer than
-    a page, which are read in a few places. `places` is the map that GNU's linker writes of a
-    program, and says where each object's sections lie. Of another linker's nothing is found. What
-    that one merges, it lists at places where nothing of it is: [`merged`]."""
+    script names them: those that at least half of the runs did, the ones that fewer did, and apart
+    from both the ones that are longer than a page, which are read in a few places. First come those
+    that most runs read. `places` is the map that GNU's linker writes of a program, and says where
+    each object's sections lie. Of another linker's nothing is found. What that one merges, it lists
+    at places where nothing of it is: [`merged`]."""
     many = collections.Counter(page for read in reads for page in read)
     line = re.compile(r"^ (\.rodata\S*)\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+(\S.*)$", re.M)
-    found = {}
+    often, seldom, long = {}, {}, {}
     for name, at, length, of in line.findall(places):
         if MERGED.search(name):
             continue
@@ -738,25 +740,24 @@ def read_first(places, reads):
         pages = range(at // PAGE * PAGE, at + length, PAGE) if length else ()
         runs = max((many[page] for page in pages), default=0)
         if runs:
-            found.setdefault(one_of(name, of), (length > PAGE, -runs, at))
-    ordered = sorted(found, key=found.get)
-    short = sum(not is_long for is_long, _, _ in found.values())
-    return ordered[:short], ordered[short:]
+            found = long if length > PAGE else often if 2 * runs >= len(reads) else seldom
+            found.setdefault(one_of(name, of), (-runs, at))
+    return [sorted(found, key=found.get) for found in (often, seldom, long)]
 
 
 def merged(places, functions):
     """What the linker merges, as a script names it: numbers, which each object has in one section for
-    a size, and behind them the texts. Those of the `functions` come first, in their order, and last
-    what Rust's `format!` writes from, which is the most of it and which no start needs. The linker
-    makes one block of all texts, where the first of them is, and keeps their order. `places` is its
-    map, as for [`read_first`]: compilers of C give the texts of a function a section of its name."""
+    a size, and the texts of C, 14 KB, in which mimalloc has the names of its options. Those that
+    Rust's `format!` writes from are ten times as much. The linker makes one block of all that one
+    section gets, in the order of the files, so they have to stay where they are. `places` is its
+    map, as for [`read_first`]: a compiler of C gives the texts of a function a section of its name."""
     place, found = {name: n for n, name in enumerate(functions)}, {}
     for name in re.findall(r"^ (\.rodata\.\S+)", places, re.M):
         of = MERGED.sub("", name).removeprefix(".rodata.")
         if MERGED.search(name) and of in place:
             found[name] = place[of]
     texts = [f"*({name})" for name in sorted(found, key=lambda name: (found[name], name))]
-    return ["*(.rodata.cst*)", *texts, "*(EXCLUDE_FILE(*.rcgu.o) .rodata.str*)", "*(.rodata.str*)"]
+    return ["*(.rodata.cst*)", *texts, "*(EXCLUDE_FILE(*.rcgu.o) .rodata.str*)"]
 
 
 def one_of(section, of):
@@ -787,8 +788,8 @@ def in_front(program, order, objects, places, reads):
             sections = [f".text.split.{name.removesuffix('.cold')}"]
         copies = [f"{section}.[0-9]*" for section in sections if name in several]
         lines.append(f"*({' '.join(sections + copies)})")
-    short, long = read_first(places, reads)
-    texts = [*short, *merged(places, functions), *long]
+    often, seldom, long = read_first(places, reads)
+    texts = [*often, *merged(places, functions), *seldom, *long]
     texts += [f"*({name})" for path in objects for name in constants(path, functions)]
     script = ""
     # `.text` alone is assembly that nobody named: 3 KB in all. The constants begin on a page of
@@ -828,20 +829,26 @@ def pieces(program, met):
     return len(there), len(met), sum(length[f] for f in met)
 
 
+def read(pages):
+    """In how many pieces of 64 KB the `pages` of constants lie, and how large they are."""
+    return len({page >> 16 for page in pages}), len(pages) * PAGE
+
+
 def together(cig):
     """In how many pieces of 64 KB the functions lie that the plainest start of `cig` runs, how
-    many they are, and how large."""
+    many they are, and how large. And the same of the constants it reads ([`read`])."""
     with Starts(cig) as starts:
         _, met = starts.plainest()
-        return pieces(starts.program, met)
+        return pieces(starts.program, met), read(starts.program.reads[-1])
 
 
 def programs_together(cig, compiler):
     """The same of compiled programs, made by `compiler` of bench/compute: of the one whose
-    functions lie in the most pieces."""
+    functions lie in the most pieces, and of the one whose constants do."""
     with Starts(cig) as starts:
         of_bench = [(path, text) for path, text in training() if path.parent.name == "compute"]
-        return max(pieces(program, met) for program, met in starts.programs(compiler, of_bench))
+        code = max(pieces(program, met) for program, met in starts.programs(compiler, of_bench))
+        return code, max(map(read, starts.program.reads))
 
 
 def link_in_order(cc, args, watched):
