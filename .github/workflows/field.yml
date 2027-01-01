@@ -111,8 +111,9 @@ jobs:
           df -h /
 
       # cigcompile, cig-cherry, cig and cigar have to be of one build: a cig starts no compiler that was
-      # made for another. cig-compile pins the other two. cig is built as its release is, from a profile
-      # (decision 0014), and everything is static with musl, as it ships.
+      # made for another. cig-compile pins the other two. cig and the compiler are built as their releases
+      # are, from a profile of what they do (decision 0014, and cig-compile's 0051), and everything is
+      # static with musl, as it ships. The others are official releases, or built as their documents say.
       - name: cig's own tools, one build of all four
         run: |
           set -euo pipefail
@@ -131,8 +132,17 @@ jobs:
           pinned cigscript cig-script ../cig-src cig
           pinned cigarscript cigar-script ../cigar-src cigar
           built() { (cd "$1" && rustup target add "$target" && shift && cargo build --release --locked --target "$target" "$@"); }
-          (cd ../cig-src && rustup target add "$target" && python3 scripts/build-release.py "$target")
-          built ../cig-compile --bin cigcompile --bin cig-cherry
+          # A cig is trained with programs of machine code as well, which a plain cigcompile makes for it.
+          (cd ../cig-compile && cargo build --release --locked --bin cigcompile)
+          compiler="$(cd ../cig-compile && pwd)/target/release/cigcompile"
+          (cd ../cig-src && rustup target add "$target" && CIG_COMPILER="$compiler" python3 scripts/build-release.py "$target")
+          (
+            cd ../cig-compile && rustup target add "$target"
+            if [ "$ARCH" = aarch64 ]; then    # rustc links it at a fixed address; its release doesn't
+              export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$PWD/ci/static-pie.sh" CIG_STATIC_PIE_CC=cc
+            fi
+            python3 ci/build-release.py "$target"
+          )
           built ../cigar-src --bin cigar
           install -m 755 "../cig-src/target/$target/release/cig" "$CIG_FIELD_OURS/cig"
           install -m 755 "$CIG_FIELD_OURS/cig" "$CIG_FIELD_OURS/cig-runtime"

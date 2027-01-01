@@ -17,7 +17,8 @@ categories = ["compilers"]
 name = "cig_native"
 path = "src/lib.rs"
 
-[target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+# Where a room is pages of the system's own (src/room.rs), and Linux's own calls.
+[target.'cfg(all(target_pointer_width = "64", any(target_os = "linux", target_os = "macos", target_os = "freebsd")))'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]

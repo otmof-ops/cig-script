@@ -368,6 +368,19 @@ pub struct Mark {
 }
 
 impl Mark {
+    /// The mark as text: what `cig-cherry --versions --file` is told, to see whether it is the
+    /// file that was started.
+    pub fn written(&self) -> String {
+        let Mark {
+            len,
+            secs,
+            nanos,
+            changed_secs,
+            changed_nanos,
+        } = self;
+        format!("{len}:{secs}.{nanos}:{changed_secs}.{changed_nanos}")
+    }
+
     /// The mark of the file `path` leads to, through any link, as
     /// starting a program there would follow it: one `stat`.
     #[cfg(not(windows))]

@@ -1149,6 +1149,24 @@ impl Lowerer {
                 }
             }
         }
+        // `[null].repeat(n)`: the list is made when it's known how long it's to be, so whoever makes
+        // it can have the room for all of it at once. What it has is a constant, and nobody sees
+        // that the count came first.
+        if !safe
+            && name == "repeat"
+            && args.len() == 1
+            && prefix.is_none()
+            && of_one_constant(receiver)
+        {
+            let a = self.args(args, out, prefix)?;
+            let recv = self.expr(receiver, out)?;
+            let kind = Kind::CallMethod {
+                recv,
+                name: name.to_string(),
+                args: a,
+            };
+            return Ok(self.value(out, span, kind, Ty::Dynamic));
+        }
         let recv = self.expr(receiver, out)?;
         if safe {
             let mut rhs = Block::default();
@@ -1358,6 +1376,23 @@ impl Lowerer {
                 }
             }
         })
+    }
+}
+
+/// Whether `e` is a list with one item, which is the same whenever it's looked at.
+fn of_one_constant(e: &Expr) -> bool {
+    let ExprKind::List(items) = &e.kind else {
+        return false;
+    };
+    matches!(&items[..], [one] if is_constant(one))
+}
+
+/// Whether `e` is written as null, a number, a bool, or a text with nothing put into it.
+fn is_constant(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Null | ExprKind::Bool(_) | ExprKind::Int(_) | ExprKind::Float(_) => true,
+        ExprKind::Str(pieces) => pieces.iter().all(|p| matches!(p, StrPiece::Lit(_))),
+        _ => false,
     }
 }
 
