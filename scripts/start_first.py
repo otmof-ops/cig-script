@@ -201,7 +201,7 @@ class Program(Elf):
                 continue
             event, sent = how >> 16, os.WSTOPSIG(how)
             # One that stands can be killed all the same, and is gone when it's asked.
-            with contextlib.suppress(ProcessLookupError, FileNotFoundError):
+            with contextlib.suppress(ProcessLookupError, FileNotFoundError, PermissionError):
                 if pid not in processes:
                     # A new one. Who made it may have ended by now and can't be asked. A thread has
                     # its process's memory. A process has a copy of its maker's, or the very same
