@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Links cig twice: once to see what a start of it runs, and once more with that in front.
+"""Links cig to see what a start of it runs, and again with that in front.
 
     start_first.py ARGUMENT...
 
@@ -15,9 +15,12 @@ to, the C library's and the standard library's too, in 0.2 seconds and without a
 link has those functions side by side, and the constants they refer to. The linker is told so by a
 script that adds to its own: what the script names and is not there costs nothing.
 
-A run that goes on for more than some milliseconds comes to 300 functions more, half a megabyte
-that lay in 30 other pieces. So behind those of a start lie the ones that the programs of
-bench/compute come to, those first that most of them do.
+Behind those of a start lie the ones that programs of machine code come to, where there is a
+compiler for them (START_FIRST_COMPILER), and then those of scripts that run for longer. Each time
+those come first that most of them do.
+
+Then the second program is run in the same ways. The pages of its constants are closed until
+somebody reads one, and the third link has those that were read in front of the others.
 
 Linux, on x86-64 and 64-bit ARM, with GNU's linker or LLVM's.
 """
@@ -782,23 +785,30 @@ def programs_together(cig, compiler):
         return max(pieces(program, met) for program, met in starts.programs(compiler, of_bench))
 
 
-def link_twice(cc, args, watched):
-    """Links by the C compiler `cc` as `args` say, and then once more with the functions in front
-    that `watched` names of the program that came of it: it's given the program's path, and gives
-    it back as a `Program` with their addresses, in order."""
+def link_in_order(cc, args, watched):
+    """Links by the C compiler `cc` as `args` say, and then with the functions in front that `watched`
+    names of the program that came of it: it's given the program's path, and gives it back as a
+    `Program` with their addresses, in order. And once more with the constants in front that are
+    read then."""
     link = [cc, *args]
     out = pathlib.Path(args[args.index("-o") + 1])
-    places = out.with_name(f"{out.name}.map")
-    subprocess.run([*link, f"-Wl,-Map,{places}"], check=True)
+    order, places = (out.with_name(f"{out.name}.{what}") for what in ("ld", "map"))
+    subprocess.run(link, check=True)
     # GNU's linker keeps code in pages of its own on x86-64, and on ARM it does not.
     apart = not runnable(out)
     program, met = watched(out)
     # The one object that is all of its Rust.
     objects = [a for a in args if a.endswith(".rcgu.o")]
-    order = out.with_name(f"{out.name}.ld")
-    read = read_first(places.read_text(encoding="utf-8", errors="replace"), program.reads)
-    order.write_text(in_front(program, met, objects, read), encoding="utf-8")
-    subprocess.run([*link, f"-Wl,-T,{order}"], check=True)
+
+    def links(read):
+        order.write_text(in_front(program, met, objects, read), encoding="utf-8")
+        subprocess.run([*link, f"-Wl,-T,{order}", f"-Wl,-Map,{places}"], check=True)
+
+    # In the first program a page that's read has some fifty constants, and one of them was wanted.
+    # Once they lie by their functions those that are read lie on a third as many pages.
+    links(([], []))
+    again, _ = watched(out)
+    links(read_first(places.read_text(encoding="utf-8", errors="replace"), again.reads))
     if apart and runnable(out):
         fail(f"{runnable(out)[0]} of {out} lies in pages that can be run, and only code did before")
 
@@ -811,7 +821,7 @@ def starts_of(cig):
 def main(args):
     if "-o" not in args:
         sys.exit(__doc__)
-    link_twice(os.environ.get("START_FIRST_CC", "cc"), args, starts_of)
+    link_in_order(os.environ.get("START_FIRST_CC", "cc"), args, starts_of)
 
 
 if __name__ == "__main__":
