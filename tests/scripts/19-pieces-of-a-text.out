@@ -1,0 +1,6 @@
+1445 asked
+13 two t true true thre
+one three true
+slice: argument 3 must be an int, got string ("1")
+slice: argument 3 must be an int, got float (1.5)
+slice: argument 3 must be an int, got list ([1])

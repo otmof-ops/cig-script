@@ -243,7 +243,7 @@ class Session:
         self.why_dry = [] if timed else ["a check, not a measurement"]
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         self.name = a.session or f"{re.sub(r'[^a-z0-9]+', '-', self.machine.lower()).strip('-')}-{stamp}"
-        folder = os.path.join(field.root, "run", "rows")
+        folder = os.path.join(field.root, "run", getattr(a, "rows_in", "rows"))
         os.makedirs(folder, exist_ok=True)
         self.path = os.path.join(folder, self.name + ".jsonl")
         self.got = {}            # (suite, program, table, mode) -> dimension -> pass -> value

@@ -60,6 +60,19 @@ extern "C" {
         exclusive: bool,
         arena_id: *mut *mut c_void,
     ) -> bool;
+    fn mi_manage_memory(
+        start: *mut c_void,
+        size: usize,
+        is_committed: bool,
+        is_pinned: bool,
+        is_zero: bool,
+        numa_node: c_int,
+        exclusive: bool,
+        commit_fun: extern "C" fn(bool, *mut c_void, usize, *mut bool, *mut c_void) -> bool,
+        commit_fun_arg: *mut c_void,
+        arena_id: *mut *mut c_void,
+    ) -> bool;
+    fn getenv(name: *const c_char) -> *const c_char;
     fn mi_malloc(size: usize) -> *mut c_void;
     fn mi_free(p: *mut c_void);
     /// The C library's list of the environment: pointers to
@@ -77,6 +90,48 @@ pub const SMALL_HEAD_BYTES: usize = 4 << 20;
 /// record for each 64 KiB in use. A hello has some thirty, which is a page.
 pub const ARENA_BOOKS_BYTES: usize = 6 << 12;
 const HUGE: usize = 2 << 20;
+
+/// EXPERIMENT: which pieces of the arena are in small pages. 0: as it was.
+static RULE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(99);
+/// EXPERIMENT: which of the arena's 16 units of 2 MiB somebody has had a piece of.
+static TAKEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+extern "C" fn piece(wanted: bool, start: *mut c_void, bytes: usize, _: *mut bool, arena: *mut c_void) -> bool {
+    unsafe {
+        if !wanted {
+            libc::madvise(start, bytes, libc::MADV_DONTNEED);
+            return false;
+        }
+        let rule = RULE.load(Ordering::Relaxed);
+        let slices = bytes >> 16;
+        let first = (start as usize - arena as usize) / HUGE;
+        let last = (start as usize - arena as usize + bytes - 1) / HUGE;
+        let units = (1usize << (last + 1)) - (1usize << first);
+        let had = TAKEN.fetch_or(units, Ordering::Relaxed);
+        // 1: the first half of a page for blocks of 64 to 512 KiB.
+        if slices == 64 && rule & 1 != 0 {
+            libc::madvise(start, HUGE, libc::MADV_NOHUGEPAGE);
+        }
+        // 2: a unit whose first piece is a page for blocks of 8 to 64 KiB.
+        if slices == 8 && rule & 2 != 0 && had & (1 << first) == 0 && first > 1 {
+            libc::madvise(((start as usize) & !(HUGE - 1)) as *mut c_void, HUGE, libc::MADV_NOHUGEPAGE);
+        }
+        // 4: units that a block of its own fills to less than half, if it's the first there.
+        if slices != 1 && slices != 8 && slices != 64 && rule & 4 != 0 {
+            for unit in first..=last {
+                let from = (arena as usize + unit * HUGE).max(start as usize);
+                let to = (arena as usize + (unit + 1) * HUGE).min(start as usize + bytes);
+                if had & (1 << unit) == 0 && unit > 1 && to - from < HUGE / 2 {
+                    libc::madvise((arena as usize + unit * HUGE) as *mut c_void, HUGE, libc::MADV_NOHUGEPAGE);
+                }
+            }
+        }
+        // 8: both halves of a page for blocks of 64 to 512 KiB.
+        if slices == 64 && rule & 8 != 0 {
+            libc::madvise(start, 2 * HUGE, libc::MADV_NOHUGEPAGE);
+        }
+    }
+    true
+}
 /// `MADV_POPULATE_WRITE`, Linux 5.14 and later. A kernel that does not
 /// know it says so, and the pages come in as they are touched.
 const POPULATE_WRITE: c_int = 23;
@@ -164,6 +219,16 @@ impl Drop for PutBack {
 pub extern "C" fn before_mimalloc() {
     // SAFETY: prctl with documented options and no pointers.
     unsafe {
+        let rule = getenv(c"HEAP_RULE".as_ptr());
+        if !rule.is_null() && (*rule as u8).is_ascii_digit() {
+            let mut n = 0usize;
+            let mut at = rule;
+            while (*at as u8).is_ascii_digit() {
+                n = n * 10 + (*at as u8 - b'0') as usize;
+                at = at.add(1);
+            }
+            RULE.store(n, Ordering::Relaxed);
+        }
         if libc::prctl(libc::PR_GET_THP_DISABLE, 0, 0, 0, 0) == 0
             && libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0) == 0
         {
@@ -222,7 +287,9 @@ fn arena_and_page_map() {
             // Brought in by one call: a page fault each otherwise.
             libc::madvise(start.cast(), ARENA_BOOKS_BYTES, POPULATE_WRITE);
             let mut id: *mut c_void = std::ptr::null_mut();
-            if !mi_manage_os_memory_ex(
+            if RULE.load(Ordering::Relaxed) != 99 {
+                mi_manage_memory(start.cast(), ARENA_BYTES, false, false, true, -1, false, piece, start.cast(), &mut id);
+            } else if !mi_manage_os_memory_ex(
                 start.cast(),
                 ARENA_BYTES,
                 true,
