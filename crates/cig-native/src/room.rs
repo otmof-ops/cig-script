@@ -353,8 +353,8 @@ impl<T: Zero> Drop for Pile<T> {
 #[cfg(any(
     windows,
     all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+        target_pointer_width = "64",
+        any(target_os = "linux", target_os = "macos", target_os = "freebsd")
     )
 ))]
 fn page_of(at: usize) -> usize {
@@ -364,8 +364,8 @@ fn page_of(at: usize) -> usize {
 }
 
 #[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
+    target_pointer_width = "64",
+    any(target_os = "linux", target_os = "macos", target_os = "freebsd")
 ))]
 mod sys {
     //! Pages of the system's own.
@@ -373,8 +373,19 @@ mod sys {
     use super::page_of;
     use core::ptr::NonNull;
 
+    /// Linux counts what a process could write to, unless it's told that this is not meant.
+    #[cfg(target_os = "linux")]
+    const UNCOUNTED: libc::c_int = libc::MAP_NORESERVE;
+    /// The others count what it can write to now.
+    #[cfg(not(target_os = "linux"))]
+    const UNCOUNTED: libc::c_int = 0;
+
     /// How many bytes of addresses this process may have, if somebody has set a limit.
     pub(super) fn limit() -> Option<usize> {
+        if cfg!(target_os = "macos") {
+            // It can be set there, and nobody is held to it.
+            return None;
+        }
         let mut limit = libc::rlimit {
             rlim_cur: libc::RLIM_INFINITY,
             rlim_max: libc::RLIM_INFINITY,
@@ -396,15 +407,16 @@ mod sys {
                 core::ptr::null_mut(),
                 bytes,
                 libc::PROT_NONE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | UNCOUNTED,
                 -1,
                 0,
             );
             if at == libc::MAP_FAILED {
                 return None;
             }
-            // A system may give two megabytes for the first byte that is written, and
+            // Linux may give two megabytes for the first byte that is written, and
             // makes them zeros first: longer than a small script takes in all.
+            #[cfg(target_os = "linux")]
             libc::madvise(at, bytes, libc::MADV_NOHUGEPAGE);
             NonNull::new(at.cast())
         }
@@ -497,13 +509,15 @@ mod sys {
 #[cfg(not(any(
     windows,
     all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
+        target_pointer_width = "64",
+        any(target_os = "linux", target_os = "macos", target_os = "freebsd")
     )
 )))]
 mod sys {
-    //! The heap's, which takes a piece as long as this from the system as it is. Where machine
-    //! code runs on such a one, it doesn't count what a process hasn't touched.
+    //! The heap's. No machine code of cig's runs on any of these, so only tests have a room
+    //! there. Whoever gives one of them machine code gives it pages of its own first: a heap
+    //! keeps a piece that was let go of, and makes zeros of it by hand when it's asked for again.
+    //! macOS and FreeBSD had theirs from here, and each machine of a test wrote 171 MiB of zeros.
 
     use core::ptr::NonNull;
     use std::alloc::{alloc_zeroed, dealloc, Layout};

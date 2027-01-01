@@ -20,7 +20,7 @@ and
 
 The compiler writes a section with this crate and the runtime reads it
 with this crate, so the two cannot disagree about a byte. It depends on
-`libc`, on the targets that have a loader, and on nothing else.
+`libc`, on 64-bit Linux, macOS and FreeBSD, and on nothing else.
 
 A script that is not built into a program can have native code too:
 `cig cherry warm` keeps the bodies of its planned loops in the tin, one
