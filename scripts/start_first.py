@@ -335,8 +335,9 @@ class Starts:
         return hello, self.of("run", hello)
 
     def all(self):
-        """The functions that starts come to: the plainest one's first, then what others add. Behind
-        them what programs come to beyond that."""
+        """The functions that starts come to: the plainest one's first. Behind them what compiled
+        programs come to beyond that, then what the first runs of scripts do, and last what only
+        other starts need."""
         hello, order = self.plainest()
         # The one module the tin has by now. Its own bytes come after what seals them.
         (kept,) = (self.dir / ".cigscript/tin/modules").glob("*/*")
@@ -345,16 +346,14 @@ class Starts:
         (self.dir / "start").write_bytes(compiled(self.cig, version, hello.read_bytes(), module))
         (self.dir / "start").chmod(0o755)
         order += self.of(program=Program(self.dir / "start"))
-        order += self.by_machine_code()
-        everyday = self.script("everyday", EVERYDAY)
-        order += self.of("run", everyday) + self.of("run", everyday)
+        order += self.by_machine_code() + self.first_runs()
+        order += self.of("run", self.script("everyday", EVERYDAY))
         order += self.of("run", self.script("wrong", "exhale [1, 2][5]\n"), code=1)
         order += self.of("run", self.script("no-script", "roll = 3\n"), code=2)
-        order += self.of("run", hello, CIGSCRIPT_HOME=str(self.dir / "elsewhere" / "cig"))
         for args in (["--version"], ["check", hello], ["runs"], ["--help"]):
             order += self.of(*args)
         shutil.rmtree(self.dir / ".cigscript")
-        order += self.of("run", hello) + self.shared()
+        order += self.of("run", hello)
         return list(dict.fromkeys(order))
 
     def by_machine_code(self):
@@ -370,12 +369,15 @@ class Starts:
             runs.append(self.of(program=Program(made)))
         return most_first(runs)
 
-    def shared(self):
-        """The functions that programs come to, those first that most of them do."""
-        runs = [self.of("run", program) for program in sorted(PROGRAMS.glob("*.cig"))]
-        if not runs:
+    def first_runs(self):
+        """The functions that the first runs of scripts come to, each in a home that never saw one,
+        those first that most of them do."""
+        scripts = sorted(PROGRAMS.glob("*.cig"))
+        if not scripts:
             fail(f"no program in {PROGRAMS}")
-        return most_first(runs)
+        scripts.append(self.script("everyday", EVERYDAY))
+        homes = self.dir / "elsewhere"
+        return most_first([self.of("run", one, CIGSCRIPT_HOME=str(homes / one.stem)) for one in scripts])
 
 
 def constants(path, functions):
