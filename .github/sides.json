@@ -1,30 +1,21 @@
 [
   {
-    "name": "rel7",
+    "name": "rel8",
     "repository": "cig-script",
-    "commit": "68827827458d35a389d821426d557c2c369151bf",
+    "commit": "fdc3e56dc5e0f7a8602c0700d3273b040669bb2d",
     "bins": "cig",
     "trained": true,
-    "layouts": {
-      "cold0": [
-        "-Cllvm-args=-enable-split-machine-functions",
-        "-Cllvm-args=-mfs-psi-cutoff=0",
-        "-Cllvm-args=-inline-cold-callsite-threshold=0",
-        "-Cllvm-args=-inlinecold-threshold=0"
-      ],
-      "outline": [
-        "-Cllvm-args=-enable-split-machine-functions",
-        "-Cllvm-args=-mfs-psi-cutoff=0",
-        "-Cllvm-args=-enable-machine-outliner=optimistic-pgo"
-      ],
-      "both": [
-        "-Cllvm-args=-enable-split-machine-functions",
-        "-Cllvm-args=-mfs-psi-cutoff=0",
-        "-Cllvm-args=-inline-cold-callsite-threshold=0",
-        "-Cllvm-args=-inlinecold-threshold=0",
-        "-Cllvm-args=-enable-machine-outliner=optimistic-pgo"
-      ]
-    },
+    "compiler": "fc03dd3bb5e99b588c7be1354217b636a0c11afb",
+    "compiler_for": "both"
+  },
+  {
+    "name": "rel8-arm",
+    "os": "ubuntu-24.04-arm",
+    "target": "aarch64-unknown-linux-musl",
+    "repository": "cig-script",
+    "commit": "fdc3e56dc5e0f7a8602c0700d3273b040669bb2d",
+    "bins": "cig",
+    "trained": true,
     "compiler": "fc03dd3bb5e99b588c7be1354217b636a0c11afb",
     "compiler_for": "both"
   }

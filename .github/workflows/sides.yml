@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
 # SPDX-License-Identifier: FSL-1.1-ALv2
 #
-# Builds the sides of an experiment, each from its commit: static programs for x86-64 Linux, kept for three days as
-# artifacts. A push to this branch builds what .github/sides.json asks for: a name, a repository of ours, a commit, the
+# Builds the sides of an experiment, each from its commit: static programs for x86-64 Linux, or for a `target` on an
+# `os` of its own, kept for three days as artifacts. A push to this branch builds what .github/sides.json asks for: a name, a repository of ours, a commit, the
 # programs, and whether cig is built from its training profile, as a release is. With `layouts` it builds cig from one
 # profile several times, each with flags of its own for the layout of the code (.github/layouts.py).
 name: sides
@@ -25,15 +25,16 @@ jobs:
   build:
     needs: plan
     name: ${{ matrix.side.name }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.side.os || 'ubuntu-latest' }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         side: ${{ fromJSON(needs.plan.outputs.sides) }}
     env:
-      TARGET: x86_64-unknown-linux-musl
+      TARGET: ${{ matrix.side.target || 'x86_64-unknown-linux-musl' }}
       CC_x86_64_unknown_linux_musl: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
       NAME: ${{ matrix.side.name }}
       BINS: ${{ matrix.side.bins }}
       TRAINED: ${{ matrix.side.trained }}
