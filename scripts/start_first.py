@@ -319,6 +319,8 @@ class Program(Elf):
             try:
                 pid, how = os.waitpid(-1, WALL)
             except ChildProcessError:
+                for one in processes.values():
+                    one.leaves()
                 self.reads.append(self.read)
                 return list(order), code
             if not os.WIFSTOPPED(how):
@@ -339,6 +341,7 @@ class Program(Elf):
                         processes[pid] = Process(pid, self)
                         processes[pid].missed[pid] = missed
                 elif event == EXEC:
+                    processes[pid].leaves()
                     processes[pid] = Process(pid, self)
                 elif sent == signal.SIGTRAP and not event:
                     order.setdefault(processes[pid].met(pid, self))
@@ -435,6 +438,11 @@ class Process:
             self.memory = open(f"/proc/{pid}/mem", "r+b", buffering=0)
             for address, code in program.planted():
                 self.writes(code, address)
+
+    def leaves(self):
+        """It's over, or runs something else from here on."""
+        if self.base is not None:
+            self.memory.close()
 
     def writes(self, code, address):
         """Puts `code` at `address` of the program, whose code nobody else can write."""
