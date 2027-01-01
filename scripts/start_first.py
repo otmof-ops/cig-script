@@ -42,8 +42,24 @@ import tempfile
 # the linker did not take the order.
 PIECES = 20
 
-# The programs that tell what a longer run comes to.
-PROGRAMS = pathlib.Path(__file__).resolve().parent.parent / "bench" / "compute"
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+# What a release is trained on (build-release.py), and what tells which functions runs come to:
+# every script of these folders that changes nothing. What is not run here is compiled for size
+# and moved out of the way, an arm of the VM's loop too: trained without a loop over floats, cig
+# ran one 15% slower than a plain build. So an instruction, or a kind of value it works on, that
+# no script here has needs one. And a function that none comes to lies somewhere by itself, and
+# brings its 64 KB in where it's needed.
+TRAINING = [
+    "bench/compute",
+    "bench/micro",
+    "docs/research/data/calls/programs",
+    "tests/corpus",
+    "tests/scripts",
+    "tests/steps",
+    "tests/walker",
+]
+CHANGES = re.compile(r"\b(burn|shell|fs\.(write|append|mkdir|rm|cp|mv)|net|http|cmd)\b")
 
 # A script of the everyday kind, for what a start runs beyond a greeting's.
 EVERYDAY = """\
@@ -282,6 +298,19 @@ def compiled(cig, version, source, module):
     return runtime + payload + struct.pack("<8sQIHH32s", b"CIGPROG2", len(payload), len(record), 2, 0, head)
 
 
+def training():
+    """The training set: each script with its text."""
+    for folder in TRAINING:
+        found = sorted((ROOT / folder).glob("*.cig"))
+        if not found:
+            fail(f"{folder} has no script: say in this file where they are now")
+        for path in found:
+            text = path.read_text(encoding="utf-8")
+            code = "\n".join(line for line in text.split("\n") if not line.lstrip().startswith("#"))
+            if not CHANGES.search(code):
+                yield path, text
+
+
 def most_first(runs):
     """The functions that `runs` come to: first the ones that most of them do, and among those
     that as many do, the ones that come first in a run."""
@@ -362,22 +391,34 @@ class Starts:
         START_FIRST_COMPILER is a cigcompile that makes programs for this cig. Without one there
         are none."""
         compiler, runs = os.environ.get("START_FIRST_COMPILER"), []
-        for script in sorted(PROGRAMS.glob("*.cig")) if compiler else ():
-            made = self.dir / "made"
+        for path, text in training() if compiler else ():
+            script, made = self.script("program", text), self.dir / "made"
             args = [compiler, "build", script, "-o", made, "--runtime", self.cig]
-            subprocess.run([*map(str, args)], env=self.env, cwd=self.dir, check=True, stdout=subprocess.DEVNULL, timeout=120)
-            runs.append(self.of(program=Program(made)))
+            how = {"env": self.env, "cwd": self.dir, "capture_output": True, "timeout": 300}
+            # One that it doesn't take is left out.
+            if subprocess.run([*map(str, args)], **how).returncode == 0:
+                runs.append(self.ends(path.name, program=Program(made)))
+        if compiler and len(runs) < 60:
+            fail(f"{compiler} makes {len(runs)} programs for this cig")
         return most_first(runs)
 
     def first_runs(self):
         """The functions that the first runs of scripts come to, each in a home that never saw one,
         those first that most of them do."""
-        scripts = sorted(PROGRAMS.glob("*.cig"))
-        if not scripts:
-            fail(f"no program in {PROGRAMS}")
-        scripts.append(self.script("everyday", EVERYDAY))
-        homes = self.dir / "elsewhere"
-        return most_first([self.of("run", one, CIGSCRIPT_HOME=str(homes / one.stem)) for one in scripts])
+        runs = []
+        for n, (path, text) in enumerate([*training(), (pathlib.Path("everyday"), EVERYDAY)]):
+            home = str(self.dir / "elsewhere" / str(n))
+            runs.append(self.ends(path.name, "run", self.script("first", text), CIGSCRIPT_HOME=home))
+            shutil.rmtree(home, ignore_errors=True)
+        return most_first(runs)
+
+    def ends(self, what, *args, program=None, **env):
+        """The functions of a run that comes to an end, be it one with an error."""
+        program = program or self.program
+        met, ended = program.first_come(args, self.dir, self.env | env)
+        if ended is None or not 0 <= ended < 64:
+            fail(f"{what} ended with {ended}")
+        return met
 
 
 def constants(path, functions):
