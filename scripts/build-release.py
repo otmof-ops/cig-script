@@ -136,7 +136,10 @@ class Home:
 
     def __init__(self, cig, more=()):
         self.cig, self.dir = str(cig), tempfile.mkdtemp(prefix="cig-build-")
-        kept = {k: v for k, v in os.environ.items() if not k.startswith(("CIG", "LLVM_PROFILE"))}
+        # What a build machine has and nobody at home does would train the wrong ways: cig looks for
+        # its folders where XDG_CONFIG_HOME says, and asks nobody anything where CI is set.
+        others = ("CIG", "LLVM_PROFILE", "XDG_", "CI", "GITHUB_", "RUNNER_", "ACTIONS_")
+        kept = {k: v for k, v in os.environ.items() if not k.startswith(others)}
         own = dict.fromkeys(("HOME", "USERPROFILE", "TMPDIR"), self.dir)
         # No native code and no other process: each script runs as this cig runs it.
         cig_env = {"CIG_SEAL_KEY": "file", "CIG_REPORTS": "never", "CIG_DOCTOR": "0", "CIG_WARM": "off"}
@@ -225,7 +228,7 @@ def train(cig, counts):
             script.write_text(text, encoding="utf-8", newline="\n")
             # The second is from the module the first kept.
             counts.of(home, "run", script)
-            counts.of(home, "run", script)
+            counts.of(home, "run", script, "--", *start_first.GIVEN, **start_first.SET)
             for machine in MACHINES:
                 counts.of(home, "run", "--engine", "vm", script, CIG_COUNT_ON=machine)
             counts.of(home, "run", "--engine", "tree", script)
@@ -253,9 +256,9 @@ def programs(cig, counts):
             if subprocess.run(args, cwd=home.dir, env=home.env, capture_output=True, timeout=300).returncode:
                 continue
             with Home(made) as alone:
-                for _ in range(2):
-                    counts.of(alone)
-                    counts.programs += 1
+                counts.of(alone)
+                counts.of(alone, *start_first.GIVEN, **start_first.SET)
+                counts.programs += 2
     if counts.programs < 100:
         fail(f"{counts.programs} runs of programs: {COMPILER} makes none for this cig")
 

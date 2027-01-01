@@ -64,8 +64,14 @@ TRAINING = [
 ]
 CHANGES = re.compile(r"\b(burn|shell|fs\.(write|append|mkdir|rm|cp|mv)|net|http|cmd)\b")
 
+# What a program is given in every other run: arguments, and a setting. People do that, and the
+# scripts here ask for neither.
+GIVEN = ("7", "two words")
+SET = {"CIG_MAX_STEPS": "1000000000"}
+
 # A script of the everyday kind, for what a start runs beyond a greeting's.
 EVERYDAY = """\
+stick began = time.mono_ns()
 stick names = ["ann", "bob", "cid"]
 pull greet(name, times) {
   roll said = ""
@@ -93,6 +99,7 @@ try {
 }
 exhale names.map(pack(x) => x + "!").filter(pack(x) => len(x) > 3)
 exhale json.stringify(seen)
+exhale args.len(), time.mono_ns() >= began
 """
 
 # One that changes things, in the folder that it's started in, and leaves nothing there. Scripts of
@@ -451,14 +458,15 @@ class Starts:
 
     def programs(self, compiler, scripts):
         """Each of `scripts` that `compiler` takes as a program over this cig, and the functions that
-        it comes to."""
-        for path, text in scripts:
+        it comes to. Every other one is given something ([`GIVEN`])."""
+        for n, (path, text) in enumerate(scripts):
+            given, more = (GIVEN, SET) if n % 2 else ((), {})
             script, made = self.script("program", text), self.dir / "made"
             args = [compiler, "build", script, "-o", made, "--runtime", self.cig]
             how = {"env": self.env, "cwd": self.dir, "capture_output": True, "timeout": 300}
             if subprocess.run([*map(str, args)], **how).returncode == 0:
                 program = Program(made)
-                yield program, self.ends(path.name, program=program)
+                yield program, self.ends(path.name, *given, program=program, **more)
 
     def first_runs(self):
         """The functions that the first runs of scripts come to, each in a home that never saw one,
