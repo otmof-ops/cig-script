@@ -1,50 +1,22 @@
 [
   {
-    "name": "r65-with-layouts",
+    "name": "rel16",
+    "commit": "49b3408dbfb47745b6e50c977f63391d90eb5df9",
+    "compiler": "3657dc2ae30b8fe54df873d08d2b142f11d0a0cb",
+    "compiler_for": "both",
     "repository": "cig-script",
-    "commit": "cb5eb1389e3aef6b71f55b81390c991b45c1ec65",
     "bins": "cig",
-    "trained": true,
-    "layouts": {
-      "plain": [],
-      "l64": [
-        "-Cllvm-args=-align-loops=64"
-      ],
-      "n16-l32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=4",
-        "-Cllvm-args=-align-loops=32"
-      ],
-      "n32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5"
-      ],
-      "n32-l64": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5",
-        "-Cllvm-args=-align-loops=64"
-      ]
-    }
+    "trained": true
   },
   {
-    "name": "r65-without-layouts",
+    "name": "rel16-arm",
+    "commit": "49b3408dbfb47745b6e50c977f63391d90eb5df9",
+    "compiler": "3657dc2ae30b8fe54df873d08d2b142f11d0a0cb",
+    "compiler_for": "both",
     "repository": "cig-script",
-    "commit": "a3e51f1fb7103c8324eff76abbba6d4819c3b252",
     "bins": "cig",
     "trained": true,
-    "layouts": {
-      "plain": [],
-      "l64": [
-        "-Cllvm-args=-align-loops=64"
-      ],
-      "n16-l32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=4",
-        "-Cllvm-args=-align-loops=32"
-      ],
-      "n32": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5"
-      ],
-      "n32-l64": [
-        "-Cllvm-args=-align-all-nofallthru-blocks=5",
-        "-Cllvm-args=-align-loops=64"
-      ]
-    }
+    "os": "ubuntu-24.04-arm",
+    "target": "aarch64-unknown-linux-musl"
   }
 ]
