@@ -61,6 +61,29 @@ Over all 26 programs of `bench/compute` and the everyday ones that run for less 
 - **All of a piece for small blocks at once** was tried too, for those behind the thirty that a start has. It saved up to 370 more page faults, and no cycles that could be told from nothing, for 0.7% more memory.
 - **Making one huge page of the small ones** at the moment when a large piece begins among them (`MADV_COLLAPSE`) takes a tenth of a millisecond at best, and half of one on a busy machine, where the kernel waits for all processors.
 
+## Amended once more: what grows comes in whole, and three times 2 MB may be small
+
+A build with the first amendment ran fast, and three compiled programs of thirteen held more than before: `group` 8.2 MB where it had 6.1. Two things went wrong there.
+
+- **A buffer that is hardly used came in whole.** Whoever makes a buffer of 64 KB may write 2 of them. Whoever grows a block to that size has half of it written at once, since that's what is copied. So it's the blocks that `realloc` moves that come in whole, and no others. They are where the gain was: the last column below says so.
+- **The second half a megabyte for middling blocks fell into huge pages.** With one huge piece less in the small pages the pieces behind it moved up, and two of those began 2 MB each of their own. So the rule goes for three times 2 MB instead of one: each 2 MB that a piece for middling blocks begins has small pages, until there are three.
+
+One build, `cig run`, eight programs (`maps`, `words`, `strings`, `regex-ish`, the greeting, `group`, `table`, `tokens`), medians of 9 runs by turns, beside the heap without this decision:
+
+| small pages | what comes in whole | peak | cycles | page faults | `group` holds |
+|---|---|---:|---:|---:|---:|
+| one time 2 MB | each block of 16 KB or more | 0.933 | 0.978 | 0.845 | 15.1 MB of 16.8 |
+| one time 2 MB | what grows, and the others from 64 KB on | 0.932 | 0.983 | 0.850 | 15.1 MB |
+| one time 2 MB | what grows, and what has to be zero | 0.931 | 0.978 | 0.848 | 15.1 MB |
+| one time 2 MB | what grows | 0.930 | 0.978 | 0.851 | 14.9 MB |
+| **up to three times** | **what grows, and what has to be zero** | **0.916** | **0.980** | **0.849** | **13.2 MB** |
+
+What has to be zero was left out as well in the end: it gives nothing, and a table that's asked for zeroed is one that may stay empty.
+
+Compiled programs over builds as a release is made, thirteen of them: the first amendment took 0.981 of the cycles and 1.038 of the peak. This one takes 1.000 of that build's cycles and 0.953 of its peak: `group` 5.9 MB, `words` 12.6 for 14.7, and none holds more than a fiftieth more.
+
+Three times is where it ends, since the price is a page fault for each 4 KB, and a program that goes on asking for such pieces is one with much memory, which huge pages are for.
+
 ## Consequences
 
 - What a program holds no longer hangs on whether it uses eight sizes of middling blocks or nine. It had changed by 2 MB with changes of cig that had nothing to do with memory.

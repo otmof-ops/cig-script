@@ -227,6 +227,8 @@ enum Place {
     /// The same, and it stops inside after so many of them, with the frame
     /// open: the bytecode goes on there.
     Stops(u32),
+    /// The same, and it stops in front of the call each time.
+    InFront,
     /// It makes the call by itself, and runs the callee's instructions as its
     /// turn says ([`Calling`]).
     Called,
@@ -381,6 +383,7 @@ fn in_style<T>(style: Style, f: impl FnOnce() -> T) -> T {
     feedback::TEST.with(|c| c.set(plan));
     let placing = |stops_after| Placing {
         stops_after,
+        in_front: place == Place::InFront,
         on_a_guess: false,
         program: None,
         calling: None,
@@ -394,6 +397,7 @@ fn in_style<T>(style: Style, f: impl FnOnce() -> T) -> T {
         Place::Never => (None, None),
         Place::Every => (Some(placing(None)), None),
         Place::Stops(after) => (Some(placing(Some(after))), None),
+        Place::InFront => (Some(placing(None)), None),
         Place::Called => (None, Some(calling(None))),
         Place::CalledStops(after) => (None, Some(calling(Some(after)))),
         Place::Inside(after) => (Some(placing(None)), Some(calling(after))),
