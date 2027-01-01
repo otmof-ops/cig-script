@@ -21,6 +21,10 @@
 //!   nobody can look into: a method of a map, a function that is a value, a builtin that calls
 //!   back. Such a loop has its copy.
 //!
+//! **A function that is a value can be known to whoever asks.** `for x in xs { f(x) }` has a copy,
+//! since `f` may be anything. A compiler that has the call of that function in place, with the
+//! function that it's handed, knows what `f` is there ([`of_a_loop_with`]).
+//!
 //! And the loop is entered at its beginning and nowhere else. The lowering writes no other, and
 //! a module may: whoever came in from the side could have written to the list out there, or have
 //! put another one into a register.
@@ -99,6 +103,7 @@ pub fn writes_to_none(program: &impl Program, func: u32, takes: usize) -> bool {
     let given = vec![From::Unknown; takes];
     let looks = Looks {
         program,
+        functions: None,
         open: vec![(Part::new(code, func, all), Some(given))],
         seen: BTreeSet::new(),
     };
@@ -107,6 +112,20 @@ pub fn writes_to_none(program: &impl Program, func: u32, takes: usize) -> bool {
 
 /// What the loop that the `iterprep` `d` of `func` begins may do to lists.
 pub fn of_a_loop(program: &impl Program, func: u32, d: &DecodedInstr) -> Writes {
+    of_a_loop_with(program, func, d, &BTreeMap::new())
+}
+
+/// The same where registers of `func` are known to hold these functions of the program when the
+/// loop begins. (One that the loop puts something into meanwhile is asked for nothing.)
+///
+/// The answer is about this one run of `func` and no other. Whoever goes on with the loop calls
+/// what the registers hold, the VM as well.
+pub fn of_a_loop_with(
+    program: &impl Program,
+    func: u32,
+    d: &DecodedInstr,
+    functions: &BTreeMap<u32, u32>,
+) -> Writes {
     let Some(code) = program.code(func) else {
         return Writes::Anything;
     };
@@ -121,6 +140,7 @@ pub fn of_a_loop(program: &impl Program, func: u32, d: &DecodedInstr) -> Writes 
     own.written.extend([1, 2].map(|n| d.a.saturating_add(n)));
     let looks = Looks {
         program,
+        functions: Some(functions),
         open: vec![(own, None)],
         seen: BTreeSet::new(),
     };
@@ -190,6 +210,8 @@ enum Does {
     },
     /// It calls this function.
     Calls(u32),
+    /// It calls the function that this register holds.
+    CallsWhat(u32),
     Anything,
 }
 
@@ -315,6 +337,8 @@ fn makes(op: Op) -> bool {
 /// The functions that are still to be looked through, each with where its arguments come from.
 struct Looks<'a, P> {
     program: &'a P,
+    /// The functions that registers of the loop's hold, where somebody knows it.
+    functions: Option<&'a BTreeMap<u32, u32>>,
     open: Vec<(Part<'a>, Option<Vec<From>>)>,
     seen: BTreeSet<(u32, Vec<Option<u32>>)>,
 }
@@ -347,7 +371,17 @@ impl<'a, P: Program> Looks<'a, P> {
             (from, _) => from,
         };
         for d in part.instrs() {
-            match self.does(part.func, d) {
+            let does = match self.does(part.func, d) {
+                Does::CallsWhat(register) => {
+                    let known = match whose(part.comes_from(register, d.pc)) {
+                        From::Before(r) => self.functions.and_then(|all| all.get(&r)),
+                        From::Made | From::Unknown => None,
+                    };
+                    known.map_or(Does::Anything, |func| Does::Calls(*func))
+                }
+                does => does,
+            };
+            match does {
                 Does::Nothing => {}
                 Does::To {
                     register,
@@ -368,7 +402,7 @@ impl<'a, P: Program> Looks<'a, P> {
                         return false;
                     }
                 }
-                Does::Anything => return false,
+                Does::CallsWhat(_) | Does::Anything => return false,
             }
         }
         true
@@ -444,6 +478,7 @@ impl<'a, P: Program> Looks<'a, P> {
                 Some(callee) => Does::Calls(callee),
                 None => Does::Anything,
             },
+            Op::CALL => Does::CallsWhat(d.a),
             _ => Does::Anything,
         }
     }
@@ -488,6 +523,11 @@ mod tests {
     /// What `for x in R0 { turn }` may do, with `first` in front of it. The loop's registers are the
     /// first four.
     fn does(first: &[Instr], turn: &[Instr]) -> Writes {
+        does_with(first, turn, &[])
+    }
+
+    /// The same where registers are known to hold functions.
+    fn does_with(first: &[Instr], turn: &[Instr], functions: &[(u32, u32)]) -> Writes {
         let far = turn.len() as i16;
         let begins = [
             Instr::abc(Op::ITERPREP, 0, 0, 0),
@@ -505,7 +545,8 @@ mod tests {
             code,
             handlers: Vec::new(),
         };
-        of_a_loop(&one, 0, &at)
+        let functions = functions.iter().copied().collect();
+        of_a_loop_with(&one, 0, &at, &functions)
     }
 
     fn only(register: u32, writes: bool, calls: bool) -> Writes {
@@ -539,6 +580,29 @@ mod tests {
         assert!(!spares(&[Instr::abc(Op::CALL, 2, 0, 0), ends]));
         // The one that it calls by name does nothing.
         assert!(spares(&[Instr::abc(Op::CALLF, 2, 1, 0), ends]));
+    }
+
+    /// A call through a value is one that can be looked into where the value is known, and stays so.
+    #[test]
+    fn a_function_that_a_register_holds_is_looked_into_where_it_is_known() {
+        let mov = |a: u8, b: u8| Instr::abc(Op::MOV, a, b, 0);
+        let call = Instr::abc(Op::CALL, 8, 1, 0);
+        // `f(x)`, with `f` in R5 and the item in R3.
+        let turn = [mov(8, 5), mov(9, 3), call];
+        assert_eq!(does_with(&[], &turn, &[(5, 1)]), Writes::Nothing);
+        // Nobody knows what it is, or it's another register that is known.
+        assert_eq!(does(&[], &turn), Writes::Anything);
+        assert_eq!(does_with(&[], &turn, &[(4, 1)]), Writes::Anything);
+        // The loop puts another function there, or calls what a list has.
+        let puts = [mov(8, 5), mov(9, 3), call, mov(5, 3)];
+        assert_eq!(does_with(&[], &puts, &[(5, 1)]), Writes::Anything);
+        let one_of = Instr::abc(Op::GETINDEX, 8, 5, 6);
+        let turn = [one_of, mov(9, 3), call];
+        assert_eq!(does_with(&[], &turn, &[(5, 1)]), Writes::Anything);
+        // What a function of the program is handed goes by the loop's registers too. (Here that
+        // calls nothing.)
+        let hands = [mov(9, 5), Instr::abc(Op::CALLF, 8, 1, 0)];
+        assert_eq!(does_with(&[], &hands, &[(5, 1)]), Writes::Nothing);
     }
 
     #[test]
