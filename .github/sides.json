@@ -1,7 +1,7 @@
 [
   {
-    "name": "rel17",
-    "commit": "7c138ada128b3bce0dd06c2c2877e22852caec09",
+    "name": "rel18",
+    "commit": "71cfd4aff59ee1d7c7e3ff6bed1fedc43246247e",
     "compiler": "3657dc2ae30b8fe54df873d08d2b142f11d0a0cb",
     "compiler_for": "both",
     "repository": "cig-script",
@@ -9,8 +9,8 @@
     "trained": true
   },
   {
-    "name": "rel17-arm",
-    "commit": "7c138ada128b3bce0dd06c2c2877e22852caec09",
+    "name": "rel18-arm",
+    "commit": "71cfd4aff59ee1d7c7e3ff6bed1fedc43246247e",
     "compiler": "3657dc2ae30b8fe54df873d08d2b142f11d0a0cb",
     "compiler_for": "both",
     "repository": "cig-script",
