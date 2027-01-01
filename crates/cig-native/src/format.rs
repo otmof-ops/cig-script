@@ -137,7 +137,10 @@ pub const VERSION: u32 = 4;
 /// rows of a body's calls there may be one for each register that would have such a function
 /// ([`Placed::LATE`]). And a variable that only such functions share needs no cell while machine
 /// code runs, which a row says as well. A VM before that refuses such a row, and with it the body.
-pub const INTERFACE: u32 = 22;
+/// From interface 24 on a body says to the runtime where it put a list, a map or a function into a
+/// list or a map that was there ([`Helpers::stored`](crate::Helpers::stored)). That may have closed
+/// a ring of them, which the runtime looks for since then (cig-script's decision 0050).
+pub const INTERFACE: u32 = 24;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64

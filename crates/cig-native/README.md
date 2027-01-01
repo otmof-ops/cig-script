@@ -411,6 +411,7 @@ There are twenty-six helper functions a body calls, through its
 | 184 | `at_key(ctx, how, map, key) -> u64` | the address of the value that the map at `map` has under the text at `key`; `NO_KEY` where it has none, and `NOT_BY_KEY` where the runtime can't say. For a write and for `inc` a key that isn't there is made |
 | 192 | `make_room(ctx, list) -> u64` | the list at `list` gets room for one item more, or for many: the address where its items lie from then on. The body puts the new one there and says that there is one more |
 | 200 | `new_function(ctx, which, n, at) -> u64` | the address of the block of a new value of the program's function `which`, held once by the body. The `n` variables that it captures are laid down from the address `at` on, two words each: a value, or `SHARED` and the address of the register that carries the cell. They are lent. 0 with nothing made where the runtime has no such function, or where a register carries no cell |
+| 208 | `stored(ctx, what, receiver, given)` | a list, a map or a function lies in the list or the map at `receiver` from now on, which was there before. The runtime writes down what may hold itself from then on, and may let go of what nobody can ask for any more. The body needn't say it where the two blocks' states tell that nothing comes of it (`WRITTEN`, `LEAF`, `CLOSED`) |
 
 **`run` may carry a call.** Where the range holds a `call`, the runtime
 makes it and runs the callee to its return under the body (on frames

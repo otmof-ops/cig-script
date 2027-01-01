@@ -328,7 +328,7 @@ pub const fn field_cell(shape: u32, offset: u16, from: u16) -> u64 {
 }
 
 /// The size of the helpers' table: 26 function pointers of eight bytes each.
-pub const HELPERS_SIZE: usize = 208;
+pub const HELPERS_SIZE: usize = 216;
 
 /// Where [`Helpers::run`](crate::Helpers::run) is.
 pub const HELPERS_RUN: usize = 0;
@@ -407,6 +407,23 @@ pub const HELPERS_MAKE_ROOM: usize = 192;
 
 /// Where [`Helpers::new_function`](crate::Helpers::new_function) is.
 pub const HELPERS_NEW_FUNCTION: usize = 200;
+
+/// Where [`Helpers::stored`](crate::Helpers::stored) is.
+pub const HELPERS_STORED: usize = 208;
+
+/// What `stored` is told: the receiver is a map. Without this it's a list.
+pub const STORED_IN_A_MAP: u32 = 1;
+
+/// What `stored` is told: the receiver's holder is the body's own register, and no other is
+/// counted for it. So if it has one holder, nobody else has it.
+pub const STORED_BY_ITS_HOLDER: u32 = 1 << 1;
+
+/// What `stored` is told: some value is on its way, and lies in two places that have one holder
+/// between them. Nothing may be let go of before the body has gone on.
+pub const STORED_ON_THE_WAY: u32 = 1 << 2;
+
+/// From this bit on `stored` is told what kind of value was stored.
+pub const STORED_KIND: u32 = 8;
 
 /// What `at_key` is asked for: `m[k]`, to read it.
 pub const BY_KEY: u32 = 0;
@@ -558,7 +575,8 @@ const _: () = {
     assert!(HELPERS_AT_KEY == HELPERS_BUILTIN + 8);
     assert!(HELPERS_MAKE_ROOM == HELPERS_AT_KEY + 8);
     assert!(HELPERS_NEW_FUNCTION == HELPERS_MAKE_ROOM + 8);
-    assert!(HELPERS_SIZE == HELPERS_NEW_FUNCTION + 8);
+    assert!(HELPERS_STORED == HELPERS_NEW_FUNCTION + 8);
+    assert!(HELPERS_SIZE == HELPERS_STORED + 8);
     // A byte for each value's tag, and one for how many there are.
     assert!(BUILTIN_COUNT as usize == 8 * BUILTIN_TAKES);
 };

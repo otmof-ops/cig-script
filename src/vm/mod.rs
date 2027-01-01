@@ -78,6 +78,9 @@
 )]
 
 use crate::diagnostics::{internal, usage, Diagnostic};
+use crate::held::rings::{
+    gets_a_holder, is_made, may_hold, stored, stored_by_code, stored_for_code, with_part, Given,
+};
 use crate::held::Row;
 use crate::interp::ops::{binary, fast_binary, negate, range_fits};
 use crate::interp::{
@@ -116,6 +119,7 @@ pub(crate) use native::SLICE;
 use native::{has_body_room, BodyEntry, Has};
 pub use native::{stack_starts_here, Native, Unit, Worked};
 
+use cig_native::block::LEAF;
 use cig_native::frames::{Frame, Frames, Functions, BUILD, HERE, IN_PLACE, NEW, NO_UPVALUES};
 use cig_native::layout::{self, field_cell, PUSH_CONSTANT, PUSH_NOWHERE, PUSH_SHARED};
 use cig_native::room::Pile;
@@ -964,6 +968,16 @@ pub(crate) fn captures_of(f: &Function) -> &[Capture] {
     match &f.body {
         FnBody::Compiled(cf) => cf.captures.all(),
         FnBody::Walked(_) => &[],
+    }
+}
+
+/// Whether the closure `f` captured nothing, for all that anybody can tell: the tree-walker's have the
+/// scope that they were made in.
+#[inline(always)]
+pub(crate) fn captured_nothing(f: &Function) -> bool {
+    match &f.body {
+        FnBody::Compiled(cf) => matches!(cf.captures.0, Held::None),
+        FnBody::Walked(_) => false,
     }
 }
 
@@ -2872,10 +2886,14 @@ impl<'p> $Host<'_, '_, 'p> {
     fn quick_setfield(&mut self, ctx: &mut NativeCtx, at: usize, w: Word) -> Option<()> {
         let proto = self.proto;
         let regs = self.m.stack.get(self.base..)?;
-        let Value::Map(map) = regs.get(w.a() as usize)? else {
+        let to = regs.get(w.a() as usize)?;
+        let Value::Map(map) = to else {
             return None;
         };
         let value = regs.get(w.c() as usize)?;
+        if may_hold(value) {
+            stored_for_code(to, value);
+        }
         let mut map = map.plain_mut()?;
         let site = proto.sites.get(at)?;
         let Some(i) = shaped(&map, site) else {
@@ -2958,11 +2976,12 @@ impl<'p> $Host<'_, '_, 'p> {
     #[inline(always)]
     fn quick_setindex(&mut self, w: Word) -> Option<()> {
         let regs = self.m.stack.get(self.base..)?;
-        let (Value::Map(map), Value::Str(key)) = (regs.get(w.a() as usize)?, regs.get(w.b() as usize)?)
-        else {
+        let to = regs.get(w.a() as usize)?;
+        let (Value::Map(map), Value::Str(key)) = (to, regs.get(w.b() as usize)?) else {
             return None;
         };
-        let value = regs.get(w.c() as usize)?.copy();
+        let value = regs.get(w.c() as usize)?;
+        let value = value.copy_and(|| stored_for_code(to, value));
         // The map is let go of before what it held is dropped.
         let old = map.plain_mut()?.set(key, value);
         drop(old);
@@ -3426,6 +3445,7 @@ impl Host for $Host<'_, '_, '_> {
             },
             _ => Err(v),
         };
+        let given = Given::of(&v);
         if let Err(v) = list_of(regs.get(list), v) {
             // Nothing is changed: a value that moved is where it was.
             match regs.get_mut(from).filter(|_| value_moves) {
@@ -3433,6 +3453,10 @@ impl Host for $Host<'_, '_, '_> {
                 None => release(v),
             }
             return false;
+        }
+        if let Some(list) = regs.get(list) {
+            // (The register holds it.)
+            given.is_in(list, true);
         }
         // `list.push(v)` is the list: the call's register holds it.
         if dst != PUSH_NOWHERE && to != list {
@@ -3689,6 +3713,10 @@ impl Host for $Host<'_, '_, '_> {
         let mut list = list.borrow_mut();
         list.reserve(1);
         list.items_lie_at()
+    }
+
+    fn stored(receiver: &Value, given: &Value, by_its_holder: bool, on_the_way: bool) {
+        stored_by_code(receiver, given, by_its_holder, on_the_way);
     }
 
     fn compares(how: NativeCompare, x: &Value, y: &Value) -> Option<bool> {
@@ -7567,6 +7595,9 @@ impl<T: Tier> Machine<'_, T> {
                     return Err(misuse(d.op, "names a register that holds no list", span).into());
                 };
                 let v = self.get(base, d.b_u, span)?;
+                if may_hold(&v) {
+                    gets_a_holder(&Value::List(list.clone()), &v);
+                }
                 list.borrow_mut().push(v);
             }
             Op::INSERTMAP => {
@@ -7575,6 +7606,9 @@ impl<T: Tier> Machine<'_, T> {
                 };
                 let key = self.get(base, d.b_u, span)?;
                 let v = self.get(base, d.c, span)?;
+                if may_hold(&v) {
+                    gets_a_holder(&Value::Map(map.clone()), &v);
+                }
                 match &key {
                     Value::Str(k) if written_key(proto, d, k) => {
                         map.borrow_mut().add_field(k, v);
@@ -7618,9 +7652,11 @@ impl<T: Tier> Machine<'_, T> {
                 };
                 match (&obj, has) {
                     (Value::Map(map), Some(i)) => {
+                        let given = Given::of(&v);
                         if let Some(slot) = map.borrow_mut().value_at_mut(i) {
                             *slot = v;
                         }
+                        given.is_in(&obj, true);
                     }
                     // No such field, or no map: there is no place to keep.
                     _ => set_field(&obj, &name, v, &std::cell::Cell::new(0), span)?,
@@ -7708,6 +7744,7 @@ impl<T: Tier> Machine<'_, T> {
         #[cfg(test)]
         AT_THE_STOP.with(|n| n.set(n.get() + 1));
         self.charge(d, span)?;
+        self.interp.rings_by_the_clock();
         // The run's sample (decision 0004, section 1), after the budget's
         // own logic: the function on top, at this `steps`. A function it
         // makes warm may be asked for here, and is then found below.
@@ -10298,9 +10335,20 @@ fn fast_run_to_checked<S: StopAt>(
 ///
 /// (By itself, and called from the loop. The second tier had it, and the way there and through that
 /// tier's own dispatch was as long as this is.)
+///
+/// `others` are the frame's registers, for whoever asks what comes of the store ([`stored`]).
 #[inline(never)]
-fn set_by_a_key(map: &Map, key: &Text, v: &Value) -> Option<Option<Value>> {
-    Some(map.plain_mut()?.set(key, v.copy()))
+fn set_by_a_key(
+    to: &Value,
+    key: &Text,
+    v: &Value,
+    others: Option<&[Value]>,
+) -> Option<Option<Value>> {
+    let Value::Map(map) = to else {
+        return None;
+    };
+    let new = v.copy_and(|| stored(to, v, || others));
+    Some(map.plain_mut()?.set(key, new))
 }
 
 /// A two-word instruction beside the fast loop, on registers read with a
@@ -10677,17 +10725,20 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
             v
         }
         byte::SETFIELD => {
-            let Value::Map(map) = regs.reg(d.a())? else {
+            let to = regs.reg(d.a())?;
+            let Value::Map(map) = to else {
                 return None;
             };
             let v = regs.reg(d.c())?;
+            let others = || regs.regs(0, proto.reg_count);
+            let new = v.copy_and(|| stored(to, v, others));
             let mut map = map.plain_mut()?;
             let site = proto.sites.get(pc)?;
             let old = match shaped(&map, site) {
-                Some(i) => std::mem::replace(map.field_mut(i)?, v.copy()),
-                None => match write_elsewhere(proto, pc, &mut map, d.b(), v)? {
+                Some(i) => std::mem::replace(map.field_mut(i)?, new),
+                None => match write_elsewhere(proto, pc, &mut map, d.b(), &new)? {
                     Written::Over(old) => old,
-                    Written::AtTheEnd => return next(),
+                    Written::AtTheEnd => Value::Null,
                 },
             };
             drop(map);
@@ -10695,10 +10746,12 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
             return next();
         }
         byte::SETINDEX => {
-            let (list, i) = match (regs.reg(d.a())?, regs.reg(d.b())?) {
+            let to = regs.reg(d.a())?;
+            let others = || regs.regs(0, proto.reg_count);
+            let (list, i) = match (to, regs.reg(d.b())?) {
                 (Value::List(list), Value::Int(i)) => (list, i),
-                (Value::Map(map), Value::Str(key)) => {
-                    if let Some(old) = set_by_a_key(map, key, regs.reg(d.c())?)? {
+                (Value::Map(_), Value::Str(key)) => {
+                    if let Some(old) = set_by_a_key(to, key, regs.reg(d.c())?, others())? {
                         release(old);
                     }
                     return Some(First::Next(past_nops(proto, pc + d.width(), 2)));
@@ -10707,9 +10760,10 @@ fn fast<R: FrameRegs + ?Sized, I: Operands>(
             };
             let at = usize::try_from(*i).ok()?;
             let v = regs.reg(d.c())?;
+            let new = v.copy_and(|| stored(to, v, others));
             let mut list = list.plain_mut()?;
             let slot = list.get_mut(at)?;
-            let old = std::mem::replace(slot, v.copy());
+            let old = std::mem::replace(slot, new);
             drop(list);
             release(old);
             return Some(First::Next(past_nops(proto, pc + d.width(), 2)));
@@ -10868,8 +10922,10 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
             // One item pushed to a list, which is what most methods that a script calls
             // in a loop do. Its result is the list, and that lies in `R(A)`.
             if slot == crate::stdlib::LIST_PUSH {
-                if let [Value::List(list), item] = argv {
-                    list.plain_mut()?.push(item.copy());
+                if let [to @ Value::List(list), item] = argv {
+                    let others = || regs.regs(0, proto.reg_count);
+                    let item = item.copy_and(|| stored(to, item, others));
+                    list.plain_mut()?.push(item);
                     #[cfg(test)]
                     PUSHES.with(|n| n.set(n.get() + 1));
                     return Some(Ok(next));
@@ -10947,31 +11003,33 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
             Some(Ok(past_nops(proto, next, 1)))
         }
         Op::NEWLIST => {
-            let made = Value::list_with(d.b_u as usize, |_| {});
+            let made = is_made(Value::list_with(d.b_u as usize, |_| {}), LEAF);
             put_result(regs, d.a, made);
             Some(Ok(next))
         }
         Op::NEWMAP => {
-            let made = Value::record(Entries::of_literal(d.b_u as usize));
+            let made = is_made(Value::record(Entries::of_literal(d.b_u as usize)), LEAF);
             put_result(regs, d.a, made);
             Some(Ok(next))
         }
         Op::APPENDLIST => {
-            let v = regs.reg(d.b_u)?;
-            let Value::List(list) = regs.reg(d.a)? else {
+            let (made, v) = (regs.reg(d.a)?, regs.reg(d.b_u)?);
+            let Value::List(list) = made else {
                 return None;
             };
-            list.plain_mut()?.push(v.copy());
+            let v = v.copy_and(|| gets_a_holder(made, v));
+            list.plain_mut()?.push(v);
             Some(Ok(next))
         }
         Op::INSERTMAP => {
             let Value::Str(key) = regs.reg(d.b_u)? else {
                 return None;
             };
-            let v = regs.reg(d.c)?;
-            let Value::Map(map) = regs.reg(d.a)? else {
+            let (made, v) = (regs.reg(d.a)?, regs.reg(d.c)?);
+            let Value::Map(map) = made else {
                 return None;
             };
+            let v = v.copy_and(|| gets_a_holder(made, v));
             let mut map = map.plain_mut()?;
             let old = if literal_key(proto, d, key) {
                 // A literal's key: the site keeps the shape the map had
@@ -10982,32 +11040,34 @@ fn run_second_tier<R: FrameRegs + ?Sized>(
                 let site = proto.sites.get(pc)?;
                 let (found, from) = (site.get(), map.shape());
                 if from != shape::NONE && (found >> 32) as u32 == from {
-                    map.add_known(key, v.copy(), found as u32);
+                    map.add_known(key, v, found as u32);
                     None
                 } else {
                     let len = map.len();
-                    let old = map.add_field(key, v.copy());
+                    let old = map.add_field(key, v);
                     if from != shape::NONE && map.shape() != shape::NONE && map.len() > len {
                         site.set(u64::from(from) << 32 | u64::from(map.shape()));
                     }
                     old
                 }
             } else {
-                insert_other(proto, d, &mut map, key, v.copy())
+                insert_other(proto, d, &mut map, key, v)
             };
             drop(map);
             drop(old);
             Some(Ok(next))
         }
         Op::SETINDEX => {
-            let v = regs.reg(d.c)?;
-            let old = match (regs.reg(d.a)?, regs.reg(d.b_u)?) {
+            let (to, v) = (regs.reg(d.a)?, regs.reg(d.c)?);
+            let old = match (to, regs.reg(d.b_u)?) {
                 // From the end of a list: the first tier has the rest, and all that goes
                 // under a text ([`set_by_a_key`]).
                 (Value::List(list), Value::Int(i)) => {
+                    let others = || regs.regs(0, proto.reg_count);
+                    let new = v.copy_and(|| stored(to, v, others));
                     let mut list = list.plain_mut()?;
                     let at = normalize_index(*i, list.len())?;
-                    Some(std::mem::replace(list.get_mut(at)?, v.copy()))
+                    Some(std::mem::replace(list.get_mut(at)?, new))
                 }
                 _ => return None,
             };
@@ -11568,12 +11628,15 @@ fn interpolate_list<R: FrameRegs + ?Sized>(
 /// `listof`'s list: each operand copied into the list it makes.
 #[inline(always)]
 fn list_of<R: FrameRegs + ?Sized>(regs: &R, consts: &[Value], list: &[Operand]) -> Option<Value> {
-    let mut filled = None;
+    let (mut filled, mut says) = (None, LEAF);
     let made = Value::list_with(list.len(), |items| {
-        let part = |at: usize| Some(operand(regs, consts, *list.get(at)?)?.copy());
+        let part = |at: usize| {
+            let v = operand(regs, consts, *list.get(at)?)?;
+            Some(v.copy_and(|| says = with_part(says, v, false)))
+        };
         filled = items.fill(list.len(), part);
     });
-    filled.map(|()| made)
+    filled.map(|()| is_made(made, says))
 }
 
 /// `mapof`'s map: a key and a value in turn from `list`, every key a
@@ -11601,12 +11664,15 @@ fn map_of<R: FrameRegs + ?Sized>(
     if known == shape::NONE {
         return first_map_of(site, list, regs, consts);
     }
-    let mut map = Entries::with_capacity(list.len() / 2);
+    let (mut map, mut says) = (Entries::with_capacity(list.len() / 2), LEAF);
     map.fill_known(known, |map| {
-        let value = |at: usize| Some(operand(regs, consts, *list.get(2 * at + 1)?)?.copy());
+        let value = |at: usize| {
+            let v = operand(regs, consts, *list.get(2 * at + 1)?)?;
+            Some(v.copy_and(|| says = with_part(says, v, true)))
+        };
         map.fill_values(list.len() / 2, value)
     })?;
-    Some(Value::record(map))
+    Some(is_made(Value::record(map), says))
 }
 
 /// [`map_of`] at a site that knows no shape yet.

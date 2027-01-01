@@ -486,3 +486,48 @@ fn a_text_above_the_ceiling_is_made_where_there_is_memory_for_it() {
         "268435472 268435473\n"
     );
 }
+
+/// Two records that name each other hold each other, and so do a project and its files. They go all
+/// the same when nobody can ask for them any more, while the script runs, and with them what only
+/// they have (decision 0050). These here came to 390 MB and to 420.
+#[test]
+#[cfg(target_os = "linux")]
+fn records_that_name_each_other_go_when_nobody_can_ask_for_them() {
+    let home = tempfile::tempdir().expect("a folder");
+    let pairs = "pull made(i) {
+  stick a = {n: i, much: [i].repeat(100), other: null}
+  stick b = {n: i, much: [i].repeat(100), other: a}
+  a.other = b
+  snuff b.other.n
+}
+stick many = 100000
+";
+    // Few of these hold as much.
+    let projects = "pull made(i) {
+  stick project = {files: [], n: i}
+  for n in 0..50 { project.files.push({text: \"${i % 10}\".repeat(20000), of: project}) }
+  snuff project.files[7].of.n
+}
+stick many = 400
+";
+    let and_then = "roll sum = 0
+for i in 0..many { sum += made(i) }
+exhale sum
+for line in fs.read_text(\"/proc/self/status\").lines() {
+  if line.starts_with(\"VmHWM\") { exhale line.split(\"\\t\")[1].trim() }
+}
+";
+    for (made, sum) in [(pairs, "4999950000\n"), (projects, "79800\n")] {
+        for engine in ["vm", "tree"] {
+            let ran = cig(home.path(), &format!("{made}{and_then}"), engine, None);
+            let said = String::from_utf8_lossy(&ran.stdout);
+            let errors = String::from_utf8_lossy(&ran.stderr);
+            let what = format!("{engine}: {said:.300}{errors:.300}");
+            let peak = said.strip_prefix(sum).and_then(|peak| {
+                let (kilobytes, _) = peak.split_once(" kB")?;
+                kilobytes.parse::<u64>().ok()
+            });
+            assert!(peak.is_some_and(|peak| peak < 100_000), "{what}");
+        }
+    }
+}

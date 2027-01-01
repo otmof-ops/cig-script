@@ -96,7 +96,13 @@
 //! one of these yet, and until somebody does a body needn't ask.
 //!
 //! The others are the runtime's, and a list has some of them at all times ([`OWN_BITS`]). So no
-//! body takes the state for zero, and none writes it.
+//! body takes the state for zero. Two things it may write there, about where a block leads:
+//!
+//! - of one that it made and that nobody else knows of yet it may say that ([`LEADS`]), and that
+//!   something leads to it ([`INSIDE`]),
+//! - and it takes a [`LEAF`]'s or a [`CLOSED`] one's word back when it puts something else in there,
+//!   if nothing counts on that: it isn't [`INSIDE`], or nobody but the body's own register has it. Of
+//!   any other it says so to the runtime ([`Helpers::stored`](crate::Helpers::stored)).
 //!
 //! **A list has a length for each kind of thing that can lie in it by itself** (since interface
 //! 20): whole numbers, floats and bools, beside the one for values. At most one of the four isn't
@@ -160,15 +166,6 @@ pub const LENDS: u16 = 1 << 1;
 /// among those that [`BUSY`] counts, so that is what is asked for.
 pub const BEFORE_A_CHANGE: u16 = WALKED | LENDS;
 
-/// The bit that says that nothing lies in it but null, bools, numbers and texts, so that nothing
-/// in it leads to a list or a map. (A chain can: its steps are functions.) Where it's zero, nobody
-/// has said so: whoever makes a block needn't know. Nobody sets it yet.
-pub const LEAF: u16 = 1 << 2;
-
-/// The bit that says that the block stands on the runtime's list of those that may be held by
-/// nobody but themselves. Nobody sets it yet.
-pub const WRITTEN: u16 = 1 << 3;
-
 /// The bit of a list's state that says that places in front of its first item are free. The word
 /// right in front of that says how many.
 pub const GONE: u16 = 1 << 4;
@@ -183,6 +180,43 @@ pub const OWN_BITS: u16 = 0b11_1111 << OWN_SHIFT;
 
 /// How far up in the state those bits are.
 pub const OWN_SHIFT: u32 = 8;
+
+/// The two bits that say where the block leads, as far as anybody found out: nothing, if they're
+/// zero, or one of [`LEAF`], [`CLOSED`] and [`WRITTEN`]. They're the highest two. So a state that is
+/// no less than `LEAF` says one of them, and one that is no less than `WRITTEN` says that.
+pub const LEADS: u16 = 0b11 << 14;
+
+/// Nothing lies in it but null, bools, numbers and texts, so nothing in it leads to a list or a map.
+/// (A chain can: its steps are functions.)
+pub const LEAF: u16 = 1 << 14;
+
+/// It leads to nothing but [`LEAF`]s and others that say this, and to no function that captured
+/// something, on any way that doesn't come by one that is [`WRITTEN`]. Whoever it leads to that way
+/// is [`INSIDE`]. The runtime found that out when it was put somewhere, or whoever made it knew it of
+/// all that went in there.
+pub const CLOSED: u16 = 2 << 14;
+
+/// The block stands on the runtime's list of those that may be held by nobody but themselves.
+pub const WRITTEN: u16 = 3 << 14;
+
+/// The bit that says of a [`LEAF`] or of one that is [`CLOSED`] that something closed may lead to
+/// it, or did. No other has it. So whoever makes something of numbers, texts and such as have this
+/// bit may say that it's closed, and needn't write to any of them.
+///
+/// **So something closed, or a leaf, may be put into a list or a map without a question if that is
+/// neither.** Nothing closed leads to one of those, but by one that is written down.
+pub const INSIDE: u16 = 1 << 2;
+
+// No two of them are about the same bit.
+const _: () = {
+    let all = [WALKED, LENDS, INSIDE, GONE, KIND_BITS, OWN_BITS, LEADS];
+    let (mut n, mut taken) = (0, 0);
+    while n < all.len() {
+        assert!(taken & all[n] == 0);
+        taken |= all[n];
+        n += 1;
+    }
+};
 
 /// Where a list's block has the address of its first item. It is an address
 /// even where there is no item, and never zero.

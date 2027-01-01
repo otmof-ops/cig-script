@@ -115,9 +115,11 @@ Sixteen mistakes were planted in this, one at a time. Fifteen are seen: a test p
 
 The rule is deterministic cleanup by counting references, with no tracing collector, and it stands. Nothing walks the heap, nothing runs on a timer or by how much memory there is, and nothing pauses a script for longer than some two thousand values take. The same script looks at the same things at the same places on every run.
 
+That's true of functions. Since [0050](0050-data-that-holds-itself-goes.md) cig looks for lists and maps that hold themselves too, and that search does go by how much memory they have. It goes through what was written down when something may have closed a ring, and through what only that holds. A script that never does so has nothing on that list.
+
 ## What stays until the run ends
 
-- A list or a map that holds itself with no function between: `a.push(a)`, or a tree whose children name their parent. It takes a look at every map that loses a holder to find those, which every program would pay for.
+- (Until [0050](0050-data-that-holds-itself-goes.md) it was also every list or map that holds itself with no function between: `a.push(a)`, or a tree whose children name their parent.)
 - What is held by itself through more than a look goes through: on the VM, an object of more than 512 values whose methods captured it.
 - What got out and was dropped waits for its look, and looks come with the next function that gets out. A script that makes no more of those keeps the last ones.
 

@@ -711,6 +711,25 @@ impl<S: Hashes> Table<S> {
         }
     }
 
+    /// What lies in the table as it lies there: each value with its key, and with none where an
+    /// entry went.
+    pub(super) fn as_it_lies(&self) -> &[(Option<Key>, Value)] {
+        &self.entries
+    }
+
+    /// The same, taken out. Nothing can be asked of the table after that.
+    pub(super) fn is_emptied(&mut self) -> Vec<(Option<Key>, Value)> {
+        std::mem::take(&mut self.entries)
+    }
+
+    /// How much memory it has for its entries, about: most keys of a table are short, and nobody
+    /// else's.
+    pub(super) fn weighs(&self) -> usize {
+        const A_KEY: usize = 48;
+        let own = self.entries.capacity() * size_of::<(Option<Key>, Value)>();
+        own + self.len() * A_KEY + size_of_val(&*self.index)
+    }
+
     /// Every entry, the table given up: in their order.
     pub(super) fn into_entries(self) -> impl Iterator<Item = (Key, Value)> {
         self.entries

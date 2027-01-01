@@ -41,7 +41,7 @@ fn list(own: usize, items: &[Value]) -> New<AList> {
 }
 
 /// A function that holds these values, in the scope it was made in.
-fn function(root: &Env, holds: &[Value]) -> Value {
+pub(super) fn function(root: &Env, holds: &[Value]) -> Value {
     let scope = Scope::child(root);
     for (n, value) in holds.iter().enumerate() {
         scope.declare(&format!("n{n}"), value.clone(), false);

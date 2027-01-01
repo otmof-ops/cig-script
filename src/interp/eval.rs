@@ -7,6 +7,7 @@ use super::env::{AssignError, Env, Scope};
 use super::ops::{binary, fast_binary, negate, range_fits};
 use super::{Interp, MAX_CALL_DEPTH};
 use crate::diagnostics::{runtime, type_error, Diagnostic, Kind};
+use crate::held::rings::Given;
 use crate::held::New;
 use crate::shape::{Entries, Key, Named, NONE};
 use crate::syntax::ast::*;
@@ -1349,6 +1350,7 @@ pub(crate) fn set_field<N: Named + ?Sized>(
     hint: &Cell<u64>,
     obj_span: Span,
 ) -> Result<(), Diagnostic> {
+    let given = Given::of(&new);
     match obj {
         Value::Map(map) => {
             let mut map = map.borrow_mut();
@@ -1362,6 +1364,8 @@ pub(crate) fn set_field<N: Named + ?Sized>(
                     map.add_field(name, new);
                 }
             }
+            drop(map);
+            given.is_in(obj, true);
             Ok(())
         }
         other => Err(no_field_to_set(other, name.text(), obj_span)),
@@ -1427,15 +1431,19 @@ pub(crate) fn set_index(
     idx_span: Span,
     obj_span: Span,
 ) -> Result<(), Diagnostic> {
+    let given = Given::of(&new);
     match (obj, idx) {
         (Value::List(list), Value::Int(i)) => {
             let mut list = list.borrow_mut();
             let pos = list_slot(*i, list.len(), span)?;
             list[pos] = new;
+            drop(list);
+            given.is_in(obj, true);
             Ok(())
         }
         (Value::Map(map), Value::Str(key)) => {
             map.borrow_mut().set(key, new);
+            given.is_in(obj, true);
             Ok(())
         }
         _ => Err(store_type_error(obj, idx, idx_span, obj_span)),

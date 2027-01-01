@@ -33,6 +33,17 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Data that holds itself is let go of** (#388, decision 0050). A tree whose nodes name their
+  parent, a list that's walked both ways, a graph, a table whose rows name the table: whoever
+  holds one of its parts holds all of it, and it holds itself. cig frees a value when its last
+  holder goes, and none of these ever lost that. So they stayed in memory until the run ended,
+  and a script that ran for long and kept making them grew without end. Now cig writes down
+  where a store may have closed such a ring, and looks from time to time which of them nobody
+  else holds. `cd` of Are We Fast Yet stays at @CDMB@ MB however many rounds it runs, where nine
+  of them took 354, and `havlak` takes @HAVLAKMB@ where three rounds took 279. A program that
+  makes no such ring hardly pays for it: ten everyday scripts, compiled, take @EVERYDAY@ of the
+  cycles in the mean. One that makes rings pays for freeing them: @RINGS@. What a script prints
+  doesn't change. **Every release up to 1.26.0 keeps them.**
 - **Compiled programs hold 40% less memory and take 4% fewer cycles** (#388, decision 0014). What
   only machine code calls had no profile in a release of cig, and lay all over the binary: a compiled
   Sieve had 3.5 MB of it in memory to run 750 KB. A release builds a compiler for itself first now.

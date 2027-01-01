@@ -72,6 +72,11 @@ fn deep(test: impl FnOnce() + Send + 'static) {
 }
 
 fn run(src: &str, on: On, how: How) -> Ran {
+    run_for(src, on, how, 300_000)
+}
+
+/// [`run`] with so many steps at the most.
+fn run_for(src: &str, on: On, how: How, steps: u64) -> Ran {
     let tree = crate::syntax::parse(src).unwrap_or_else(|e| panic!("{}\n{src}", e.message));
     let report = crate::check::check(&tree, &[]);
     assert!(report.ok(), "{:?}\n{src}", report.errors);
@@ -86,7 +91,7 @@ fn run(src: &str, on: On, how: How) -> Ran {
     let ended = {
         let mut interp = Interp::new(Kernel::ephemeral(Mode::Run));
         interp.out = Box::new(printed.clone());
-        interp.set_max_steps(300_000);
+        interp.set_max_steps(steps);
         let ran = match on {
             On::Tree => interp.run_program(&tree),
             On::Vm | On::VmPlainly => {
@@ -125,7 +130,7 @@ fn run(src: &str, on: On, how: How) -> Ran {
 
 /// Look at everything there is to look at again, until no more goes.
 fn look_at_all_of_it() {
-    while look_at_all() {}
+    while look_at_all() || crate::held::rings::look_at_all() > 0 {}
     crate::interp::env::drop_the_free_scopes();
 }
 
@@ -285,6 +290,296 @@ pull f(n) { pull g(k) { if k == 0 { snuff n }; snuff g(k - 1) }; snuff last(g, 2
 for i in 0..N { t += f(i) }",
     ),
 ];
+
+/// Ways in which lists and maps come to hold one another, `N` times each, with functions in between
+/// or without any.
+const DATA: [(&str, &str); 23] = [
+    (
+        "two records that name each other",
+        "for i in 0..N { stick a = {n: i, to: null}; stick b = {n: 1, to: a}; a.to = b; t += a.to.n }",
+    ),
+    (
+        "a list that has itself",
+        "for i in 0..N { stick a = [i]; a.push(a); t += a[1][1][0] }",
+    ),
+    (
+        "one that got itself by `insert`, and one by an index",
+        "for i in 0..N { stick a = [i]; a.insert(0, a); stick b = [i, 0]; b[1] = b; t += a[0][1] + b[1][0] }",
+    ),
+    (
+        "maps that have each other under a key, by `set` and by an index",
+        "for i in 0..N { stick a = {n: i}; stick b = {a: a}; a[\"k${i}\"] = b; stick c = {n: i}; c.set(\"c\", [c]); t += a[\"k${i}\"].a.n + c.c[0].n }",
+    ),
+    (
+        "a list that was made longer by one that has it",
+        "for i in 0..N { stick a = [i]; stick b = [[a], 2]; a.extend(b); t += a[1][0][0] }",
+    ),
+    (
+        "a list in two directions",
+        "pull made(n) {
+  stick first = {n: n, next: null, back: null}
+  roll last = first
+  for k in 0..6 { stick one = {n: n + k, next: null, back: last}; last.next = one; last = one }
+  snuff first
+}
+for i in 0..N { t += made(i).next.next.back.n }",
+    ),
+    (
+        "a tree whose nodes name their parent",
+        "pull grown(up, deep) {
+  stick node = {deep: deep, up: up, children: []}
+  if deep > 0 { for k in 0..2 { node.children.push(grown(node, deep - 1)) } }
+  snuff node
+}
+for i in 0..N { t += grown(null, 2).children[1].up.deep }",
+    ),
+    (
+        "a graph in a table by their number",
+        "pull graph(n) {
+  roll all = []
+  for i in 0..5 { all.push({n: n + i, out: [], into: []}) }
+  for i in 0..5 { stick to = all[(i * 2 + 1) % 5]; all[i].out.push(to); to.into.push(all[i]) }
+  snuff all
+}
+for i in 0..N { t += graph(i)[3].out[0].n }",
+    ),
+    (
+        // (More of them than a row has.)
+        "a graph in a map by their names, which each of them has",
+        "pull graph(n) {
+  stick all = {}
+  for i in 0..40 { all[\"k${i}\"] = {n: n + i, of: all, next: null} }
+  for i in 0..40 { all[\"k${i}\"].next = all[\"k${(i + 7) % 40}\"] }
+  for i in 0..8 { all.remove(\"k${i * 5 + 1}\") }
+  snuff all
+}
+for i in 0..N { t += graph(i)[\"k3\"].next.of[\"k4\"].n }",
+    ),
+    (
+        // (The table has many names before, and says nothing of where it leads.)
+        "a thing that is in a large table, and then hears of it",
+        "for i in 0..N {
+  stick all = {}
+  for k in 0..40 { all[\"k${k}\"] = k }
+  stick a = {n: i, of: null}
+  all.a = a
+  a.of = all
+  t += a.of.a.n + all.k7
+}",
+    ),
+    (
+        "a node that is its own parent, and gets another",
+        "pull node(n) { stick it = {n: n, up: null}; it.up = it; snuff it }
+for i in 0..N { stick a = node(i); stick b = node(1); a.up = b; t += a.up.up.n }",
+    ),
+    (
+        "a ring that is opened and closed again",
+        "for i in 0..N { stick a = {n: i}; stick b = {a: a}; a.b = b; a.b = null; t += b.a.n; a.b = [b] }",
+    ),
+    (
+        "a ring that goes when a table forgets it",
+        "stick table = {}
+for i in 0..N { stick a = {n: i, all: [table]}; a.me = a; table[\"k${i % 3}\"] = a; t += table[\"k${i % 3}\"].me.n }
+for k in 0..3 { table.remove(\"k${k}\") }",
+    ),
+    (
+        "objects with functions of their own that name each other",
+        "pull made(n, up) {
+  stick self = {n: n, up: up, below: []}
+  self.get = pack() => self.n
+  self.add = pack(k) { self.below.push(made(k, self)); snuff self }
+  snuff self
+}
+for i in 0..N { stick o = made(i, null).add(2).add(3); t += o.below[1].up.get() }",
+    ),
+    (
+        "a tree in a function that a node of it has",
+        "for i in 0..N { stick a = {n: i, up: null}; stick b = {n: 1, up: a, on: pack() => a.n}; a.below = [b]; t += b.on() }",
+    ),
+    (
+        "a ring through a variable that two functions share",
+        "for i in 0..N { roll all = [{n: i, up: null}]; stick add = pack(x) { all.push({n: x, up: all}) }; stick len = pack() => all.len(); add(2); all[0].up = {all: all, add: add, len: len}; t += len() }",
+    ),
+    (
+        "rings that hold a table which stays",
+        "stick table = [[1], [2, [3]]]
+for i in 0..N { stick a = {n: i, of: table}; a.me = [a]; t += a.me[0].of[1][1][0] }",
+    ),
+    (
+        "one that a loop goes through while it goes",
+        "pull made(n) { stick a = [n, 1, 2]; a[1] = {a: a}; snuff a }
+for i in 0..N { for x in made(i) { if x == 2 { t += 1 } } }",
+    ),
+    (
+        "kept by a function that somebody has",
+        "stick have = []
+pull made(n) {
+  stick x = {n: n, l: [n], get: null, me: null}
+  x.get = pack() => x.n + x.l[0]
+  x.me = x
+  snuff x.get
+}
+for i in 0..N {
+  have.push(made(i))
+  if have.len() > 3 { have.remove(0) }
+  for get in have { t += get() }
+}",
+    ),
+    (
+        "kept by a variable that a function shares which somebody has",
+        "stick have = []
+pull made(n) {
+  roll x = null
+  stick get = pack() => x.n + x.l[0]
+  x = {n: n, l: [n], put: null, me: null}
+  x.put = pack(l) { x.l = l }
+  x.me = x
+  snuff get
+}
+for i in 0..N {
+  have.push(made(i))
+  if have.len() > 3 { have.remove(0) }
+  for get in have { t += get() }
+}",
+    ),
+    (
+        "through a list that two have, one of them just made",
+        "for i in 0..N {
+  stick l = []
+  stick a = {n: i, l: l}
+  stick b = {l: l}
+  a.l.push({n: 1, up: b})
+  t += a.l[0].up.l[0].n
+}",
+    ),
+    (
+        "through a list that got longer in its place",
+        "for i in 0..N { stick a = {n: i, all: null}; roll l = [1]; l = l + [a]; a.all = l; t += a.all[1].n }",
+    ),
+    (
+        "left by an error in the middle",
+        "for i in 0..N { try { stick a = {n: i}; a.b = {a: [a]}; cough \"no\" } ashtray e { t += 1 } }",
+    ),
+];
+
+/// All of it goes with the look over everything, on both machines and by the slow ways too. What the
+/// script printed is what it prints where nothing is ever looked for, and that leaves something.
+#[test]
+fn data_that_holds_itself_goes() {
+    deep(|| {
+        for (what, src) in DATA {
+            let of = |turns: usize| {
+                let src = src.replace('N', &turns.to_string());
+                format!("roll t = 0\n{src}\nexhale t\n")
+            };
+            let turns = if cfg!(debug_assertions) { 60 } else { 600 };
+            for on in [On::Tree, On::Vm, On::VmPlainly] {
+                let off = run(&of(turns), on, How::Off);
+                assert!(off.left >= turns as i64, "{what}, {on:?}: {}", off.left);
+                for how in [How::AsEver, How::Eager] {
+                    let ran = run(&of(turns), on, how);
+                    assert_eq!(ran.printed, off.printed, "{what}, {on:?}, {how:?}");
+                    assert_eq!(ran.left, 0, "{what}, {on:?}, {how:?}");
+                }
+                // While it runs there's no more than what a few looks are apart.
+                for lengths in [(8, 30), (3, 1000), (5, 12)] {
+                    crate::held::rings::has_lengths(Some(lengths));
+                    let ran = run(&of(turns), on, How::AsEver);
+                    let long = run(&of(4 * turns), on, How::AsEver);
+                    crate::held::rings::has_lengths(None);
+                    assert_eq!(ran.printed, off.printed, "{what}, {on:?}, {lengths:?}");
+                    assert_eq!((ran.left, long.left), (0, 0), "{what}, {on:?}, {lengths:?}");
+                    if lengths.1 < 1000 {
+                        assert!(
+                            long.most < ran.most + 300,
+                            "{what}, {on:?}, {lengths:?}: {} at once, and {} in four times as many turns",
+                            ran.most,
+                            long.most
+                        );
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// Objects that name their class, a map of functions that captured nothing: none of them leads
+/// anywhere, and so no list that gets a few of them is written down. A class with a function that
+/// captured something may lead back to that list. (All functions of the tree-walker have the scope
+/// they were made in.)
+#[test]
+fn a_class_whose_functions_captured_nothing_leads_nowhere() {
+    let src = "stick seen = [[1]]
+stick KIND = {is_text: pack(self) => true, name: pack(self) => WHOSE}
+pull text(s) { snuff {cls: KIND, s: s} }
+pull text_by_name(s) {
+  stick made = {}
+  made.cls = KIND
+  made.s = s
+  snuff made
+}
+stick box = {all: []}
+stick by = {n: 0}
+for k in 0..4 {
+  box.all.push(text(k))
+  box.all.push([text(k), text_by_name(k)])
+  by[\"k${k}\"] = text_by_name(k)
+}
+exhale len(box.all), box.all[7][1].cls.is_text(1), len(by)
+";
+    deep(move || {
+        let of = |whose: &str, on: On| {
+            crate::held::rings::written_by(|| {
+                let ran = run(&src.replace("WHOSE", whose), on, How::AsEver);
+                assert_eq!(ran.printed.trim(), "8 true 5", "{on:?}");
+                assert_eq!(ran.left, 0, "{on:?}");
+            })
+        };
+        for on in [On::Vm, On::VmPlainly] {
+            assert_eq!(of("self.s", on), 0, "{on:?}");
+            assert_eq!(of("seen", on), 1, "{on:?}");
+        }
+        assert!(of("self.s", On::Tree) > 0);
+    });
+}
+
+/// A script that lets go of a ring and never puts a list or a map anywhere again: the count of its
+/// steps asks for it, on both machines. By then the ring is gone, long before the run ends. And what
+/// somebody has stays, however often it's asked for.
+#[test]
+fn the_last_ring_goes_while_the_script_computes() {
+    deep(|| {
+        let made = "pull made(n) {
+  stick first = {n: n, next: null}
+  roll last = first
+  for k in 0..50 { stick one = {n: k, next: null, back: last}; last.next = one; last = one }
+  first.back = last
+  snuff first
+}
+";
+        let turns = if cfg!(debug_assertions) {
+            1_100_000
+        } else {
+            3_000_000
+        };
+        let computes = format!("for i in 0..{turns} {{ t += i % 7 }}\nexhale t");
+        for on in [On::Tree, On::Vm] {
+            let gone = format!("{made}roll t = made(3).next.n\n{computes}, made(1).back.n\n");
+            let kept = format!("{made}stick it = made(3)\nroll t = 0\n{computes}, it.back.next\n");
+            let gone = run_for(&gone, on, How::AsEver, 0);
+            assert!(gone.at_its_end < 80, "{on:?}: {} left", gone.at_its_end);
+            assert!(gone.printed.ends_with(" 49\n"), "{on:?}: {}", gone.printed);
+            let kept = run_for(&kept, on, How::AsEver, 0);
+            assert!(kept.at_its_end > 50, "{on:?}: {} left", kept.at_its_end);
+            assert!(
+                kept.printed.ends_with(" null\n"),
+                "{on:?}: {}",
+                kept.printed
+            );
+            assert_eq!((gone.left, kept.left), (0, 0), "{on:?}");
+        }
+    });
+}
 
 /// What nobody can ask for is never much more than what somebody can: as many wait to
 /// be let go of in a long run as in a short one, on both machines.

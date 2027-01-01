@@ -7,6 +7,7 @@ use super::order::compare;
 use super::pieces;
 use super::{alone, b};
 use crate::diagnostics::{runtime, type_error, Diagnostic};
+use crate::held::rings::{may_hold, stored_for_code, Given};
 use crate::interp::Interp;
 use crate::shape::Entries;
 use crate::syntax::span::Span;
@@ -412,6 +413,14 @@ fn within(i: i64, len: usize) -> usize {
     i.clamp(0, len) as usize
 }
 
+/// `given` lies in the list or the map `receiver` now ([`crate::held::rings`]). Machine code only
+/// lends a method what it's called with. So if the receiver has one holder, that needn't be this
+/// argument.
+#[inline(always)]
+fn is_stored(receiver: &Value, given: &Value) {
+    stored_for_code(receiver, given);
+}
+
 // ----- lists -------------------------------------------------------------------
 
 fn l_len(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
@@ -431,6 +440,9 @@ fn l_push(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         items.push(item.copy());
     }
     drop(items);
+    for item in &a[1..] {
+        is_stored(&a[0], item);
+    }
     Ok(a[0].clone())
 }
 fn l_pop(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
@@ -453,6 +465,7 @@ fn l_insert(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
         })?
     };
     list.borrow_mut().insert(pos, a[2].clone());
+    is_stored(&a[0], &a[2]);
     Ok(a[0].clone())
 }
 fn l_remove(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
@@ -796,9 +809,12 @@ fn l_extend(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     } else {
         ys.borrow().iter().cloned().collect()
     };
+    let given = appended.iter().filter(|v| may_hold(v));
+    let given: Vec<Given> = given.map(Given::of).collect();
     let mut inner = xs.borrow_mut();
     inner.take_from(&mut appended, 0);
     drop(inner);
+    given.iter().for_each(|given| given.is_in(&a[0], false));
     Ok(a[0].clone())
 }
 
@@ -853,6 +869,7 @@ fn m_set(a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let m = expect_map(a, 0, "set", s)?;
     let k = expect_key(a, 1, "set", s)?;
     m.borrow_mut().set(k, a[2].clone());
+    is_stored(&a[0], &a[2]);
     Ok(a[0].clone())
 }
 fn m_remove(a: &[Value], s: Span) -> Result<Value, Diagnostic> {

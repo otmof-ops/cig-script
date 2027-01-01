@@ -1051,7 +1051,7 @@ impl Beside {
 
     /// The word that says the shape.
     #[inline(always)]
-    fn word(&self) -> &Word {
+    pub(crate) fn word(&self) -> &Word {
         match self {
             Beside::Shape { word } | Beside::Keys { word, .. } | Beside::Table { word, .. } => word,
         }
@@ -1127,6 +1127,21 @@ impl Beside {
             Beside::Table { table, .. } => Some(table),
             _ => None,
         }
+    }
+
+    /// What lies in the table of a map that is one, each value with its key, or with none where an
+    /// entry went; and how much memory that has. (The values of any other map lie in its row.)
+    pub(crate) fn lies_in_its_table(&self) -> (&[(Option<Key>, Value)], usize) {
+        match self.table() {
+            Some(table) => (table.as_it_lies(), table.weighs()),
+            None => (&[], 0),
+        }
+    }
+
+    /// All that lies in the table of a map that is one, taken out. Whoever asks gives the map back
+    /// next, and nobody comes to it before.
+    pub(crate) fn empties_its_table(&mut self) -> Vec<(Option<Key>, Value)> {
+        self.table_mut().map(Table::is_emptied).unwrap_or_default()
     }
 
     /// [`Beside::table`], to be changed.

@@ -7,7 +7,7 @@
 //! a value type. Maps keep insertion order so output is deterministic.
 
 use crate::diagnostics::{type_error, Diagnostic};
-use crate::held::{Held, Kind, New, Row, OWN};
+use crate::held::{rings, Held, Kind, New, Row, OWN};
 use crate::interp::env::Env;
 use crate::interp::Interp;
 use crate::syntax::ast::{Block, Expr};
@@ -32,10 +32,14 @@ pub type Map = Held<crate::shape::AMap>;
 /// is no memory for so many ([`has_room`]). `more` is another list than `list` if nobody else
 /// holds that: two registers would hold it if it were the same.
 pub(crate) fn takes_items(list: &mut List, more: &List) -> bool {
-    match (List::get_mut(list), more.try_borrow()) {
-        (Some(items), Ok(more)) => puts_behind(items, &more),
-        _ => false,
-    }
+    let Ok(more) = more.try_borrow() else {
+        return false;
+    };
+    let items = match more.iter().any(rings::may_hold) {
+        true => List::get_mut(list),
+        false => List::get_mut_alike(list),
+    };
+    items.is_some_and(|items| puts_behind(items, &more))
 }
 
 /// `more` behind `items`, unless there is no memory for so many. Nothing is changed then.
@@ -373,7 +377,7 @@ pub(crate) fn repeated(value: &mut Value, times: i64) -> bool {
     let Value::List(list) = value else {
         return false;
     };
-    let Some(items) = List::get_mut(list) else {
+    let Some(items) = List::get_mut_alike(list) else {
         return false;
     };
     let len = items.len();
@@ -716,6 +720,13 @@ impl Value {
     #[inline(always)]
     pub(crate) fn copy(&self) -> Value {
         crate::held::copy_of(self)
+    }
+
+    /// [`Value::copy`] for whoever puts it into a list or a map: `may_hold` first, if it's a value
+    /// that can hold others ([`rings::may_hold`]).
+    #[inline(always)]
+    pub(crate) fn copy_and(&self, may_hold: impl FnOnce()) -> Value {
+        crate::held::copy_of_and(self, may_hold)
     }
 
     pub fn type_name(&self) -> &'static str {
