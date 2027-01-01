@@ -26,8 +26,10 @@ import bisect
 import collections
 import contextlib
 import ctypes
+import errno
 import hashlib
 import json
+import mmap
 import os
 import pathlib
 import platform
@@ -129,11 +131,18 @@ burn {
 """
 
 # What `ptrace` is asked for, and the events it is told to stop at (linux/ptrace.h).
-TRACEME, CONT, GETREGS, SETREGS, SETOPTIONS, GETREGSET = 0, 7, 12, 13, 0x4200, 0x4204
-FORK, VFORK, CLONE, EXEC, EXITKILL = 1, 2, 3, 4, 1 << 20
+TRACEME, CONT, STEP, GETREGS, SETREGS, CALLS = 0, 7, 9, 12, 13, 24
+SETOPTIONS, SIGINFO, GETREGSET, SETREGSET, CALL_INFO = 0x4200, 0x4202, 0x4204, 0x4205, 0x420E
+TELL_CALLS, FORK, VFORK, CLONE, EXEC, EXITKILL = 1, 1, 2, 3, 4, 1 << 20
 WALL = 0x40000000  # `waitpid` for threads too
 ARM = platform.machine() == "aarch64"
 STOP = b"\x00\x00\x20\xd4" if ARM else b"\xcc"  # `brk #0`, `int3`
+CALL = b"\x01\x00\x00\xd4" if ARM else b"\x0f\x05"  # `svc #0`, `syscall`
+# In the registers as the system gives them: where a thread is, the number of a system call, what it's
+# given, and what it comes back with. And the number of `mprotect`.
+AT, NUMBER, GIVEN_TO, CAME = (32, 8, (0, 1, 2), 0) if ARM else (16, 10, (14, 13, 12), 10)
+MPROTECT, CLOSED, OPEN = 226 if ARM else 10, 0, 1
+PAGE = mmap.PAGESIZE
 
 
 # How many seconds a start may take, with a stop at every function it comes to for the first
@@ -152,6 +161,26 @@ def ptrace(what, pid, at=0, data=0):
     if libc.ptrace(what, pid, at, data) == -1:
         error = ctypes.get_errno()
         raise OSError(error, f"ptrace {what} of process {pid}: {os.strerror(error)}")
+
+
+def places_of(instruction, code):
+    """Where `instruction` stands in `code`."""
+    n = code.find(instruction)
+    while n >= 0:
+        if not ARM or n % 4 == 0:
+            yield n
+        n = code.find(instruction, n + 1)
+
+
+def registers(pid, new=None):
+    """The registers of the thread `pid`, which stands. With `new` it gets those."""
+    own = new if new is not None else (ctypes.c_uint64 * 34)()
+    if ARM:
+        whole = (ctypes.c_uint64 * 2)(ctypes.addressof(own), ctypes.sizeof(own))
+        ptrace(SETREGSET if new is not None else GETREGSET, pid, 1, ctypes.addressof(whole))
+    else:
+        ptrace(SETREGS if new is not None else GETREGS, pid, 0, ctypes.addressof(own))
+    return own
 
 
 class Elf:
@@ -204,6 +233,14 @@ class Program(Elf):
         # What a compiler has split off a function, since its profile says that it isn't run. It's
         # jumped into, and at any place.
         self.cold = sorted(f for f, names in self.names.items() if any(n.endswith(".cold") for n in names))
+        # Its constants: the whole pages of them, and which ones each run that was watched has read.
+        named = zip(self.section_name, self.sections)
+        parts = [s[3:6] for name, s in named if name in (".rodata", ".rodata.start")]
+        first = -(-min((at for at, _, _ in parts), default=0) // PAGE) * PAGE
+        self.constants = (first, max((at + length for at, _, length in parts), default=0) // PAGE * PAGE)
+        self.reads, self.read = [], {}
+        # A place in it that makes a system call, and has no breakpoint over it: for calls of ours.
+        self.door = next((at + n for at, code in self.planted() for n in places_of(CALL, code)), None)
 
     def planted(self):
         """The code with a breakpoint on each function, and over the whole of what is split off one:
@@ -257,13 +294,16 @@ class Program(Elf):
             finally:
                 os._exit(127)
         os.waitpid(first, 0)
-        ptrace(SETOPTIONS, first, 0, EXITKILL | sum(1 << event for event in (FORK, VFORK, CLONE, EXEC)))
-        processes, order, code = {first: Process(first, self)}, {}, None
-        ptrace(CONT, first)
+        events = sum(1 << event for event in (FORK, VFORK, CLONE, EXEC))
+        ptrace(SETOPTIONS, first, 0, EXITKILL | TELL_CALLS | events)
+        processes, calls, order, code = {first: Process(first, self)}, {}, {}, None
+        self.read = {}
+        ptrace(CALLS, first)
         while True:
             try:
                 pid, how = os.waitpid(-1, WALL)
             except ChildProcessError:
+                self.reads.append(set(self.read))
                 return list(order), code
             if not os.WIFSTOPPED(how):
                 if pid == first:
@@ -282,9 +322,14 @@ class Program(Elf):
                     processes[pid] = Process(pid, self)
                 elif sent == signal.SIGTRAP and not event:
                     order.setdefault(processes[pid].met(pid, self))
+                elif sent == signal.SIGTRAP | 0x80:
+                    processes[pid].called(pid, self, calls)
+                elif sent == signal.SIGSEGV and processes[pid].wants(pid, self):
+                    sent = 0
             with contextlib.suppress(ProcessLookupError):
                 # A new one begins with a stop that is no signal of the program's.
-                ptrace(CONT, pid, 0, 0 if sent in (signal.SIGTRAP, signal.SIGSTOP) else sent)
+                ours = (signal.SIGTRAP, signal.SIGTRAP | 0x80, signal.SIGSTOP)
+                ptrace(CALLS, pid, 0, 0 if sent in ours else sent)
 
 
 def thread_of(pid):
@@ -297,13 +342,14 @@ class Process:
     """A process that is followed: its memory, and where the program lies in it, if it runs that."""
 
     def __init__(self, pid, program):
-        self.base = None
+        self.base, self.door = None, program.door
         with open(f"/proc/{pid}/maps") as maps:
             for line in maps:
                 part = line.rstrip("\n").split(maxsplit=5)
                 if len(part) == 6 and part[5] == program.path:
                     self.base = int(part[0].split("-")[0], 16) - int(part[2], 16)
                     break
+        self.is_closed = False
         if self.base is not None:
             self.memory = os.open(f"/proc/{pid}/mem", os.O_RDWR)
             for address, code in program.planted():
@@ -311,25 +357,80 @@ class Process:
 
     def met(self, pid, program):
         """The function whose breakpoint `pid` stands at. It is taken out, and `pid` goes on there."""
-        registers = (ctypes.c_uint64 * 34)()
-        if ARM:
-            whole = (ctypes.c_uint64 * 2)(ctypes.addressof(registers), ctypes.sizeof(registers))
-            ptrace(GETREGSET, pid, 1, ctypes.addressof(whole))
-            at = registers[32]
-        else:
-            # A process that met an `int3` stands behind it.
-            ptrace(GETREGS, pid, 0, ctypes.addressof(registers))
-            at = registers[16] = registers[16] - 1
-        stood = program.stood_at(at - self.base) if self.base is not None else None
+        own = registers(pid)
+        if not ARM:
+            own[AT] -= 1  # A process that met an `int3` stands behind it.
+        stood = program.stood_at(own[AT] - self.base) if self.base is not None else None
         if stood is None:
-            fail(f"process {pid} stopped at {at:#x}, where no breakpoint was")
+            fail(f"process {pid} stopped at {own[AT]:#x}, where no breakpoint was")
         address, length = stood
         start, place, _ = next(c for c in program.code if c[0] <= address < c[0] + c[2])
-        own = place + address - start
-        os.pwrite(self.memory, program.data[own : own + length], self.base + address)
-        if not ARM:
-            ptrace(SETREGS, pid, 0, ctypes.addressof(registers))
+        there = place + address - start
+        os.pwrite(self.memory, program.data[there : there + length], self.base + address)
+        registers(pid, own)
+        if not self.is_closed:
+            # Its constants are closed from the first function on, and who reads one is heard of.
+            self.is_closed = True
+            first, end = program.constants
+            if first < end and self.door is not None:
+                self.asks(pid, MPROTECT, self.base + first, end - first, CLOSED)
         return address
+
+    def asks(self, pid, number, *given):
+        """Has `pid` make a system call, and go on where it stood."""
+        own = registers(pid)
+        new = type(own)(*own)
+        for register, value in zip(GIVEN_TO, given):
+            new[register] = value
+        new[NUMBER], new[AT] = number, self.base + self.door
+        if not ARM:
+            new[15] = 2**64 - 1  # There's none that would have to be made again.
+        registers(pid, new)
+        ptrace(STEP, pid)
+        _, how = os.waitpid(pid, WALL)
+        if not os.WIFSTOPPED(how) or os.WSTOPSIG(how) != signal.SIGTRAP:
+            fail(f"process {pid} did not come back from a system call of ours ({how:#x})")
+        came = registers(pid)[CAME]
+        registers(pid, own)
+        if came:
+            fail(f"system call {number} of process {pid} came back with {came:#x}")
+
+    def opens(self, pid, program, at):
+        """The page of constants at `at` is open from here on, and was read. False if there is none."""
+        first, end = program.constants
+        page = (at - (self.base or 0)) // PAGE * PAGE
+        if self.base is None or not first <= page < end:
+            return False
+        program.read.setdefault(page)
+        self.asks(pid, MPROTECT, self.base + page, PAGE, OPEN)
+        return True
+
+    def wants(self, pid, program):
+        """Whether `pid` stands since it read a constant whose page is closed. It's open now."""
+        about = (ctypes.c_uint64 * 16)()
+        ptrace(SIGINFO, pid, 0, ctypes.addressof(about))
+        return self.opens(pid, program, about[2])
+
+    def called(self, pid, program, calls):
+        """`pid` stands in front of a system call, or behind one. The system sends nobody a signal when it
+        can't read a constant itself, and the call fails. Then it's made again, with the page open."""
+        about = (ctypes.c_uint64 * 11)()
+        ptrace(CALL_INFO, pid, ctypes.sizeof(about), ctypes.addressof(about))
+        if about[0] & 0xFF == 1:
+            calls[pid] = registers(pid), about[4:10]
+            return
+        before, given = calls.pop(pid, (None, ()))
+        if self.base is None or before is None or ctypes.c_int64(about[3]).value != -errno.EFAULT:
+            return
+        # Or it was given a list of such places, each with a length.
+        more = os.pread(self.memory, 16 * min(given[2], 64), given[1]) if given[2] < 1024 else b""
+        listed = [at for at, _ in struct.iter_unpack("<QQ", more[: len(more) // 16 * 16])]
+        opened = [self.opens(pid, program, at + more) for at in (*given, *listed) for more in (0, PAGE)]
+        if any(opened):
+            before[AT] -= len(CALL)
+            if not ARM:
+                before[NUMBER] = before[15]
+            registers(pid, before)
 
 
 def compiled(cig, version, source, module):
@@ -420,10 +521,18 @@ class Starts:
     def of(self, *args, program=None, code=0, **env):
         """The functions of one start, which has to end with `code`."""
         program = program or self.program
-        met, ended = program.first_come(args, self.dir, self.env | env)
+        met, ended = self.watched(program, args, env)
         if ended != code:
             fail(f"{os.path.basename(program.path)} {' '.join(map(str, args))} ended with {ended}, not {code}")
         return met
+
+    def watched(self, program, args, env):
+        """A run of `program`, which is cig or has it in it: its constants are cig's."""
+        came = program.first_come(args, self.dir, self.env | env)
+        if program is not self.program:
+            self.program.reads += program.reads
+            program.reads = []
+        return came
 
     def plainest(self):
         """A script of one line that ran before."""
@@ -491,7 +600,7 @@ class Starts:
     def ends(self, what, *args, program=None, **env):
         """The functions of a run that comes to an end, be it one with an error."""
         program = program or self.program
-        met, ended = program.first_come(args, self.dir, self.env | env)
+        met, ended = self.watched(program, args, env)
         if ended is None or not 0 <= ended < 64:
             fail(f"{what} ended with {ended}")
         return met
@@ -524,9 +633,40 @@ def constants(path, functions):
     return [name for name in dict.fromkeys(names[n] for n in found) if not name.startswith(merged)]
 
 
-def in_front(program, order, objects):
-    """What tells the linker to put the functions of `order` in front of the rest of the code, and
-    their constants in front of the other constants."""
+def read_first(places, reads):
+    """The constants in the pages that runs have read (`reads`: a set of pages for each), as a linker's
+    script names them: first what most runs did, and apart from those the ones that are longer than
+    a page, which are read in a few places. `places` is the map that GNU's linker writes of a
+    program, and says where each object's sections lie. Of another linker's nothing is found."""
+    many = collections.Counter(page for read in reads for page in read)
+    line = re.compile(r"^ (\.rodata\S*)\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+(\S.*)$", re.M)
+    found = {}
+    for name, at, length, of in line.findall(places):
+        at, length = int(at, 16), int(length, 16)
+        pages = range(at // PAGE * PAGE, at + length, PAGE) if length else ()
+        runs = max((many[page] for page in pages), default=0)
+        if runs:
+            found.setdefault(one_of(name, of), (length > PAGE, -runs, at))
+    ordered = sorted(found, key=found.get)
+    short = sum(not is_long for is_long, _, _ in found.values())
+    return ordered[:short], ordered[short:]
+
+
+def one_of(section, of):
+    """What names one object's `section` to the linker, where `of` is the object as its map has it:
+    `/lib/libc.a(vfprintf.lo)`. In the one object that is all of its Rust each has a name of its own."""
+    member = re.fullmatch(r"(.*)\(([^()]*)\)", of)
+    if of.endswith(".rcgu.o"):
+        return f"*({section})"
+    if member:
+        return f"*{os.path.basename(member[1])}:{member[2]}({section})"
+    return f"*{os.path.basename(of)}({section})"
+
+
+def in_front(program, order, objects, read):
+    """What tells the linker to put the functions of `order` in front of the rest of the code, and in
+    front of the other constants the ones that were `read` ([`read_first`]), and then those of these
+    functions."""
     # Copies of one function are told apart by a number, which may be another one the next time.
     plain = lambda name: re.sub(r"\.\d+$", "", name)
     several = {plain(n) for names in program.names.values() for n in names if plain(n) != n}
@@ -539,17 +679,19 @@ def in_front(program, order, objects):
         if name.endswith(".cold"):
             sections = [f".text.split.{name.removesuffix('.cold')}"]
         copies = [f"{section}.[0-9]*" for section in sections if name in several]
-        lines.append(" ".join(sections + copies))
-    texts = [name for path in objects for name in constants(path, functions)]
-    texts += [".rodata.cst*", ".rodata.str*"]
+        lines.append(f"*({' '.join(sections + copies)})")
+    # What the linker merges, numbers and texts of C, is a few KB in all.
+    short, long = read
+    texts = [*short, "*(.rodata.cst*)", "*(.rodata.str*)", *long]
+    texts += [f"*({name})" for path in objects for name in constants(path, functions)]
     script = ""
     # `.text` alone is assembly that nobody named: 3 KB in all. The constants begin on a page of
     # their own: without that they lie behind the code, and can be run as it can.
     for output, page, inputs in (
-        (".text", "", [".text", *lines]),
+        (".text", "", ["*(.text)", *lines]),
         (".rodata", "  . = ALIGN(CONSTANT (MAXPAGESIZE));\n", texts),
     ):
-        inside = "".join(f"    *({one})\n" for one in inputs)
+        inside = "".join(f"    {one}\n" for one in inputs)
         script += f"SECTIONS\n{{\n{page}  {output}.start :\n  {{\n{inside}  }}\n}}\nINSERT BEFORE {output};\n"
     return script
 
@@ -602,14 +744,16 @@ def link_twice(cc, args, watched):
     it back as a `Program` with their addresses, in order."""
     link = [cc, *args]
     out = pathlib.Path(args[args.index("-o") + 1])
-    subprocess.run(link, check=True)
+    places = out.with_name(f"{out.name}.map")
+    subprocess.run([*link, f"-Wl,-Map,{places}"], check=True)
     # GNU's linker keeps code in pages of its own on x86-64, and on ARM it does not.
     apart = not runnable(out)
     program, met = watched(out)
     # The one object that is all of its Rust.
     objects = [a for a in args if a.endswith(".rcgu.o")]
     order = out.with_name(f"{out.name}.ld")
-    order.write_text(in_front(program, met, objects), encoding="utf-8")
+    read = read_first(places.read_text(encoding="utf-8", errors="replace"), program.reads)
+    order.write_text(in_front(program, met, objects, read), encoding="utf-8")
     subprocess.run([*link, f"-Wl,-T,{order}"], check=True)
     if apart and runnable(out):
         fail(f"{runnable(out)[0]} of {out} lies in pages that can be run, and only code did before")
