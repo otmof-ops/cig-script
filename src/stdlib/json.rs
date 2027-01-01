@@ -15,6 +15,7 @@ use crate::interp::Interp;
 use crate::shape::{Entries, Key};
 use crate::syntax::span::Span;
 use crate::value::{expect_str, with_scratch, Builtin, Effect, List, Map, Text, Value};
+pub(crate) use reader::lists_have_values;
 use reader::{Inside, Stuck};
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::borrow::Cow;
@@ -369,8 +370,8 @@ impl Tree {
         self.seen.push(place);
         let tree = match v {
             Value::List(l) => {
-                let mut out = Vec::with_capacity(l.borrow().len());
-                for item in l.borrow().iter() {
+                let mut out = Vec::with_capacity(l.len());
+                for item in l.items().iter() {
                     match self.of(item)? {
                         Some(item) => out.push(item),
                         None => return Ok(None),
@@ -430,7 +431,7 @@ impl Row {
     fn next(&self) -> Option<(usize, Option<String>, Value)> {
         match &self.of {
             Of::List(list) => {
-                let v = list.borrow().get(self.at)?.clone();
+                let v = list.item(self.at)?;
                 Some((self.at + 1, None, v))
             }
             Of::Map(map) => {

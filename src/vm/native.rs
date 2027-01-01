@@ -2276,6 +2276,11 @@ thread_local! {
     /// back, instead of the rest of the function: the body and the
     /// bytecode then take turns at every instruction.
     pub(crate) static ONE_AT_A_TIME: Cell<bool> = const { Cell::new(false) };
+    /// After how many more instructions so handed over the tests' body makes every list that its frame has
+    /// in a register one of values, and how many there are from then on between one time and the next:
+    /// none ends it. Machine code does that which can't tell how the lists lie that it reads
+    /// ([`Host::made_plain`]).
+    pub(crate) static MAKES_PLAIN: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
     /// A test's body goes on by itself ([`BodyEntry::goes_on`]).
     pub(crate) static GOES_ON: Cell<bool> = const { Cell::new(false) };
     /// The tests' bodies run the instruction they are entered at

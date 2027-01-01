@@ -580,6 +580,75 @@ fn the_value_under_a_key_lies_where_the_map_has_it() {
     assert_eq!(at_key(ByKey::Item, &on, &Value::Int(1)), Err("another way"));
 }
 
+/// A list that machine code takes for one of values is one from then on, with the room that it asks
+/// for, and has what it had.
+#[test]
+fn a_list_is_made_one_of_values_where_machine_code_asks_for_it() {
+    let before = crate::drops::alive();
+    let texts = vec![Value::str("a"), Value::Null];
+    let ints = (0..40).map(Value::Int).collect();
+    let floats = vec![Value::float(0.5), Value::float(-0.0)];
+    let bools = vec![Value::bool(true); 100];
+    for items in [Vec::new(), texts, ints, floats, bools] {
+        for more in [0, 1, 7, 200] {
+            let list = Value::list(items.clone());
+            let other = list.clone();
+            let (Value::List(held), said) = (&list, list.repr()) else {
+                unreachable!()
+            };
+            for _ in 0..2 {
+                let at = <BodyHost<'_, '_, '_> as Host>::made_plain(&list, more);
+                assert!(!held.is_of_numbers() && held.room() >= items.len() + more as usize);
+                assert_eq!(at, held.items().as_ptr() as u64);
+            }
+            assert_eq!((list.repr(), other.repr()), (said.clone(), said));
+        }
+    }
+    assert_eq!(crate::drops::alive(), before);
+}
+
+/// An item that machine code hands over goes behind the others, or in the place of one, as a script's
+/// would, whatever the list has by then. Where there is no such place it's given back.
+#[test]
+fn an_item_that_machine_code_hands_over_goes_where_a_scripts_would() {
+    let before = crate::drops::alive();
+    let one_of_each = || {
+        let list = Value::list(vec![Value::str("in a list")]);
+        let numbers = [Value::Int(3), Value::float(0.5), Value::bool(true)];
+        let others = [Value::str("a text"), Value::Null, list];
+        numbers.into_iter().chain(others).collect::<Vec<Value>>()
+    };
+    for (first, other) in (0..36).map(|n| (n / 6, n % 6)) {
+        let (list, mut twin) = (Value::list(Vec::new()), Vec::new());
+        for n in 0..40i64 {
+            let value = |every: i64| {
+                let is_other = n % every == every - 1;
+                one_of_each().swap_remove(if is_other { other } else { first })
+            };
+            <BodyHost<'_, '_, '_> as Host>::append(&list, value(7));
+            twin.push(value(7));
+            for index in [0, -1, n / 2, -n - 1, n + 1, -n - 2, i64::MIN] {
+                let at = normalize_index(index, twin.len());
+                let put = <BodyHost<'_, '_, '_> as Host>::put_over(&list, index, value(5));
+                match at.and_then(|at| twin.get_mut(at)) {
+                    Some(item) => {
+                        assert!(put.is_ok(), "{index} of {}", n + 1);
+                        *item = value(5);
+                    }
+                    None => assert!(put.is_err_and(|back| back.equals(&value(5)))),
+                }
+            }
+            assert_eq!(list.repr(), Value::list(twin.clone()).repr());
+        }
+        // Numbers of one kind lie as such as long as nothing else came.
+        let Value::List(held) = &list else {
+            unreachable!()
+        };
+        assert_eq!(held.is_of_numbers(), first < 3 && first == other);
+    }
+    assert_eq!(crate::drops::alive(), before);
+}
+
 /// Machine code asks for room in a list and puts the item there itself. The items stay as they
 /// were, a list that grows by one at a time asks seldom, and nothing is left behind.
 #[test]

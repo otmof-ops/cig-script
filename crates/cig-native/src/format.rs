@@ -126,9 +126,11 @@ pub const VERSION: u32 = 4;
 /// ([`Helpers::new_function`](crate::Helpers::new_function)).
 /// In interface 20 a list's block has a length for whole numbers, floats and bools each beside the
 /// one for values ([`block::LIST_INTS`](crate::block::LIST_INTS)), and how much room it has in the
-/// four bytes behind those ([`block::LIST_ROOM`](crate::block::LIST_ROOM)). No list has anything but
-/// values in it yet.
-pub const INTERFACE: u32 = 20;
+/// four bytes behind those ([`block::LIST_ROOM`](crate::block::LIST_ROOM)). No list had anything but
+/// values in it then. In interface 21 lists of whole numbers, of floats and of bools have them as
+/// such ([`mod@block`](crate::block)): a body that took the length for values for a list's length
+/// would find those empty.
+pub const INTERFACE: u32 = 21;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64

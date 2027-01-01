@@ -23,8 +23,6 @@ One after the other, 16 bytes each, in the order of the shape's keys. The keys a
 
 The tree of shapes knows them: each shape is its parent and one more key. Who wants them side by side, to walk a map or to look up a key that the script computed, asks for a list. It's made the first time somebody asks for that shape's, and kept. Most shapes never have one: a field is added, read and written by the tree and by what its place in the code keeps.
 
-**Who writes under a key that the script worked out, and that's there, asks for the list too** (amended 2026-12-31). `counts[word] = n` went the way of a new field: it asked the tree each time whether the shape has a child under that key, and then walked up the tree to find that it has the key itself. A loop that does nothing but such stores took 387 instructions for each, where it had taken 232 when a map had its own keys. Who does it once does it again. So the first such store has the shape's keys put side by side, and the next finds its key there as a read does. A key that is new asks the tree as before, and makes no list. And the fast loop's first tier makes every store under a text itself. It was the second tier's, and the way there was as long as the store.
-
 Whoever looks for a key that isn't there asks by the list as well. Nothing remembers that a shape lacks a key, so `o?.none` would climb the tree each time.
 
 ### 3. A map without a shape has a list of its own

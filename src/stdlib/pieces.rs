@@ -215,16 +215,21 @@ pub(super) fn joined(items: &[Value], sep: &Text) -> Option<Value> {
     if let Some(text) = Text::with_between(items.iter().map(|v| part_of(Some(v))), sep) {
         return Some(Value::Str(text));
     }
-    // How long it may get before somebody asks for memory. (Each item asks for itself.)
+    if items.iter().all(|v| part_of(Some(v)).is_some()) {
+        // All of them say it, and it's too long.
+        return None;
+    }
+    // How long it may get before somebody asks for memory.
     let mut most = crate::value::max_alloc();
     let made = crate::value::try_build_str(|out| {
         for (n, v) in items.iter().enumerate() {
-            let len = out.len() + sep.len();
+            let its = if let Value::Str(text) = v {
+                text.len()
+            } else {
+                0
+            };
+            let len = out.len() + sep.len() + its;
             if len > most {
-                // Where all of them say how long they are, somebody has asked for the whole.
-                if items.iter().all(|v| part_of(Some(v)).is_some()) {
-                    return Err(());
-                }
                 most = crate::value::may_go_on(len, None).ok_or(())?;
             }
             if n > 0 {

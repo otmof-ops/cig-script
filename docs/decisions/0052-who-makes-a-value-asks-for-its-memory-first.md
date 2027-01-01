@@ -60,18 +60,7 @@ That's `stdin`, a file whose size nobody knows (`/dev/zero`), and what a program
 
 ## What it costs
 
-Nothing over ten everyday programs: **1.000 of the cycles** (each between 0.996 and 1.002). Two builds of `cig`, each trained as a release is and in five layouts, sixteen programs on the bytecode, five rounds in turns.
-
-| programs that do nothing but make texts and lists | cycles, after ÷ before |
-|---|---:|
-| `csv.stringify` | 0.71 |
-| `exhale`, texts with parts, `str` | 1.00 |
-| `+`, `+=`, `replace` | 1.00 |
-| `json.stringify` | 1.01 |
-| `exhale` with a short list, line after line | 1.04 |
-| `join`, `split`, `lines`, `flatten` | 1.04 |
-
-The first form cost 1.03 over these six. It read the limit through a lock at each part of a text. Now the limit is one word, a list's items are asked about by the hundred, and CSV is written straight into the text, where each row had been a list of texts that were joined.
+@@COSTS@@
 
 ## Tests
 

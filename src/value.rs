@@ -7,7 +7,7 @@
 //! a value type. Maps keep insertion order so output is deterministic.
 
 use crate::diagnostics::{type_error, Diagnostic};
-use crate::held::{Held, Kind, New, Row, OWN};
+use crate::held::{self, is_a_number, Held, Kind, New, Row, OWN};
 use crate::interp::env::Env;
 use crate::interp::Interp;
 use crate::syntax::ast::{Block, Expr};
@@ -32,20 +32,7 @@ pub type Map = Held<crate::shape::AMap>;
 /// is no memory for so many ([`has_room`]). `more` is another list than `list` if nobody else
 /// holds that: two registers would hold it if it were the same.
 pub(crate) fn takes_items(list: &mut List, more: &List) -> bool {
-    match (List::get_mut(list), more.try_borrow()) {
-        (Some(items), Ok(more)) => puts_behind(items, &more),
-        _ => false,
-    }
-}
-
-/// `more` behind `items`, unless there is no memory for so many. Nothing is changed then.
-pub(crate) fn puts_behind(items: &mut Items, more: &[Value]) -> bool {
-    let many = items.len() + more.len();
-    if !may_be(bytes_of(many), many <= items.capacity()) {
-        return false;
-    }
-    items.extend(more.iter().map(Value::copy));
-    true
+    List::strong_count(list) == 1 && list.takes(more)
 }
 
 /// A list's items, which are read and changed as the row they are
@@ -247,6 +234,22 @@ impl Walk {
     }
 }
 
+/// Whether two lists of the same length are equal where one of them has its items as such: numbers
+/// or bools, which are compared where they lie if both have the same kind. There is nothing in them
+/// to walk into, and a list or a map in the other one is no number.
+#[inline(never)]
+fn numbers_are_equal(a: &List, b: &List) -> bool {
+    match (a.look(), b.look()) {
+        (held::Look::Ints(a), held::Look::Ints(b)) => *a == *b,
+        (held::Look::Floats(a), held::Look::Floats(b)) => *a == *b,
+        (held::Look::Bools(a), held::Look::Bools(b)) => *a == *b,
+        _ => (0..a.len()).all(|at| match (a.item(at), b.item(at)) {
+            (Some(x), Some(y)) => is_a_number(&x) && is_a_number(&y) && x.equals(&y),
+            _ => false,
+        }),
+    }
+}
+
 /// Whether every pair of `pairs`, `many` of them, is equal: the items of two
 /// lists, or the values of two maps, which lie `depth` levels deep in what is
 /// compared. `again` is the pair they are of, if the walk can come to it again.
@@ -361,11 +364,13 @@ pub(crate) fn new_list(room: usize) -> List {
 /// round, and for more values than a program may make at once ([`check_values`]): the
 /// method makes a new list then, or says what is wrong.
 pub(crate) fn repeated(value: &mut Value, times: i64) -> bool {
-    // No memory has more, whatever the program may ask for.
-    const MOST: usize = isize::MAX as usize / std::mem::size_of::<Value>();
     let Value::List(list) = value else {
         return false;
     };
+    // A list of values stays one, whatever it has.
+    if list.has_numbers() {
+        return repeated_numbers(list, times);
+    }
     let Some(items) = List::get_mut(list) else {
         return false;
     };
@@ -374,7 +379,7 @@ pub(crate) fn repeated(value: &mut Value, times: i64) -> bool {
         return false;
     };
     let may_be = |n: u128| check_values(n, "repeat", Span::default()).is_ok();
-    if total < len.max(1) || total > MOST || !may_be(total as u128) {
+    if total < len.max(1) || total > MOST_REPEATED || !may_be(total as u128) {
         return false;
     }
     let (one, many);
@@ -396,6 +401,33 @@ pub(crate) fn repeated(value: &mut Value, times: i64) -> bool {
     } else {
         rounds(round, total - len, items);
     }
+    true
+}
+
+/// The most values that [`repeated`] makes: no memory has more, whatever the program may ask for.
+const MOST_REPEATED: usize = isize::MAX as usize / std::mem::size_of::<Value>();
+
+/// [`repeated`] for a list that has its items as such: they go into a new block, and the old one has
+/// nothing else.
+#[inline(never)]
+fn repeated_numbers(list: &mut List, times: i64) -> bool {
+    let len = list.len();
+    let total = usize::try_from(times).ok().and_then(|n| n.checked_mul(len));
+    let may_be = |n: &usize| (len.max(1)..=MOST_REPEATED).contains(n);
+    let Some(total) = total.filter(may_be) else {
+        return false;
+    };
+    if List::strong_count(list) != 1 {
+        return false;
+    }
+    // (Sixteen bytes for each, as for values: a script stops where it would with those.)
+    if check_values(total as u128, "repeat", Span::default()).is_err() {
+        return false;
+    }
+    let Some(made) = list.rounds(total) else {
+        return false;
+    };
+    *list = made;
     true
 }
 
@@ -636,6 +668,18 @@ impl Value {
         Value::Str(Text::new(s.as_ref()))
     }
 
+    /// A list of `items`, which are some of what `of` has: they lie in it as they lie there.
+    /// Nobody looks what they are, if that's a list of values.
+    pub fn list_like(of: &List, mut items: Vec<Value>) -> Value {
+        if of.has_numbers() {
+            return Value::list(items);
+        }
+        match items.len() <= OWN {
+            true => Value::list_of_values_with(items.len(), |to| to.take_from(&mut items, 0)),
+            false => Value::list_of_values_with(0, |to| to.put(items)),
+        }
+    }
+
     /// A list of `items`: a few of them go into the list's own block, and of more
     /// the memory they lie in is the list's from here on.
     pub fn list(mut items: Vec<Value>) -> Value {
@@ -664,6 +708,23 @@ impl Value {
     pub fn list_with(room: usize, fill: impl FnOnce(&mut Row<usize>)) -> Value {
         let mut list = New::with_room(room);
         fill(list.row_mut());
+        Value::List(List::made(list))
+    }
+
+    /// A list with nothing in it yet and room for `room` items. The first one that it gets says how
+    /// they lie.
+    #[inline(always)]
+    pub fn empty_list(room: usize) -> Value {
+        Value::List(new_list(room))
+    }
+
+    /// [`Value::list_with`] for a list whose items lie in it as values, whatever they are: one that
+    /// is made of a list of values, or that nobody sees but who makes it, and who wants the row
+    /// again.
+    #[inline(always)]
+    pub fn list_of_values_with(room: usize, fill: impl FnOnce(&mut Row<usize>)) -> Value {
+        let mut list = New::with_room(room);
+        fill(list.row_mut());
         Value::List(list.into())
     }
 
@@ -676,6 +737,20 @@ impl Value {
             return Value::list(items.collect());
         }
         Value::list_with(many, |to| {
+            let _ = to.fill(many, |_| items.next());
+        })
+    }
+
+    /// The same, with its items as values, whatever they are. A pair out of `zip` and its like comes
+    /// from two places, or from a map: whoever compiles the program can't tell what is in it, and
+    /// takes it for a list of values. Nobody would gain anything by two numbers as such.
+    #[inline]
+    pub fn list_of_values(mut items: impl ExactSizeIterator<Item = Value>) -> Value {
+        let many = items.len();
+        if many > OWN {
+            return Value::list_of_values_with(0, |to| to.put(items.collect()));
+        }
+        Value::list_of_values_with(many, |to| {
             let _ = to.fill(many, |_| items.next());
         })
     }
@@ -753,7 +828,7 @@ impl Value {
             Value::Int(i) => *i != 0,
             Value::Float(f) => f.get() != 0.0,
             Value::Str(s) => !s.is_empty(),
-            Value::List(l) => !l.borrow().is_empty(),
+            Value::List(l) => !l.is_empty(),
             Value::Map(m) => !m.borrow().is_empty(),
             Value::Func(_) | Value::Builtin(_) | Value::Module(_) | Value::Chain(_) => true,
         }
@@ -821,9 +896,14 @@ impl Value {
                 if self.is_done(other, again, walk, depth) {
                     return true;
                 }
-                let (a, b) = (a.borrow(), b.borrow());
                 let many = a.len();
-                many == b.len() && all_equal(a.iter().zip(b.iter()), many, again, walk, depth)
+                if many != b.len() {
+                    return false;
+                }
+                let (Some(a), Some(b)) = (a.plain(), b.plain()) else {
+                    return numbers_are_equal(a, b);
+                };
+                all_equal(a.iter().zip(b.iter()), many, again, walk, depth)
             }
             (Value::Map(a), Value::Map(b)) => {
                 if Map::ptr_eq(a, b) {
@@ -980,25 +1060,34 @@ impl Value {
             Value::Float(f) => push_float(out, f.get()),
             Value::Str(s) => return most.puts(out, s, true),
             Value::List(l) => {
-                if !most.may_have(out) {
-                    return false;
-                }
                 out.push('[');
-                for (n, v) in l.borrow().iter().enumerate() {
-                    if n > 0 {
-                        out.push_str(", ");
-                        if n % AT_ONCE == 0 && !most.may_have(out) {
-                            return false;
+                let mut are_there = 0usize;
+                let is_whole = l.look().in_pieces(|piece| {
+                    for some in piece.chunks(AT_ONCE) {
+                        if !most.may_have(out) {
+                            return Err(());
                         }
-                    }
-                    match v {
-                        Value::Int(i) => push_int(out, *i),
-                        other => {
-                            if !other.write_repr(out, depth + 1, most) {
-                                return false;
+                        for v in some {
+                            if are_there > 0 {
+                                out.push_str(", ");
+                            }
+                            are_there += 1;
+                            let is_there = match v {
+                                Value::Int(i) => {
+                                    push_int(out, *i);
+                                    true
+                                }
+                                other => other.write_repr(out, depth + 1, most),
+                            };
+                            if !is_there {
+                                return Err(());
                             }
                         }
                     }
+                    Ok(())
+                });
+                if is_whole.is_err() {
+                    return false;
                 }
                 out.push(']');
             }
@@ -1058,9 +1147,13 @@ impl Value {
             };
             match &v {
                 Value::List(l) => {
-                    for v in l.borrow().iter() {
-                        length += one_more(look.at(v, &mut inside))?;
-                    }
+                    let each = |some: &[Value]| {
+                        for v in some {
+                            length += one_more(look.at(v, &mut inside)).ok_or(())?;
+                        }
+                        Ok::<(), ()>(())
+                    };
+                    l.look().in_pieces(each).ok()?;
                 }
                 Value::Map(m) => {
                     for (k, v) in m.borrow().iter() {
@@ -1922,6 +2015,14 @@ pub fn check_list(values: usize, what: &str, span: Span) -> Result<(), Diagnosti
 #[inline]
 pub fn has_room_for(values: usize) -> bool {
     has_room(bytes_of(values))
+}
+
+/// Whether a list may have so many `values`, which `fit` into the memory that it has or don't. That
+/// is asked where a list takes in another. Numbers that lie by themselves are counted as values too:
+/// a ceiling that somebody has set stops a script at the same length, however its lists lie.
+#[inline]
+pub(crate) fn may_have(values: usize, fit: bool) -> bool {
+    may_be(bytes_of(values), fit)
 }
 
 fn bytes_of(values: usize) -> u128 {
@@ -3047,6 +3148,10 @@ mod equality_tests {
             list(&[int(1), int(2)]),
             list(&[int(1), int(3)]),
             list(&[Value::float(1.0), int(2)]),
+            // (Two zeros are one number, and what is no number is none, not even itself.)
+            list(&[Value::float(0.0), Value::float(1.5)]),
+            list(&[Value::float(-0.0), Value::float(1.5)]),
+            list(&[Value::float(f64::NAN)]),
             list(&[text("a"), text("b")]),
             list(&[text("a"), text("c")]),
             list(&[int(1), list(&[int(2), list(&[int(3)])])]),
@@ -3084,11 +3189,18 @@ mod equality_tests {
     #[test]
     fn equality_is_what_it_was_for_every_pair() {
         let values = samples();
+        // (The old way reads every list as one of values, and it's one from then on. So the new one is asked
+        // first, for all of them.)
+        let are_numbers = |v: &&Value| matches!(v, Value::List(list) if list.is_of_numbers());
+        let many = values.iter().filter(are_numbers).count();
+        let said = values.iter().map(|x| values.iter().map(|y| x.equals(y)));
+        let said: Vec<Vec<bool>> = said.map(Iterator::collect).collect();
+        assert!(many > 6 && values.iter().filter(are_numbers).count() == many);
         let (mut equal, mut unequal) = (0, 0);
-        for x in &values {
-            for y in &values {
+        for (x, said) in values.iter().zip(said) {
+            for (y, said) in values.iter().zip(said) {
                 let want = old_equals(x, y, &mut Vec::new());
-                assert_eq!(x.equals(y), want, "{} == {}", x.repr(), y.repr());
+                assert_eq!(said, want, "{} == {}", x.repr(), y.repr());
                 match want {
                     true => equal += 1,
                     false => unequal += 1,
@@ -3100,6 +3212,8 @@ mod equality_tests {
 
     #[test]
     fn a_pair_is_kept_only_where_the_walk_can_come_again_and_took_long() {
+        // (Numbers of one kind lie as such, and are compared as such: no walk goes over them, and
+        // none keeps a pair. So there is a text at the end of these.)
         let kept = |x: &Value, y: &Value| {
             let before = PAIRS_KEPT.with(std::cell::Cell::get);
             let eq = x.equals(y);
@@ -3111,7 +3225,11 @@ mod equality_tests {
             drop(holders);
             kept
         };
-        let flat = |n: i64| Value::list((0..n).map(Value::Int).collect());
+        let flat = |n: i64| {
+            let numbers = (1..n).map(Value::Int);
+            let end = (n > 0).then(|| Value::str("end"));
+            Value::list(numbers.chain(end).collect())
+        };
         let words = || Value::list(vec![Value::str("a"), Value::str("b")]);
         // Numbers and strings: nothing kept, equal or not, long or short.
         assert_eq!(kept(&flat(4), &flat(4)), (true, 0));
@@ -3382,8 +3500,20 @@ mod equality_tests {
     fn a_list_repeated_where_it_lies_is_what_the_method_makes() {
         use super::repeated;
         let of = |v: &Value| match v {
-            Value::List(list) => (List::strong_count(list), list.borrow().capacity()),
+            Value::List(list) => (List::strong_count(list), list.room()),
             _ => panic!("a list"),
+        };
+        // Numbers that lie as such have as much memory as some number of values takes, so a few
+        // more than they are may fit.
+        let is_as_much_as = |room: usize, many: usize, items: &[Value]| {
+            let of_one_value = match items {
+                [Value::Int(_) | Value::Float(_)] => 2,
+                [Value::Bool(_)] => 16,
+                _ => 1,
+            };
+            // A few of them have the room that they'd take as values.
+            let least = if many <= 4 { many * of_one_value } else { many };
+            room == least.next_multiple_of(of_one_value)
         };
         let kernel = crate::burn::Kernel::ephemeral(crate::burn::Mode::Run);
         let mut interp = crate::interp::Interp::new(kernel);
@@ -3411,10 +3541,17 @@ mod equality_tests {
                 // Nothing is done to one with nothing in it, which comes out the same.
                 assert_eq!(repeated(&mut list, n), !items.is_empty(), "{n}");
                 assert_eq!(list.repr(), made.repr());
+                let all = items.iter().cycle().take(items.len() * n as usize).cloned();
+                assert_eq!(made.repr(), Value::list(all.collect()).repr(), "{n}");
                 let more = of(&inner).0 - held;
                 let own = items.iter().filter(|v| matches!(v, Value::List(_)));
                 assert_eq!(more, own.count() * (n as usize - 1), "{n}");
-                assert_eq!(of(&list), (1, items.len() * n as usize), "{n}");
+                let (holders, room) = of(&list);
+                assert_eq!(holders, 1, "{n}");
+                assert!(
+                    is_as_much_as(room, items.len() * n as usize, items),
+                    "{n}: {room}"
+                );
             }
             // As many as are none, less than that, and more than there may be.
             for n in [0, -1, i64::MIN, 99_999_999_999, i64::MAX] {

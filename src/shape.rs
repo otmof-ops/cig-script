@@ -1903,12 +1903,6 @@ impl Entries {
         let len = self.row().len();
         match child::<MAKE>(self.shape(), name, held, len) {
             Given::Had(at) => {
-                // Whoever writes under a key that he has worked out, and that's there, does it
-                // again. With the shape's keys in a list the next write doesn't ask the tree
-                // ([`Entries::slot_there`]).
-                if !MAKE {
-                    keys_of(self.shape());
-                }
                 let slot = self.field_mut(at);
                 (at, slot.map(|slot| std::mem::replace(slot, value)))
             }
@@ -3631,6 +3625,8 @@ mod tests {
             let to = e.shape();
             for key in &held {
                 assert!(e.add_field(key, Value::Null).is_some());
+                assert!(e.set(key, Value::Null).is_some());
+                assert!(e.insert(Text::from(&**key), Value::Null).is_some());
             }
             let mut computed = Entries::new();
             for key in &held {
@@ -3684,14 +3680,8 @@ mod tests {
             none("a drop");
 
             // Who wants the keys has a list made of them, one for each shape,
-            // and has the same one from there on. One who writes under a key
-            // that he has worked out, and that's there, is such a one.
-            let mut e = record(&["x", "y", "z"]);
-            for key in &held {
-                assert!(e.set(key, Value::Null).is_some());
-                assert!(e.insert(Text::from(&**key), Value::Null).is_some());
-                assert_eq!(lists_made(), 1);
-            }
+            // and has the same one from there on.
+            let e = record(&["x", "y", "z"]);
             assert!(e.keys().eq(&held));
             assert_eq!(lists_made(), 1);
             let list = keys_of(to);
@@ -4466,26 +4456,6 @@ mod tests {
         assert_eq!(e.shape(), written);
     }
 
-    /// A write under a key that is there has the shape's keys listed, as a read by a key has. So
-    /// the next one finds the key among them and doesn't walk the tree. A field that the script
-    /// names itself, and a key that's new, list nothing.
-    #[test]
-    fn a_key_that_is_written_again_is_found_without_the_tree() {
-        let mut e = record(&["written", "again"]);
-        let shape = e.shape();
-        e.add_field("again", Value::Int(4));
-        assert!(keys_at_hand(shape).is_none(), "nobody has asked for them");
-        let had = e.set(&Key::from("again"), Value::Int(5));
-        assert!(matches!(had, Some(Value::Int(4))));
-        assert!(keys_at_hand(shape).is_some());
-        assert_eq!(e.shape(), shape);
-        assert!(matches!(e.get("again"), Some(Value::Int(5))));
-        let mut e = record(&["one", "more"]);
-        let shape = e.shape();
-        assert!(e.set(&Key::from("than that"), Value::Null).is_none());
-        assert!(keys_at_hand(shape).is_none());
-    }
-
     /// `one.merge(other)`: a record that gets the keys of another is a record still. The first of
     /// its kind asks for its shape when a script reads a field of it by a name, and the next has
     /// it from the start.
@@ -4517,6 +4487,11 @@ mod tests {
         let mut all = merged(&Entries::new(), &one);
         all.read_by_name();
         assert_eq!(names(all.shape()), ["merged", "n"]);
+        // One from data that nobody has asked for its shape yet may be asked for it still.
+        let mut all = merged(&of_data(&["read", "n"]), &other);
+        assert!(all.shape() == NONE && all.is_unasked());
+        all.read_by_name();
+        assert_eq!(names(all.shape()), ["read", "n", "v", "w"]);
         // One whose keys come and go has lost its shape for good.
         let mut gone = record(&["merged", "n"]);
         gone.shift_remove("n");
@@ -4530,6 +4505,30 @@ mod tests {
         let mut all = merged(&one, &of_data(&many));
         all.read_by_name();
         assert_eq!((all.shape(), all.len()), (NONE, RECORD + 3));
+    }
+
+    /// Maps from data share a list of their keys, and that keeps whether one of them was asked for
+    /// its shape. One that gets another key has a list of its own from then on, which nobody has
+    /// asked about.
+    #[test]
+    fn a_list_of_keys_that_is_copied_for_one_more_was_asked_by_nobody() {
+        let asked = |map: &Entries| match map.beside().has() {
+            Has::Keys {
+                keys: Some(keys), ..
+            } => keys.1.get(),
+            _ => panic!("it has no list of keys"),
+        };
+        let keys = DataKeys::of(["kept", "once"].map(Text::from).to_vec());
+        let came = || {
+            let mut values = New::<crate::value::AList>::with_room(2);
+            values.row_mut().extend([Value::Null, Value::Null]);
+            Entries::came_with(&keys, values)
+        };
+        let (mut first, mut second, third) = (came(), came(), came());
+        first.read_by_name();
+        assert!(first.shape() != NONE && keys.were_asked() && asked(&third));
+        second.insert("more".into(), Value::Null);
+        assert!(!asked(&second) && asked(&third));
     }
 
     /// Merging makes no shape by itself, whatever is merged. Otherwise data could make more of them
