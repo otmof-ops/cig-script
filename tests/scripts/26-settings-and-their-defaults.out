@@ -37,4 +37,4 @@ could not be read: json.parse: EOF while parsing a value (runtime)
     "file": "logs/app.log"
   }
 }
-8080 etc/app/settings.json gz b
+8080 settings.json gz b
