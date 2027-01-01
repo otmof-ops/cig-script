@@ -1,3 +1,9 @@
 [
-  {"name": "fpc", "repository": "cig-compile", "commit": "63d30899a78099730c81e3b95c15a1c4b2415cd8", "bins": "cig-cherry", "trained": false, "rustflags": "-Cforce-frame-pointers=yes"}
+    {
+        "name": "heaprules",
+        "repository": "cig-compile",
+        "commit": "983fa7ae4db92032dbbd852f278e30b9394b9432",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
+    }
 ]
