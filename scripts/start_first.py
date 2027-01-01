@@ -38,9 +38,11 @@ import subprocess
 import sys
 import tempfile
 
-# In how many pieces of 64 KB the code of a start may lie in the end. It is 12; far above that
-# the linker did not take the order.
+# In how many pieces of 64 KB the code of a start may lie in the end, and that of a compiled
+# program of bench/compute. They are 12 and some 20; far above that the linker did not take the
+# order.
 PIECES = 20
+PROGRAM_PIECES = 34
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -390,17 +392,22 @@ class Starts:
         right behind a start's: a program runs nothing of what a check or the tree-walker needs.
         START_FIRST_COMPILER is a cigcompile that makes programs for this cig. Without one there
         are none."""
-        compiler, runs = os.environ.get("START_FIRST_COMPILER"), []
-        for path, text in training() if compiler else ():
-            script, made = self.script("program", text), self.dir / "made"
-            args = [compiler, "build", script, "-o", made, "--runtime", self.cig]
-            how = {"env": self.env, "cwd": self.dir, "capture_output": True, "timeout": 300}
-            # One that it doesn't take is left out.
-            if subprocess.run([*map(str, args)], **how).returncode == 0:
-                runs.append(self.ends(path.name, program=Program(made)))
+        compiler = os.environ.get("START_FIRST_COMPILER")
+        runs = [met for _, met in self.programs(compiler, training())] if compiler else []
         if compiler and len(runs) < 60:
             fail(f"{compiler} makes {len(runs)} programs for this cig")
         return most_first(runs)
+
+    def programs(self, compiler, scripts):
+        """Each of `scripts` that `compiler` takes as a program over this cig, and the functions that
+        it comes to."""
+        for path, text in scripts:
+            script, made = self.script("program", text), self.dir / "made"
+            args = [compiler, "build", script, "-o", made, "--runtime", self.cig]
+            how = {"env": self.env, "cwd": self.dir, "capture_output": True, "timeout": 300}
+            if subprocess.run([*map(str, args)], **how).returncode == 0:
+                program = Program(made)
+                yield program, self.ends(path.name, program=program)
 
     def first_runs(self):
         """The functions that the first runs of scripts come to, each in a home that never saw one,
@@ -507,6 +514,14 @@ def together(cig):
     with Starts(cig) as starts:
         _, met = starts.plainest()
         return pieces(starts.program, met)
+
+
+def programs_together(cig, compiler):
+    """The same of compiled programs, made by `compiler` of bench/compute: of the one whose
+    functions lie in the most pieces."""
+    with Starts(cig) as starts:
+        of_bench = [(path, text) for path, text in training() if path.parent.name == "compute"]
+        return max(pieces(program, met) for program, met in starts.programs(compiler, of_bench))
 
 
 def link_twice(cc, args, watched):

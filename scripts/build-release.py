@@ -15,6 +15,10 @@ leaves its own. In between it
    (scripts/start_first.py);
 4. holds the result to the expected output of every program of bench/compute.
 
+CIG_COMPILER is a cigcompile that makes programs for this very cig. With one the scripts train
+it as programs of machine code too, and what those run lies right behind a start's. A release
+has one. Without it, what only machine code calls is compiled as in a plain build.
+
 TARGET has to be one this machine can run. It needs the toolchain's `llvm-tools`
 component, and adds it with rustup where it is missing. A target that cannot be built from
 a profile (PLAIN) is built without one, and held to the same output.
@@ -49,8 +53,8 @@ UNTRAINED = (
 )
 
 
-# A cigcompile that makes programs for this very cig (its interface, its bytecode), where there is
-# one. Then what only native code calls is trained too, but for what reads the tin's own.
+# Where there is one (above), what only native code calls is trained too, but for what reads the
+# tin's own.
 COMPILER = os.environ.get("CIG_COMPILER")
 UNTRAINED_BY_PROGRAMS = "11nativecache"
 
@@ -276,6 +280,11 @@ def together(cig):
     say(f"a start runs {functions} functions, {size // 1024} KB, in {pieces} pieces of 64 KB")
     if pieces > start_first.PIECES:
         fail(f"that is more than {start_first.PIECES}: the linker did not take the order of scripts/start_first.py")
+    if COMPILER:
+        pieces, functions, size = start_first.programs_together(cig, COMPILER)
+        say(f"a compiled program runs {functions} functions, {size // 1024} KB, in {pieces} pieces at the most")
+        if pieces > start_first.PROGRAM_PIECES:
+            fail(f"that is more than {start_first.PROGRAM_PIECES}")
 
 
 def main():
