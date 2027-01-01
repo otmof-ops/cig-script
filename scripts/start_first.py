@@ -693,6 +693,10 @@ class Starts:
         return met
 
 
+# The end of the name of a section whose entries a linker may merge: numbers, and texts of C.
+MERGED = re.compile(r"\.(cst|str)\d[.\d]*$")
+
+
 def constants(path, functions):
     """The sections of constants in the object `path` that the functions in `functions` refer to,
     and the ones that the tables they refer to point at, in the order of the functions."""
@@ -715,20 +719,21 @@ def constants(path, functions):
     found = []
     for n in code:
         found += to([n], ".rodata.") + to(to([n], ".data.rel.ro."), ".rodata.")
-    # What the linker merges (numbers, texts of C) is one section for the whole program.
-    merged = (".rodata.cst", ".rodata.str")
-    return [name for name in dict.fromkeys(names[n] for n in found) if not name.startswith(merged)]
+    return [name for name in dict.fromkeys(names[n] for n in found) if not MERGED.search(name)]
 
 
 def read_first(places, reads):
     """The constants in the pages that runs have read (`reads`: a set of pages for each), as a linker's
     script names them: first what most runs did, and apart from those the ones that are longer than
     a page, which are read in a few places. `places` is the map that GNU's linker writes of a
-    program, and says where each object's sections lie. Of another linker's nothing is found."""
+    program, and says where each object's sections lie. Of another linker's nothing is found. What
+    that one merges, it lists at places where nothing of it is: [`merged`]."""
     many = collections.Counter(page for read in reads for page in read)
     line = re.compile(r"^ (\.rodata\S*)\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+(\S.*)$", re.M)
     found = {}
     for name, at, length, of in line.findall(places):
+        if MERGED.search(name):
+            continue
         at, length = int(at, 16), int(length, 16)
         pages = range(at // PAGE * PAGE, at + length, PAGE) if length else ()
         runs = max((many[page] for page in pages), default=0)
@@ -737,6 +742,21 @@ def read_first(places, reads):
     ordered = sorted(found, key=found.get)
     short = sum(not is_long for is_long, _, _ in found.values())
     return ordered[:short], ordered[short:]
+
+
+def merged(places, functions):
+    """What the linker merges, as a script names it: numbers, which each object has in one section for
+    a size, and behind them the texts. Those of the `functions` come first, in their order, and last
+    what Rust's `format!` writes from, which is the most of it and which no start needs. The linker
+    makes one block of all texts, where the first of them is, and keeps their order. `places` is its
+    map, as for [`read_first`]: compilers of C give the texts of a function a section of its name."""
+    place, found = {name: n for n, name in enumerate(functions)}, {}
+    for name in re.findall(r"^ (\.rodata\.\S+)", places, re.M):
+        of = MERGED.sub("", name).removeprefix(".rodata.")
+        if MERGED.search(name) and of in place:
+            found[name] = place[of]
+    texts = [f"*({name})" for name in sorted(found, key=lambda name: (found[name], name))]
+    return ["*(.rodata.cst*)", *texts, "*(EXCLUDE_FILE(*.rcgu.o) .rodata.str*)", "*(.rodata.str*)"]
 
 
 def one_of(section, of):
@@ -750,10 +770,10 @@ def one_of(section, of):
     return f"*{os.path.basename(of)}({section})"
 
 
-def in_front(program, order, objects, read):
+def in_front(program, order, objects, places, reads):
     """What tells the linker to put the functions of `order` in front of the rest of the code, and in
-    front of the other constants the ones that were `read` ([`read_first`]), and then those of these
-    functions."""
+    front of the other constants the ones that were read ([`read_first`] has `places` and `reads`),
+    then what it merges, and then those of these functions."""
     # Copies of one function are told apart by a number, which may be another one the next time.
     plain = lambda name: re.sub(r"\.\d+$", "", name)
     several = {plain(n) for names in program.names.values() for n in names if plain(n) != n}
@@ -767,9 +787,8 @@ def in_front(program, order, objects, read):
             sections = [f".text.split.{name.removesuffix('.cold')}"]
         copies = [f"{section}.[0-9]*" for section in sections if name in several]
         lines.append(f"*({' '.join(sections + copies)})")
-    # What the linker merges, numbers and texts of C, is a few KB in all.
-    short, long = read
-    texts = [*short, "*(.rodata.cst*)", "*(.rodata.str*)", *long]
+    short, long = read_first(places, reads)
+    texts = [*short, *merged(places, functions), *long]
     texts += [f"*({name})" for path in objects for name in constants(path, functions)]
     script = ""
     # `.text` alone is assembly that nobody named: 3 KB in all. The constants begin on a page of
@@ -840,15 +859,15 @@ def link_in_order(cc, args, watched):
     # The one object that is all of its Rust.
     objects = [a for a in args if a.endswith(".rcgu.o")]
 
-    def links(read):
-        order.write_text(in_front(program, met, objects, read), encoding="utf-8")
+    def links(lie, reads):
+        order.write_text(in_front(program, met, objects, lie, reads), encoding="utf-8")
         subprocess.run([*link, f"-Wl,-T,{order}", f"-Wl,-Map,{places}"], check=True)
 
     # In the first program a page that's read has some fifty constants, and one of them was wanted.
     # Once they lie by their functions those that are read lie on a third as many pages.
-    links(([], []))
+    links("", [])
     again, _ = watched(out)
-    links(read_first(places.read_text(encoding="utf-8", errors="replace"), again.reads))
+    links(places.read_text(encoding="utf-8", errors="replace"), again.reads)
     if apart and runnable(out):
         fail(f"{runnable(out)[0]} of {out} lies in pages that can be run, and only code did before")
 
