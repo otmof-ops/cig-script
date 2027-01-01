@@ -16,6 +16,10 @@ cigscript::begins_at_once!();
 // (`src/unwinding.rs`). `build.rs` has the linker wrap it.
 cigscript::unwinds_quietly!();
 
+// What no run of a release's training came to is packed in its file, and comes out when somebody
+// comes there: `crates/cig-cold`. It is nothing in a build that packs nothing.
+cig_cold::take!();
+
 // musl's `memcpy` and `memmove` on x86_64 start slowly on the small sizes cig
 // copies most; the static x86_64 build takes both from `crates/cig-copy`
 // (cig-script#243, step 0). `build.rs` has the linker wrap the two names for
