@@ -40,10 +40,12 @@
 //! Pieces of 4 MiB, for blocks of 64 to 512 KiB, keep their huge pages, though
 //! lists that grow leave many of them nearly empty: long texts are read from end
 //! to end in them, and `json` took 1.29 of its cycles with the first half of each
-//! in small pages. So none of them may begin in those 2 MiB, where `maps`, which
-//! had its tables in there, took 1.05 of its cycles: their last 64 KiB are kept
-//! back ([`keep_back`]), nothing of 4 MiB has room across them, and the next such
-//! piece begins right behind, with a huge page.
+//! in small pages. So the next of them has no more than its first half a megabyte
+//! in those 2 MiB: the 64 KiB in front of that are kept back ([`keep_back`]), and
+//! nothing of 4 MiB has room across them. Who uses little of it touches no huge
+//! page, and who uses all of it has the rest in huge ones. (Begun right behind the
+//! middling blocks it had 1.5 MiB in small pages, and `maps`, whose tables those
+//! were, took 1.05 of its cycles.)
 //!
 //! And a block of 16 KiB or more that lies in small pages comes in with one call
 //! ([`comes_in`]), not with a page fault for each 4 KiB.
@@ -112,6 +114,8 @@ const HUGE: usize = 2 << 20;
 const SLICE: usize = 64 << 10;
 /// What it takes at a time for blocks of 8 to 64 KiB (`MI_MEDIUM_PAGE_SIZE`).
 const FOR_MIDDLING_BLOCKS: usize = 512 << 10;
+/// So much of a piece for larger blocks may lie in the small pages behind the head.
+const AS_MUCH_OF_A_LARGE_PIECE: usize = 512 << 10;
 /// `MADV_POPULATE_WRITE`, Linux 5.14 and later. A kernel that does not
 /// know it says so, and the pages come in as they are touched.
 const POPULATE_WRITE: c_int = 23;
@@ -260,7 +264,7 @@ extern "C" fn piece(
         unsafe {
             let unit = arena.cast::<u8>().add(behind_head.start);
             libc::madvise(unit.cast(), HUGE, libc::MADV_NOHUGEPAGE);
-            keep_back(arena, SMALL_BYTES / SLICE - 1);
+            keep_back(arena, (SMALL_BYTES - AS_MUCH_OF_A_LARGE_PIECE) / SLICE - 1);
         }
     }
     // The memory is there. (Whether it's zeros mimalloc knows by itself.)
@@ -539,7 +543,7 @@ mod tests {
 
     /// The child of the test below: behind a head full of middling blocks come large ones.
     #[test]
-    #[ignore = "a helper: large_blocks_have_huge_pages_of_their_own runs it"]
+    #[ignore = "a helper: a_piece_for_large_blocks_has_little_in_small_pages runs it"]
     fn helper_large_blocks() {
         if !is_child("helper_large_blocks") {
             return;
@@ -560,21 +564,23 @@ mod tests {
             (SMALL_HEAD_BYTES..SMALL_BYTES).contains(&first),
             "{first:#x}"
         );
-        // And one that has 4 MiB.
+        // And one that has 4 MiB, the first of them in small pages.
         let large = vec![1u8; 100 << 10];
-        let at = place(&large);
-        assert!((SMALL_BYTES..SMALL_BYTES + HUGE).contains(&at), "{at:#x}");
-        // The next middling ones have the room between.
+        let (at, begins) = (place(&large), SMALL_BYTES - AS_MUCH_OF_A_LARGE_PIECE);
+        assert!((begins..SMALL_BYTES).contains(&at), "{at:#x}");
+        // The next middling ones have the room between, but for what is kept back.
         let more: Vec<Vec<u8>> = (0..12).map(|_| vec![1; 60 << 10]).collect();
-        assert!(more
-            .iter()
-            .any(|block| (first..SMALL_BYTES).contains(&place(block))));
-        let last = SMALL_BYTES - SLICE..SMALL_BYTES;
-        assert!(!more.iter().any(|block| last.contains(&place(block))));
+        let lie_in = |room: std::ops::Range<usize>| {
+            more.iter()
+                .filter(|block| room.contains(&place(block)))
+                .count()
+        };
+        assert!(lie_in(first..begins) > 0);
+        assert_eq!(lie_in(begins - SLICE..begins), 0);
     }
 
     #[test]
-    fn large_blocks_have_huge_pages_of_their_own() {
+    fn a_piece_for_large_blocks_has_little_in_small_pages() {
         held("helper_large_blocks");
     }
 
