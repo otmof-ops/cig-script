@@ -1,0 +1,132 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# Numbers: their mean and spread, a line through points, a histogram, primes, and equations.
+
+pull mean(xs) { snuff xs.sum() / xs.len() }
+pull spread(xs) {
+  stick m = mean(xs)
+  roll s = 0.0
+  for x in xs { s += (x - m) * (x - m) }
+  snuff math.sqrt(s / (xs.len() - 1))
+}
+pull median(xs) {
+  stick s = xs.sort()
+  stick half = math.floor(s.len() / 2)
+  if s.len() % 2 == 1 { snuff s[half] }
+  snuff (s[half - 1] + s[half]) / 2.0
+}
+pull line_through(xs, ys) {
+  stick mx = mean(xs)
+  stick my = mean(ys)
+  roll over = 0.0
+  roll under = 0.0
+  for i in 0..xs.len() {
+    over += (xs[i] - mx) * (ys[i] - my)
+    under += (xs[i] - mx) * (xs[i] - mx)
+  }
+  stick slope = over / under
+  snuff {slope: slope, at_zero: my - slope * mx}
+}
+pull histogram(xs, bins) {
+  stick low = xs.min()
+  stick wide = (xs.max() - low) / bins
+  roll out = [0].repeat(bins)
+  for x in xs { out[math.min(bins - 1, math.floor((x - low) / wide))] += 1 }
+  snuff out
+}
+
+roll seed = 11
+pull chance() {
+  seed = (seed * 16807) % 2147483647
+  snuff seed / 2147483647.0
+}
+roll xs = []
+roll ys = []
+for i in 0..600 {
+  # Twelve even chances together are nearly a bell.
+  roll n = -6.0
+  for j in 0..12 { n += chance() }
+  xs.push(50.0 + 10.0 * n)
+  ys.push(3.0 * (50.0 + 10.0 * n) - 20.0 + chance())
+}
+exhale math.round(mean(xs), 3), math.round(spread(xs), 3), math.round(median(xs), 3)
+stick l = line_through(xs, ys)
+exhale math.round(l.slope, 3), math.round(l.at_zero, 2)
+for n in histogram(xs, 12) { exhale "${str(n).pad_left(4)} ${"#".repeat(math.ceil(n / 4))}" }
+
+pull primes(below) {
+  roll is_one = [true].repeat(below)
+  is_one[0] = false
+  is_one[1] = false
+  roll p = 2
+  while p * p < below {
+    if is_one[p] {
+      roll m = p * p
+      while m < below {
+        is_one[m] = false
+        m += p
+      }
+    }
+    p += 1
+  }
+  roll out = []
+  for i in 0..below {
+    if is_one[i] { out.push(i) }
+  }
+  snuff out
+}
+stick ps = primes(5000)
+exhale ps.len(), ps.slice(0, 8), ps.last(), ps.sum()
+
+# Equations, by taking rows from each other.
+pull solved(a, b) {
+  stick n = a.len()
+  roll m = a.map(pack(row) => row.map(float))
+  roll v = b.map(float)
+  for i in 0..n {
+    roll best = i
+    for r in i..n {
+      if math.abs(m[r][i]) > math.abs(m[best][i]) { best = r }
+    }
+    if m[best][i] == 0.0 { cough "these equations have no single answer" }
+    stick row = m[i]
+    m[i] = m[best]
+    m[best] = row
+    stick value = v[i]
+    v[i] = v[best]
+    v[best] = value
+    for r in 0..n {
+      if r != i {
+        stick f = m[r][i] / m[i][i]
+        for c in i..n { m[r][c] -= f * m[i][c] }
+        v[r] -= f * v[i]
+      }
+    }
+  }
+  roll out = []
+  for i in 0..n { out.push(math.round(v[i] / m[i][i], 6)) }
+  snuff out
+}
+exhale solved([[2, 1, -1], [-3, -1, 2], [-2, 1, 2]], [8, -11, -3])
+roll a = []
+for i in 0..9 {
+  roll row = []
+  for j in 0..9 { row.push((i * 7 + j * j * 3 + i * j) % 11 + int(i == j) * 20) }
+  a.push(row)
+}
+stick x = solved(a, 1..10)
+exhale x.slice(0, 3), math.round(a[4].zip(x).map(pack(p) => p[0] * p[1]).sum(), 3)
+try { solved([[1, 2], [2, 4]], [1, 2]) } ashtray e { exhale e.message }
+
+pull root(f, low, high) {
+  roll a = low
+  roll b = high
+  roll steps = 0
+  while b - a > 0.0000001 {
+    stick m = (a + b) / 2.0
+    if f(a) * f(m) <= 0.0 { b = m } else { a = m }
+    steps += 1
+  }
+  snuff [math.round(a, 5), steps]
+}
+exhale root(pack(x) => x * x * x - 2.0 * x - 5.0, 2.0, 3.0), root(pack(x) => x * x - 2.0, 0.0, 2.0)

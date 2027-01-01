@@ -1,0 +1,14 @@
+(1 + (2 * 3)) = 7
+(((1 + 2) * 3) - -4) = 13
+((x * x) - (y / 2)) = 7.75
+(max(1, x, (many % 7)) + min(4, 2)) = 7
+(sqrt(((x * x) + 16)) * sum(1, 2, 3, 4)) = 50.0
+((10 / 4) + (10 / 5)) = 4.5
+"1 / (x - 3)": (1 / (x - 3)) divides by nothing [zero] -
+"2 * (3 + 4": expected ), found the end [form] 6
+"7 \$ 7": what is '$'? [sign] 2
+"z + 1": no z here [name] -
+"cube(3)": no function cube [name] -
+"": the line ends too early [form] 0
+"1 2": and then 2? [form] 1
+276853
