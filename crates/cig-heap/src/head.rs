@@ -32,15 +32,21 @@
 //! 64 KiB, and eight sizes fill the head, however little of them is in use. The
 //! ninth had a page of 2 MiB for itself. So mimalloc asks [`piece`] before it
 //! uses any piece of the arena, and the first 2 MiB behind the head are in small
-//! pages too where such a piece begins them. Five of the ten everyday programs
-//! hold 2 MB less of their 9 to 12, and run no slower. Where a program of small
+//! pages too where such a piece begins them. Three of the ten everyday programs
+//! hold 2 MB less of their 12, and run no slower. Where a program of small
 //! objects has filled the head, the piece that comes next is one for those: it
-//! stays in a huge page, as all behind it does. What the rule can cost is a page
-//! fault for each 4 KiB of 2 MiB, once: `maps`, which runs for 5 ms and fills
-//! them, takes 6% longer. Pieces of 4 MiB, for blocks of 64 to 512 KiB, keep
-//! their huge pages, though lists that grow leave many of them nearly empty:
-//! long texts are read from end to end in them, and `json` took 1.29 of its
-//! cycles with the first half of each in small pages.
+//! stays in a huge page, as all behind it does.
+//!
+//! Pieces of 4 MiB, for blocks of 64 to 512 KiB, keep their huge pages, though
+//! lists that grow leave many of them nearly empty: long texts are read from end
+//! to end in them, and `json` took 1.29 of its cycles with the first half of each
+//! in small pages. So none of them may begin in those 2 MiB, where `maps`, which
+//! had its tables in there, took 1.05 of its cycles: their last 64 KiB are kept
+//! back ([`keep_back`]), nothing of 4 MiB has room across them, and the next such
+//! piece begins right behind, with a huge page.
+//!
+//! And a block of 16 KiB or more that lies in small pages comes in with one call
+//! ([`comes_in`]), not with a page fault for each 4 KiB.
 //!
 //! mimalloc's page map is mapped and first
 //! touched while transparent huge pages are off for the process
@@ -82,6 +88,9 @@ extern "C" {
         commit_arg: *mut c_void,
         arena_id: *mut *mut c_void,
     ) -> bool;
+    /// Takes `n` pieces of 64 KiB, from the one with the number `at` on, out of an arena's free ones,
+    /// if all of them are free (`src/bitmap.c`).
+    fn mi_bbitmap_try_clearNC(free: *mut c_void, at: usize, n: usize) -> bool;
     fn mi_malloc(size: usize) -> *mut c_void;
     fn mi_free(p: *mut c_void);
     /// The C library's list of the environment: pointers to
@@ -99,7 +108,9 @@ pub const SMALL_HEAD_BYTES: usize = 4 << 20;
 /// record for each 64 KiB in use. A hello has some thirty, which is a page.
 pub const ARENA_BOOKS_BYTES: usize = 6 << 12;
 const HUGE: usize = 2 << 20;
-/// What mimalloc takes of an arena at a time for blocks of 8 to 64 KiB (`MI_MEDIUM_PAGE_SIZE`).
+/// The least that mimalloc takes of an arena (`MI_ARENA_SLICE_SIZE`).
+const SLICE: usize = 64 << 10;
+/// What it takes at a time for blocks of 8 to 64 KiB (`MI_MEDIUM_PAGE_SIZE`).
 const FOR_MIDDLING_BLOCKS: usize = 512 << 10;
 /// `MADV_POPULATE_WRITE`, Linux 5.14 and later. A kernel that does not
 /// know it says so, and the pages come in as they are touched.
@@ -249,10 +260,53 @@ extern "C" fn piece(
         unsafe {
             let unit = arena.cast::<u8>().add(behind_head.start);
             libc::madvise(unit.cast(), HUGE, libc::MADV_NOHUGEPAGE);
+            keep_back(arena, SMALL_BYTES / SLICE - 1);
         }
     }
     // The memory is there. (Whether it's zeros mimalloc knows by itself.)
     true
+}
+
+/// What mimalloc has at the beginning of an arena, as far as [`keep_back`] reads it (`mi_arena_t`,
+/// `include/mimalloc/types.h`).
+#[repr(C)]
+struct Books {
+    memid: [usize; 3],
+    subproc: *mut c_void,
+    index: usize,
+    slices: usize,
+    info_slices: usize,
+    numa_node: c_int,
+    is_exclusive: bool,
+    purge_expire: i64,
+    commit: Option<Commit>,
+    commit_arg: *mut c_void,
+    total_size: usize,
+    parent: *mut c_void,
+    free: *mut c_void,
+}
+
+/// Has mimalloc never use the 64 KiB with the number `slice` of our arena: it takes them for used.
+/// Nobody writes to them, so they cost no memory. Another thread may have them already, and that
+/// harms nothing either.
+///
+/// # Safety
+/// `arena` is the one that `mi_manage_memory` was given with [`piece`].
+unsafe fn keep_back(arena: *mut c_void, slice: usize) {
+    // SAFETY: mimalloc has its books there, for the life of the process, and doesn't change the
+    // fields that are read. They're held to what it was given: a mimalloc that keeps them in
+    // another order is let alone. What is free it changes with atomic instructions only, and so
+    // does the function that's called, which is its own.
+    unsafe {
+        let books = &*arena.cast::<Books>();
+        let commit = books.commit.map(|commit| commit as usize);
+        if commit == Some(piece as Commit as usize)
+            && books.commit_arg == arena
+            && books.slices == ARENA_BYTES / SLICE
+        {
+            mi_bbitmap_try_clearNC(books.free, slice, 1);
+        }
+    }
 }
 
 /// A block of `bytes` that begins at `block` was made, and will be written to. What of it lies in
@@ -481,6 +535,47 @@ mod tests {
         };
         assert_eq!(asked, 0);
         there.iter().filter(|page| **page & 1 == 1).count()
+    }
+
+    /// The child of the test below: behind a head full of middling blocks come large ones.
+    #[test]
+    #[ignore = "a helper: large_blocks_have_huge_pages_of_their_own runs it"]
+    fn helper_large_blocks() {
+        if !is_child("helper_large_blocks") {
+            return;
+        }
+        let arena = ARENA.load(Ordering::Relaxed);
+        let place = |block: &Vec<u8>| (block.as_ptr() as usize).wrapping_sub(arena);
+        // A block of each size that has 512 KiB for itself, until one lies behind the head.
+        let sizes = (0..).map(|n| (10 << 10) + n * (2 << 10));
+        let mut blocks: Vec<Vec<u8>> = Vec::new();
+        for bytes in sizes.take_while(|bytes| *bytes <= 64 << 10) {
+            blocks.push(vec![1; bytes]);
+            if place(&blocks[blocks.len() - 1]) >= SMALL_HEAD_BYTES {
+                break;
+            }
+        }
+        let first = place(&blocks[blocks.len() - 1]);
+        assert!(
+            (SMALL_HEAD_BYTES..SMALL_BYTES).contains(&first),
+            "{first:#x}"
+        );
+        // And one that has 4 MiB.
+        let large = vec![1u8; 100 << 10];
+        let at = place(&large);
+        assert!((SMALL_BYTES..SMALL_BYTES + HUGE).contains(&at), "{at:#x}");
+        // The next middling ones have the room between.
+        let more: Vec<Vec<u8>> = (0..12).map(|_| vec![1; 60 << 10]).collect();
+        assert!(more
+            .iter()
+            .any(|block| (first..SMALL_BYTES).contains(&place(block))));
+        let last = SMALL_BYTES - SLICE..SMALL_BYTES;
+        assert!(!more.iter().any(|block| last.contains(&place(block))));
+    }
+
+    #[test]
+    fn large_blocks_have_huge_pages_of_their_own() {
+        held("helper_large_blocks");
     }
 
     /// The child of the test below: blocks that nobody has written to yet.

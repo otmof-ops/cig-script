@@ -292,6 +292,9 @@ CRASHES = {
     "lower": ("vm", "cigscript::lower::"),
 }
 
+# The third comes behind the second burn.
+BURNS = 'burn { fs.write_text("a.txt", "1") }\nburn { fs.write_text("b.txt", "2") }\n'
+
 
 def crashes(cig):
     """A cig that crashes says so itself and nobody else says a word, and its report begins with the
@@ -299,7 +302,7 @@ def crashes(cig):
     for way, (engine, where) in CRASHES.items():
         with Home(cig) as home:
             script = pathlib.Path(home.dir, "crash.cig")
-            script.write_text('burn { fs.write_text("a.txt", "1") }\n', encoding="utf-8", newline="\n")
+            script.write_text(BURNS, encoding="utf-8", newline="\n")
             run = home.run("run", "--engine", engine, script, CIG_INTERNAL_PANIC=way)
             said = run.stderr.decode(errors="replace") if run else "nothing in two minutes"
             if said.count("error[E901 internal]: cig crashed: deliberate test panic") != 1 or "libunwind" in said:
