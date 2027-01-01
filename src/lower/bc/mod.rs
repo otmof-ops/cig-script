@@ -2683,7 +2683,9 @@ impl<'c, 'm> FnLower<'c, 'm> {
         for (shown, v) in vs {
             let x = self.val(*v)?;
             let t = self.alloc();
-            self.abc(Op::INTERP, t, x, 0)?;
+            // Where it's too long, the error is at what it's shown in, as the instruction has it.
+            let at = self.instr_at(shown.0).map_or(self.span, |i| i.span);
+            self.at(at, |s| s.abc(Op::INTERP, t, x, 0))?;
             self.text_of.insert(*shown, t);
         }
         Ok(())
