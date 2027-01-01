@@ -1874,9 +1874,8 @@ struct $Host<'a, 'i, 'p> {
     /// What the VM entered. Every body above it was entered by machine code, at
     /// the first resume point.
     entry: Entry<'p>,
-    /// How many records there may be in all while that body runs: so many calls
-    /// may nest, and so many bodies does the machine's own stack have room for.
-    most: usize,
+    /// How many records there may be in all while that body runs.
+    most: Most,
     proto: &'p Proto,
     base: usize,
     /// The body that is running, and the resume point it was entered
@@ -2129,10 +2128,18 @@ impl $Host<'_, '_, '_> {
         handed
     }
 
-    /// Give the bodies the room there is for calls of their own.
+    /// Give the bodies the room there is for calls of their own, and that's more than
+    /// it was if more registers have been opened since ([`Machine::room_for_calls`]).
+    /// Otherwise a loop that the VM entered before would keep the old bound for as long
+    /// as it runs. Each recursion in it that goes deeper would have the VM make a call
+    /// there, and take in all the records up to that.
     #[inline(always)]
     fn show_room(&mut self, ctx: &mut NativeCtx) {
-        (ctx.top, ctx.top_end) = self.m.frames.room(self.number, self.most);
+        let open = self.m.stack.capacity();
+        if open != self.most.open {
+            self.most.hears_of_more(open);
+        }
+        (ctx.top, ctx.top_end) = self.m.frames.room(self.number, self.most.records);
     }
 
     /// The body the host stands at came back with `stop`. Its steps and its
@@ -3003,6 +3010,56 @@ fn copy_into(slot: &mut Value, value: &Value) {
 struct Entry<'p> {
     number: usize,
     runs: (&'p Native, &'p BodyEntry, u32),
+}
+
+/// At a start there is a place each for the registers of so many calls. Some systems count
+/// what a process could write to as if it had it.
+const AT_FIRST: usize = 1024;
+
+/// For how many calls there is a place, where so many registers are open and those of
+/// whoever makes the calls go up to `end`.
+#[inline(always)]
+fn places(open: usize, end: usize) -> usize {
+    open.saturating_sub(end) / layout::REGISTERS as usize
+}
+
+/// How many records there may be in all while a body runs that the VM entered
+/// ([`Machine::room_for_calls`]).
+#[derive(Clone, Copy)]
+struct Most {
+    /// So many.
+    records: usize,
+    /// How many there were when it was entered, and where its registers end.
+    there: usize,
+    end: usize,
+    /// So many at the most, whatever room there is for registers: so many calls may
+    /// nest, and so many bodies does the machine's own stack have room for.
+    nest: usize,
+    /// How many registers were open when this was found.
+    open: usize,
+}
+
+impl Most {
+    /// The same where so many registers are open.
+    ///
+    /// Each call is taken to need a whole place, from the registers of the body on that the
+    /// VM entered. However few the calls took that came to the bound, the next ones may
+    /// be of another function.
+    #[inline(always)]
+    fn with(self, open: usize) -> Most {
+        let places = places(open, self.end).saturating_sub(1);
+        Most {
+            records: self.nest.min(self.there.saturating_add(places)),
+            open,
+            ..self
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn hears_of_more(&mut self, open: usize) {
+        *self = self.with(open);
+    }
 }
 
 /// A body's host as the loader calls it ([`Host`]): made for each
@@ -5393,23 +5450,34 @@ impl<T: Tier> Machine<'_, T> {
     /// the processor's, over calls and whatever it has the VM do. So before any runs on this
     /// machine they are where they stay from then on. `None` where the system has no memory
     /// of that length, or there is no such place left: then the bytecode runs.
+    ///
+    /// Where there are few places left the rest is opened, and so it is where as many calls are
+    /// nested as there are places for at a start: most functions have a few registers and not a
+    /// place full of them, and a body below has come to its bound all the same.
     #[inline(always)]
-    fn room_for_calls(&mut self, program: &Program, end: usize) -> Option<usize> {
+    fn room_for_calls(&mut self, program: &Program, end: usize) -> Option<Most> {
         /// With fewer places than this a machine asks for more.
         const FEW: usize = 64;
         if !self.stack.stay() && !self.moves_in(program) {
             return None;
         }
-        let places = |m: &Self| m.stack.capacity().saturating_sub(end) / layout::REGISTERS as usize;
-        let mut there = places(self);
-        if there < FEW {
+        let (there, now) = (self.frames.len(), places(self.stack.capacity(), end));
+        let is_deep = there.saturating_add(FEW) > AT_FIRST && now < crate::interp::MAX_CALL_DEPTH;
+        if now < FEW || is_deep {
             self.stack
                 .opens(end.saturating_add(FEW * layout::REGISTERS as usize));
-            there = places(self);
         }
         self.grow_to(end.saturating_add(1), Span::default()).ok()?;
         let left = self.interp.calls_left().min(native::bodies_that_fit());
-        Some((self.frames.len()).saturating_add(left.min(there.checked_sub(1)?)))
+        let most = Most {
+            records: there,
+            there,
+            nest: there.saturating_add(left),
+            end,
+            open: 0,
+        };
+        let open = self.stack.capacity();
+        (places(open, end) > 0).then(|| most.with(open))
     }
 
     #[cold]
@@ -5433,13 +5501,12 @@ impl<T: Tier> Machine<'_, T> {
         if most == 0 || IS_REFUSED.load(Relaxed) {
             return false;
         }
-        /// As many registers can be used at the start: a place each for a thousand calls. Some
-        /// systems count what a process could write to as if it had it.
-        const AT_FIRST: usize = 1024 * layout::REGISTERS as usize;
         // A frame for each call that can nest ([`Interp::enter_call`]), one for what the machine
         // was made for, and one behind the last ([`Frames::room`]).
         let settled = self.frames.settle(crate::interp::MAX_CALL_DEPTH + 2)
-            && self.stack.settle(most, AT_FIRST);
+            && self
+                .stack
+                .settle(most, AT_FIRST * layout::REGISTERS as usize);
         IS_REFUSED.store(!settled, Relaxed);
         settled
     }
