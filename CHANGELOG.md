@@ -33,12 +33,6 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
-- **A program that has just outgrown the first 4 MB of its heap holds 2 MB less** (#388, decision
-  0055). In the static builds those are in small pages, and what comes behind them was in huge ones
-  of 2 MB. The allocator takes half a megabyte of addresses for each size of block from 8 to 64 KB,
-  so a program with blocks of nine sizes had a huge page for the ninth, however little it held.
-  Now the first 2 MB behind them go by what begins them. Five of the ten everyday programs hold 2 MB
-  less of their 9 to 12, and none of those takes longer.
 - **Functions call each other for less in machine code** (#388, decision 0053). A call hands over
   what the caller has in registers, and the registers and records of a run lie where they stay
   until it's over, so nobody asks where they are. cig reserves up to 171 MiB of addresses for
@@ -50,20 +44,6 @@ the release does not publish without one (`tests/release_corpus.rs`,
   `field.py again PROGRAM SIDE` measures a cell once more and says whether it agrees. Of energy,
   which GitHub's machines don't tell, the head of a board says that it's measured privately.
   (Internal.)
-- **A piece of a text is taken with fewer questions** (#388). `t.slice(i, j)` asked twice what kind of
-  thing it was given and how the text counts its characters. Where both ends are whole numbers and
-  the text is known to be one byte a character, it goes straight there: 170 instructions less of 520
-  for a short piece. Json of Are We Fast Yet, which cuts its input into tokens, takes 0.94 of its
-  cycles.
-- **`[0].repeat(n)` works its count out first** (#388). Machine code can make the list with room for
-  all of it then, and not a list of one that is made again for the others. It holds for a list with
-  one constant in it, where nobody can see which came first. With cig-compile's half a loop that
-  makes rows of a computed length takes 0.79 of its cycles, and Storage of Are We Fast Yet 0.97.
-- **Both engines say the same of where an error was** (#388, decision 0052). In `"x" >> int >> str`
-  it's `int` that fails. A script's first runs, on the tree walker, marked the whole pipe, and later
-  ones, on bytecode, the function. Both mark the function now, where that's all there is to the right
-  of the `>>`. And a line that is too long to be printed (`E514`) is marked at its `exhale`, where the
-  first runs had the value that was the last straw. A random program found it.
 - **The first run on a machine has its machine code sooner** (#388, decision 0015, section 3). Where
   no compiler is known yet, a run waited until the compiler had hashed its own file to say which one
   it is, while `cig` hashed the same file beside it. Now the compiler is told which file was
