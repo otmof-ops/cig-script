@@ -44,6 +44,8 @@ import subprocess
 import sys
 import tempfile
 
+import pack_cold
+
 # In how many pieces of 64 KB the code of a start may lie in the end, that of a compiled program of
 # bench/compute, and the constants that one of them reads. They are 6, 19 and 4. Far above that the
 # linker did not take the order.
@@ -54,7 +56,7 @@ CONSTANT_PIECES = 10
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # What a release is trained on (build-release.py), and what tells which functions runs come to:
-# every script of these folders that changes nothing. What is not run here is compiled for size
+# every script of these folders that changes nothing, and those of OWN, which are there for this. What is not run here is compiled for size
 # and moved out of the way, an arm of the VM's loop too: trained without a loop over floats, cig
 # ran one 15% slower than a plain build. So an instruction, or a kind of value it works on, that
 # no script here has needs one. And a function that none comes to lies somewhere by itself, and
@@ -63,12 +65,26 @@ TRAINING = [
     "bench/compute",
     "bench/micro",
     "docs/research/data/calls/programs",
+    "scripts/training",
     "tests/corpus",
     "tests/scripts",
     "tests/steps",
     "tests/walker",
 ]
+OWN = "scripts/training"
 CHANGES = re.compile(r"\b(burn|shell|fs\.(write|append|mkdir|rm|cp|mv)|net|http|cmd)\b")
+
+# What people ask cig beside that, and how it ends. SCRIPT stands for one.
+SCRIPT = object()
+COMMANDS = [
+    (["--version"], 0),
+    (["check", SCRIPT], 0),
+    (["runs"], 0),
+    (["--help"], 0),
+    (["explain", "E502"], 0),
+    (["unburn", "--last", "1"], 0),
+    (["rum", SCRIPT], 3),
+]
 
 # What a program is given in every other run: arguments, and as many steps as it wants. People do
 # that, and the scripts here ask for neither.
@@ -556,7 +572,7 @@ def training():
         for path in found:
             text = path.read_text(encoding="utf-8")
             code = "\n".join(line for line in text.split("\n") if not line.lstrip().startswith("#"))
-            if not CHANGES.search(code):
+            if folder == OWN or not CHANGES.search(code):
                 yield path, text
     for name, text in (("everyday.cig", EVERYDAY), ("changing.cig", CHANGING)):
         yield pathlib.Path(name), text
@@ -651,8 +667,9 @@ class Starts:
         order += self.of("run", self.script("everyday", EVERYDAY))
         order += self.of("run", self.script("wrong", "exhale [1, 2][5]\n"), code=1)
         order += self.of("run", self.script("no-script", "roll = 3\n"), code=2)
-        for args in (["--version"], ["check", hello], ["runs"], ["--help"]):
-            order += self.of(*args)
+        self.say("run", self.script("changing", CHANGING))
+        for args, code in COMMANDS:
+            order += self.of(*(hello if a is SCRIPT else a for a in args), code=code)
         shutil.rmtree(self.dir / ".cigscript")
         order += self.of("run", hello)
         return list(dict.fromkeys(order))
@@ -811,6 +828,18 @@ def in_front(program, order, objects, places, reads):
     return script
 
 
+def may_run(program):
+    """The names of Rust's functions in `program` that may not be packed: all but those that were
+    counted while the release was trained and never ran. build-release.py has a file of these, one a
+    line (START_FIRST_IDLE). What's watched here are a few hundred slow runs, and a function that one
+    start in ten comes to would be missing."""
+    path = os.environ.get("START_FIRST_IDLE")
+    idle = set(pathlib.Path(path).read_text(encoding="utf-8").split()) if path else set()
+    # Copies of one function are told apart by a number, and the next link may have others.
+    every = {re.sub(r"\.\d+$", ".[0-9]*", name) for names in program.names.values() for name in names}
+    return sorted(name for name in every if name.startswith("_R") and name.removesuffix(".[0-9]*") not in idle)
+
+
 def runnable(path):
     """The sections of the program at `path` that are no code and lie in pages that can be run."""
     program, found = Elf(path), []
@@ -873,9 +902,11 @@ def link_in_order(cc, args, watched):
     program, met = watched(out)
     # The one object that is all of its Rust.
     objects = [a for a in args if a.endswith(".rcgu.o")]
+    kept = may_run(program)
 
     def links(lie, reads):
-        order.write_text(in_front(program, met, objects, lie, reads), encoding="utf-8")
+        told = in_front(program, met, objects, lie, reads) + pack_cold.for_packing(kept)
+        order.write_text(told, encoding="utf-8")
         subprocess.run([*link, f"-Wl,-T,{order}", f"-Wl,-Map,{places}"], check=True)
 
     # In the first program a page that's read has some fifty constants, and one of them was wanted.

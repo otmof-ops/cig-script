@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
 # SPDX-License-Identifier: FSL-1.1-ALv2
-"""Tests of scripts/start_first.py, over a small program in C: what it sees of a program that runs,
-and how it has one linked.
+"""Tests of what builds a release. scripts/start_first.py, over a small program in C: what it sees of
+a program that runs, and how it has one linked. And scripts/pack_cold.py, over a small one in Rust
+(crates/cig-cold/examples/steps.rs): what it packs comes out when somebody comes there.
 
     python3 scripts/test-release-scripts.py
 
@@ -12,17 +13,25 @@ release was trained on a script that failed. So the program here does what is ha
 threads that take signals all the time, children by `fork` and by `posix_spawn`, and has the system
 read its constants, rightly and wrongly.
 
-Linux, on x86-64 and 64-bit ARM, with a C compiler and its static libraries.
+Linux, on x86-64 and 64-bit ARM, with a C compiler and its static libraries, and for the second the
+machine's target with musl (`rustup target add`), a C compiler for that (musl-tools) and zstd.
 """
 
+import os
 import pathlib
+import platform
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import pack_cold
 import start_first
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 PROGRAM = r"""
 #define _GNU_SOURCE
@@ -247,6 +256,97 @@ class Ordered(unittest.TestCase):
         texts = ["*(.rodata.first.str1.8)", "*(.rodata.second.str1.1)"]
         self.assertEqual(merged, ["*(.rodata.cst*)", *texts, "*(EXCLUDE_FILE(*.rcgu.o) .rodata.str*)"])
         self.assertFalse(any("str" in one or "cst" in one for some in start_first.read_first(MAP, [{0x1000}]) for one in some))
+
+
+class Packed(unittest.TestCase):
+    """A program of which a part is packed does what it did, whoever comes there first."""
+
+    # Who comes there, and what the system lets the program do meanwhile (examples/steps.rs).
+    WAYS = ("plain", "threads", "fork", "no-rights", "no-files", "no-descriptors", "no-file-size", "panic")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = tempfile.TemporaryDirectory(prefix="release-scripts-")
+        cls.dir = pathlib.Path(cls.folder.name)
+        told = cls.dir / "cold.ld"
+        told.write_text(pack_cold.for_packing(cold="*(.text.seldom)"), encoding="utf-8")
+        target = f"{platform.machine()}-unknown-linux-musl"
+        env = {**os.environ, "CARGO_PROFILE_RELEASE_LTO": "off"}
+        env.setdefault(f"CC_{target.replace('-', '_')}", "musl-gcc")
+        if target.startswith("aarch64"):
+            # rustc links that one at a fixed address, and a release doesn't (decision 0026).
+            env["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER"] = str(ROOT / "scripts" / "static-pie.sh")
+        built = ["cargo", "rustc", "--release", "--locked", "-p", "cig-cold", "--example", "steps", "--target", target]
+        built += ["--target-dir", str(cls.dir / "target"), "--", f"-Clink-arg=-Wl,-T,{told}"]
+        subprocess.run(built, cwd=ROOT, env=env, check=True)
+        cls.packed = cls.dir / "steps"
+        shutil.copy2(cls.dir / "target" / target / "release" / "examples" / "steps", cls.packed)
+        print(pack_cold.pack(cls.packed), flush=True)
+        cls.plain = cls.dir / "steps.unpacked"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.folder.cleanup()
+
+    def run_by(self, program, way):
+        run = subprocess.run([program, way], capture_output=True, text=True, timeout=60, cwd=self.dir)
+        return run.returncode, run.stdout, run.stderr
+
+    def test_it_does_what_it_did(self):
+        for way in self.WAYS:
+            with self.subTest(way=way):
+                done = self.run_by(self.packed, way)
+                self.assertEqual(done[0], 0, done)
+                self.assertEqual(done[:2], self.run_by(self.plain, way)[:2])
+
+    def test_one_step_brings_one_block(self):
+        code, said, _ = self.run_by(self.packed, "closed")
+        start, one, every = map(int, said.splitlines()[0].split())
+        self.assertEqual((code, start - one), (0, 64))
+        self.assertLess(every, 64 * 3)
+        self.assertEqual(self.run_by(self.plain, "closed")[1].splitlines()[0], "0 0 0")
+
+    def test_where_nothing_is_allowed_it_says_so(self):
+        code, _, said = self.run_by(self.packed, "neither")
+        self.assertEqual(code, 3)
+        self.assertIn("error[E811 usage]: a part of this program is packed, and this system lets no memory run", said)
+        self.assertEqual(self.run_by(self.plain, "neither")[0], 0)
+
+    def test_a_fault_of_its_own_ends_it_as_ever(self):
+        for program in (self.packed, self.plain):
+            self.assertEqual(self.run_by(program, "fault")[0], -signal.SIGSEGV)
+
+    def test_a_damaged_block_is_told(self):
+        program = pack_cold.Program(self.packed)
+        last = program.loaded()[-1]
+        bytes_ = bytearray(program.data)
+        # Behind the numbers, somewhere in the first blocks.
+        for place in range(last[2] + 200, last[2] + 260):
+            bytes_[place] ^= 0x55
+        damaged = self.dir / "damaged"
+        damaged.write_bytes(bytes_)
+        damaged.chmod(0o755)
+        code, _, said = self.run_by(damaged, "plain")
+        self.assertEqual(code, 3)
+        self.assertIn("the file is damaged", said)
+
+    def test_what_it_refuses_to_pack(self):
+        for change, why in (
+            (lambda: pack_cold.pack(self.packed), "is packed already"),
+            (lambda: pack_cold.pack(shutil.which("cc")), "has no section .text.cold"),
+        ):
+            with self.assertRaises(SystemExit) as end:
+                change()
+            self.assertIn(why, str(end.exception))
+        # Behind the tables may lie nothing that somebody else reads.
+        every = pack_cold.TABLES_ARE
+        pack_cold.TABLES_ARE = every - {".gcc_except_table"}
+        try:
+            with self.assertRaises(SystemExit) as end:
+                pack_cold.pack(self.plain)
+            self.assertIn("lie behind the unwinder's tables", str(end.exception))
+        finally:
+            pack_cold.TABLES_ARE = every
 
 
 if __name__ == "__main__":
