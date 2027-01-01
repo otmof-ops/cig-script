@@ -426,10 +426,15 @@ mod with_a_stand_in {
     /// The log a stand-in keeps: a line for each time it was started,
     /// with its arguments.
     fn started(sb: &Sandbox) -> Vec<String> {
+        // Which file it's told that it was started from is another each time.
+        let named = |line: &str| match line.starts_with("--versions --file ") {
+            true => "--versions".to_string(),
+            false => line.to_string(),
+        };
         fs::read_to_string(sb.path().join("started"))
             .unwrap_or_default()
             .lines()
-            .map(str::to_string)
+            .map(named)
             .collect()
     }
 
@@ -857,7 +862,9 @@ mod with_a_stand_in {
             stand_in(&sb, versions, &good);
             let out = sb.cig_with(&["cherry", "warm", "s.cig"], &limit_for(versions));
             assert_failed(&sb, &out, "E2384", phrase, what);
-            assert_eq!(started(&sb), ["--versions"], "{what}");
+            // One that refuses the command line may only not take `--file`.
+            let asked = if *what == "it fails" { 2 } else { 1 };
+            assert_eq!(started(&sb), vec!["--versions"; asked], "{what}");
         }
         let pid = fs::read_to_string(&pid).expect("the last one started");
         assert!(

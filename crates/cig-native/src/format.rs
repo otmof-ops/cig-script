@@ -126,9 +126,17 @@ pub const VERSION: u32 = 4;
 /// ([`Helpers::new_function`](crate::Helpers::new_function)).
 /// In interface 20 a list's block has a length for whole numbers, floats and bools each beside the
 /// one for values ([`block::LIST_INTS`](crate::block::LIST_INTS)), and how much room it has in the
-/// four bytes behind those ([`block::LIST_ROOM`](crate::block::LIST_ROOM)). No list has anything but
-/// values in it yet.
-pub const INTERFACE: u32 = 20;
+/// four bytes behind those ([`block::LIST_ROOM`](crate::block::LIST_ROOM)). No list had anything but
+/// values in it then.
+/// Interface 21 has another way to call a body ([`layout::ARGUMENTS`](crate::layout::ARGUMENTS)): who
+/// makes the call writes its record, and hands over where that is, the steps that are left and the
+/// function's registers. The registers and the records of a machine stay where they are from then on
+/// ([`mod@room`](crate::room)), and a function's row always says something that can be called and
+/// read ([`Functions`](crate::frames::Functions)).
+/// In interface 23 lists of whole numbers, of floats and of bools have them as such
+/// ([`mod@block`](crate::block)): a body that took the length for values for a list's length would
+/// find those empty.
+pub const INTERFACE: u32 = 23;
 
 /// A `native` body starts at a file offset that is a multiple of this:
 /// the largest unit any target maps a file in (4 KiB pages on x86-64

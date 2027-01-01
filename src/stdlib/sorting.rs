@@ -90,6 +90,16 @@ fn alone(items: &[Value]) -> Option<Vec<Value>> {
     }
 }
 
+/// Floats that lie as such, put in their order. Those that are equal stay as they stood, which
+/// only shows where one of them is a NaN or minus zero.
+pub(super) fn sorts_floats(all: &mut [f64]) {
+    let is_one = |x: &f64| !x.is_nan() && x.to_bits() != (-0.0f64).to_bits();
+    match all.iter().all(is_one) {
+        true => all.sort_unstable_by(f64::total_cmp),
+        false => all.sort_by(|x, y| super::order::floats(*x, *y)),
+    }
+}
+
 /// `items` in the order of `keys`, one of them for each.
 pub(super) fn sorted_by(keys: Vec<Value>, mut items: Vec<Value>) -> Vec<Value> {
     let taken = |rows: &[u128]| {
@@ -289,9 +299,8 @@ fn by_rows<T>(keys: &[Value], f: impl FnOnce(&[u128]) -> T) -> Option<T> {
     let (one, several);
     let columns: &[Column] = match first {
         Value::List(first) => {
-            let width = first.borrow().len();
-            let fits =
-                |key: &Value| matches!(key, Value::List(parts) if parts.borrow().len() == width);
+            let width = first.len();
+            let fits = |key: &Value| matches!(key, Value::List(parts) if parts.len() == width);
             if width == 0 || width > PARTS || !keys.iter().all(fits) {
                 return None;
             }
@@ -338,7 +347,11 @@ fn column(
 /// What `f` says of part `n` of a key that is a list.
 fn with_part<T>(key: &Value, n: usize, f: impl FnOnce(&Value) -> T) -> Option<T> {
     match key {
-        Value::List(parts) => parts.borrow().get(n).map(f),
+        Value::List(parts) => match parts.plain() {
+            Some(parts) => parts.get(n).map(f),
+            // (Numbers that lie as such: this one is made for `f` alone.)
+            None => parts.item(n).as_ref().map(f),
+        },
         _ => None,
     }
 }

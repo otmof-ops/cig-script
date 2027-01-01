@@ -546,6 +546,7 @@ fn load_bytecode(
     // whole program.
     if let Some(source) = crate::native::Source::of(program) {
         loaded.offer_native(source);
+        crate::stdlib::json::lists_have_values();
         if crate::program::validate_by_env() {
             loaded.load_native().map_err(|e| e.to_string())?;
         }

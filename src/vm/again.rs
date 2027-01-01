@@ -32,17 +32,19 @@
 //! what it gives comes to [`Machine::walks_on`], which has the builtin do the rest.
 
 use super::feedback;
-use super::native::{self, has_body_room, Has};
+#[cfg(test)]
+use super::native;
+use super::native::{has_body_room, Has};
 use super::{
     broken, captures_of, fast_run, frame_r0, held_for_a_frame, overwrite, release, Bodied,
     BodyHost, Capture, CompiledFn, Entry, Fault, Left, Lent, Machine, OnTop, Plain, Program, Proto,
     Tier, Window, NOTHING_LENT, REG_WINDOW,
 };
 use crate::diagnostics::Diagnostic;
-use crate::held::New;
+use crate::held::{is_a_number, New};
 use crate::interp::Interp;
 use crate::syntax::span::Span;
-use crate::value::{AList, Function, Value};
+use crate::value::{AList, Function, List, Value};
 use cig_bytecode::{DecodedInstr, Op};
 use cig_native::frames::{Frame, HERE, NO_UPVALUES};
 use cig_native::{block, layout, Context as NativeCtx, Host, InTurn, Stop as NativeStop};
@@ -68,6 +70,9 @@ pub(crate) struct Walk<'a> {
 pub(crate) enum Items<'a> {
     /// A copy of the list: the function may write to it, and sees none of that here.
     Copied(std::vec::IntoIter<Value>),
+    /// The same of a list of numbers, which lie in the copy as they did there, and the place of
+    /// the next.
+    Numbers(List, usize),
     /// A copy that is needed after the calls too.
     Kept(std::slice::Iter<'a, Value>),
 }
@@ -78,6 +83,19 @@ impl Items<'_> {
         match self {
             Items::Copied(items) => items.next(),
             Items::Kept(items) => items.next().cloned(),
+            Items::Numbers(items, at) => {
+                let item = items.item(*at)?;
+                *at += 1;
+                Some(item)
+            }
+        }
+    }
+
+    /// A copy of all items of `list`.
+    pub(crate) fn of(list: &List) -> Items<'static> {
+        match list.plain() {
+            Some(all) => Items::Copied(Vec::from(&all[..]).into_iter()),
+            None => Items::Numbers(list.part(0..list.len()), 0),
         }
     }
 }
@@ -86,12 +104,12 @@ impl Items<'_> {
 pub(crate) enum Makes {
     /// Nothing: `each`.
     Nothing,
-    /// A list of it all, which has the room: `map`.
-    All(New<AList>),
+    /// A list of it all: `map`.
+    All(Made),
     /// All of it, for a while: the keys of `sort_by`.
     Keys(Vec<Value>),
     /// A list of the items for which it is true: `filter`.
-    Those(Vec<Value>),
+    Those(Made),
     /// The first item for which it is so, and no call after that one: `find`, `any`, `all`.
     First(bool, Option<Value>),
     /// The next call is given it, in front of the item: `reduce`.
@@ -101,9 +119,60 @@ pub(crate) enum Makes {
 impl Makes {
     /// A list of what `many` calls give.
     pub(crate) fn all(many: usize) -> Makes {
-        let mut list = New::with_room(many);
-        list.row_mut().reserve_exact(many);
-        Makes::All(list)
+        Makes::All(Made::Empty(many))
+    }
+}
+
+/// A list that a walk makes, one item after the other. The first one says how they lie.
+pub(crate) enum Made {
+    /// Nothing is in it yet, and there is to be room for so many.
+    Empty(usize),
+    /// Values. The first one was no number, so none is asked what it is.
+    Values(New<AList>),
+    /// One that is asked each time how its items lie. They are numbers that lie as such, or were
+    /// until something else came, or machine code began the list.
+    Asked(List),
+}
+
+impl Made {
+    /// `v` behind the others.
+    #[inline(always)]
+    fn takes(&mut self, v: Value) {
+        match self {
+            Made::Values(all) => all.push(v),
+            Made::Asked(all) => {
+                if let Err(v) = all.push_item(v) {
+                    all.borrow_mut().push(v);
+                }
+            }
+            Made::Empty(room) => *self = Made::begins_with(v, *room),
+        }
+    }
+
+    #[inline(never)]
+    fn begins_with(first: Value, room: usize) -> Made {
+        if !is_a_number(&first) {
+            let mut all = New::<AList>::with_room(room);
+            all.push(first);
+            return Made::Values(all);
+        }
+        if room > 0 {
+            return Made::Asked(List::that_begins_with(first, room));
+        }
+        // It gets the room that any list gets with its first item.
+        let mut all = Made::Asked(crate::value::new_list(0));
+        all.takes(first);
+        all
+    }
+}
+
+impl From<Made> for List {
+    fn from(made: Made) -> List {
+        match made {
+            Made::Empty(_) => crate::value::new_list(0),
+            Made::Values(all) => all.into(),
+            Made::Asked(all) => all,
+        }
     }
 }
 
@@ -133,6 +202,7 @@ impl<'a> Walk<'a> {
         match &self.items {
             Items::Copied(items) => items.len(),
             Items::Kept(items) => items.len(),
+            Items::Numbers(items, at) => items.len() - at,
         }
     }
 
@@ -213,7 +283,7 @@ impl<'a> Walk<'a> {
         match &mut self.makes {
             Makes::All(out) => {
                 release(item);
-                out.row_mut().push(v);
+                out.takes(v);
             }
             Makes::Keys(out) => {
                 release(item);
@@ -221,7 +291,7 @@ impl<'a> Walk<'a> {
             }
             Makes::Those(out) => {
                 match v.truthy() {
-                    true => out.push(item),
+                    true => out.takes(item),
                     false => release(item),
                 }
                 release(v);
@@ -868,15 +938,20 @@ impl<T: Tier> Machine<'_, T> {
             return Err(broken("registers that hold no walk", span).into());
         };
         let next = usize::try_from(next).unwrap_or(usize::MAX);
-        let rest: Vec<Value> = list.borrow().iter().skip(next).cloned().collect();
-        let so_far = made.borrow().to_vec();
-        drop((list, made));
+        let next = next.min(list.len());
+        let rest = list.part(next..list.len());
+        drop(list);
         let name = of.consts.get(d.b_u as usize);
-        let makes = match name {
-            Some(Value::Str(name)) if &**name == "filter" => Makes::Those(so_far),
-            _ => Makes::Keys(so_far),
+        let filters = matches!(name, Some(Value::Str(name)) if &**name == "filter");
+        let makes = match filters {
+            // Those of a list of values are a list of values, the first one as well.
+            true if made.is_empty() && !rest.has_numbers() => {
+                Makes::Those(Made::Values(New::with_room(0)))
+            }
+            true => Makes::Those(Made::Asked(made)),
+            false => Makes::All(Made::Asked(made)),
         };
-        let mut walk = Walk::new(Items::Copied(rest.into_iter()), makes);
+        let mut walk = Walk::new(Items::of(&rest), makes);
         walk.began_with(item, v);
         // Where an error of the walk is offered to the tries.
         if let Some(caller) = self.frames.last_mut() {
@@ -884,7 +959,7 @@ impl<T: Tier> Machine<'_, T> {
         }
         let made = self.interp.walk(&f, walk, span);
         let made = match made.map_err(|e| e.or_at(span))? {
-            Makes::Those(all) | Makes::Keys(all) => Value::list(all),
+            Makes::Those(all) | Makes::All(all) => Value::List(all.into()),
             _ => Value::Null,
         };
         self.store(at, made);
@@ -979,10 +1054,13 @@ impl Machine<'_, Bodied> {
             return Lends::Not;
         };
         let calls = body.calls();
-        if calls.is_some_and(|calls| !self.has_room_in_place(calls, 0)) {
+        let regs = calls.map_or(0, |calls| calls.regs).max(proto.reg_count);
+        let has_room = calls.is_none_or(|calls| self.has_room_in_place(calls, 0));
+        let most = self.room_for_calls(program, regs);
+        let Some(most) = most.filter(|_| has_room) else {
             // The bytecode makes the call, which has each limit where it is.
             return Lends::Not;
-        }
+        };
         // The body finds nothing in any register: what an earlier call left there goes.
         for reg in self.stack.iter_mut().take(proto.reg_count) {
             overwrite(reg, Value::Null);
@@ -997,9 +1075,7 @@ impl Machine<'_, Bodied> {
         self.begins(of);
         // All of the calls have one share of steps, and what they have the VM run takes from it.
         let (budget, until) = body.share_of(self.interp);
-        let left = self.interp.calls_left();
-        let depth = i64::try_from(left).unwrap_or(i64::MAX);
-        let most = (self.frames.len()).saturating_add(left.min(native::bodies_that_fit()));
+        let depth = i64::try_from(self.interp.calls_left()).unwrap_or(i64::MAX);
         let (calls_now, loops) = self.interp.depth();
         let Some(frame) = self.frames.last_mut() else {
             return Lends::Not;

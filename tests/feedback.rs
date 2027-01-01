@@ -10,7 +10,7 @@
 //! (`cig_native::profile`), which is read back here and held to the text.
 
 use cig_native::profile::{self, Profile};
-use cig_native::tagset::TagSet;
+use cig_native::tagset::{Lists, TagSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -633,6 +633,14 @@ fn shape_text(keys: &[String]) -> String {
     format!("{{{}}}", keys.join(", "))
 }
 
+/// How the lists lay that a site met, as it stands behind what else it holds.
+fn how(lists: Lists) -> String {
+    match lists.is_empty() {
+        true => String::new(),
+        false => format!(" lists {lists}"),
+    }
+}
+
 /// A profile as `cig __feedback` prints a record, without what a profile
 /// does not keep: `fn<index>` for a function, and under it `  <pc> <what
 /// the site holds>` for a site, a method call without its slot. A
@@ -643,7 +651,9 @@ fn printed(profile: &Profile) -> Vec<String> {
         lines.push(format!("fn{}", function.index));
         for site in &function.sites {
             let holds = match &site.seen {
-                profile::Seen::Operands { left, right } => format!("operands {left} {right}"),
+                profile::Seen::Operands { left, right, lists } => {
+                    format!("operands {left} {right}{}", how(*lists))
+                }
                 profile::Seen::Field { shapes, more } => {
                     let mut text = String::from("field");
                     for shape in shapes {
@@ -663,7 +673,9 @@ fn printed(profile: &Profile) -> Vec<String> {
                     };
                     format!("call {callees}{}", if *more { " more" } else { "" })
                 }
-                profile::Seen::Method { receiver } => format!("method {receiver}"),
+                profile::Seen::Method { receiver, lists } => {
+                    format!("method {receiver}{}", how(*lists))
+                }
             };
             lines.push(format!("  {} {holds}", site.pc));
         }
@@ -717,8 +729,13 @@ fn kept_of(record: &[String]) -> Vec<String> {
             }
             text + if more { " more" } else { "" }
         } else if holds.starts_with("method ") {
+            // (How the lists lay is behind the slot, and a profile has it.)
+            let (holds, lists) = match holds.split_once(" lists ") {
+                Some((holds, how)) => (holds, format!(" lists {how}")),
+                None => (holds, String::new()),
+            };
             let (set, _slot) = holds.rsplit_once(' ').expect("a slot");
-            set.to_string()
+            format!("{set}{lists}")
         } else {
             holds.to_string()
         };
@@ -793,7 +810,8 @@ fn the_feedback_command_writes_the_record_it_prints_as_a_profile() {
         seen(3),
         [&profile::Seen::Operands {
             left: both,
-            right: both
+            right: both,
+            lists: Lists::NONE
         }]
     );
     // A site that saw a builtin alone has no callee, and its mark.
@@ -825,11 +843,13 @@ fn the_feedback_command_writes_the_record_it_prints_as_a_profile() {
     assert_eq!(top.iter().filter(|s| ***s == no_key).count(), 1, "{top:#?}");
     let list = profile::Seen::Method {
         receiver: TagSet::LIST,
+        lists: Lists::INTS,
     };
     assert_eq!(top.iter().filter(|s| ***s == list).count(), 1, "{top:#?}");
     let indexed = profile::Seen::Operands {
         left: TagSet::LIST,
         right: TagSet::INT,
+        lists: Lists::INTS,
     };
     assert_eq!(
         top.iter().filter(|s| ***s == indexed).count(),
@@ -1046,7 +1066,8 @@ fn the_feedback_command_writes_the_profile_of_a_run_that_fails() {
         halved,
         [&profile::Seen::Operands {
             left: TagSet::INT,
-            right: TagSet::INT
+            right: TagSet::INT,
+            lists: Lists::NONE
         }]
     );
     assert_eq!(files_of(&run), ["fails.cig", "fails.prof"]);

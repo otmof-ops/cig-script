@@ -466,7 +466,7 @@ impl Alone {
 
 /// What each value of `list` says ([`Value::said`]): the words of a command.
 pub(crate) fn each_said(list: &List, s: Span) -> Result<Vec<String>, Diagnostic> {
-    list.borrow().iter().map(|v| v.said(s)).collect()
+    list.items().iter().map(|v| v.said(s)).collect()
 }
 
 /// The function that machine code calls by this number with these arguments
@@ -941,6 +941,62 @@ mod tests {
             "{}",
             err.message
         );
+    }
+
+    /// Machine code keeps where a list's items lie over every builtin that says it changes nothing,
+    /// and a loop walks the list itself over them. So none of them may make a list whose items lie
+    /// as such one of values, whatever it's given and wherever it stops.
+    #[test]
+    fn a_builtin_that_changes_nothing_leaves_lists_of_numbers_as_they_lie() {
+        let mut i = Interp::new(Kernel::ephemeral(Mode::Run));
+        let list = |items: &[Value]| Value::list(items.to_vec());
+        let numbers = [
+            list(&[3, 1, 2, 1].map(Value::Int)),
+            list(&[2.5, -0.0, 1.0].map(Value::float)),
+            list(&[true, false, true].map(Value::bool)),
+            list(&[Value::Int(7)]),
+        ];
+        let mut record = IndexMap::new();
+        record.insert("a".to_string(), numbers[0].clone());
+        record.insert("b".to_string(), numbers[1].clone());
+        let mut given = numbers.to_vec();
+        given.extend([
+            list(&["b", "a"].map(Value::str)),
+            list(&numbers),
+            list(&[]),
+            Value::map(record),
+            Value::Int(1),
+            Value::Int(-1),
+            Value::float(1.5),
+            Value::str("a"),
+            Value::str(", "),
+            Value::Null,
+        ]);
+        let shown: Vec<String> = given.iter().map(Value::repr).collect();
+        let before = crate::held::MADE_PLAIN.with(std::cell::Cell::get);
+        let methods = [methods::STR, methods::LIST, methods::MAP];
+        let all = builtin_catalogue().iter().copied();
+        let all = all.chain(methods.into_iter().flatten());
+        let mut asked = 0;
+        for b in all.filter(|b| b.effect == Effect::Pure && !b.changes && !b.calls_back) {
+            for many in b.min_args..=b.max_args.unwrap_or(3).min(3) {
+                for which in 0..given.len().pow(many as u32) {
+                    let of = |at: u32| which / given.len().pow(at) % given.len();
+                    let args: Vec<Value> =
+                        (0..many as u32).map(|at| given[of(at)].clone()).collect();
+                    let _ = b.run(&mut i, &args, Span::default());
+                    let now = crate::held::MADE_PLAIN.with(std::cell::Cell::get);
+                    let told = || args.iter().map(Value::repr).collect::<Vec<_>>();
+                    assert_eq!(now, before, "{} {:?}", b.name, told());
+                    asked += 1;
+                }
+            }
+        }
+        assert!(asked > 50_000, "{asked}");
+        assert_eq!(given.iter().map(Value::repr).collect::<Vec<_>>(), shown);
+        for list in &numbers {
+            assert!(matches!(list, Value::List(list) if list.is_of_numbers()));
+        }
     }
 
     #[test]

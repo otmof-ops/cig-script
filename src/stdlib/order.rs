@@ -66,7 +66,8 @@ fn rank(v: &Value) -> u8 {
     }
 }
 
-fn floats(x: f64, y: f64) -> Ordering {
+/// Which of two floats goes first: a NaN behind all others, and as good as another.
+pub(super) fn floats(x: f64, y: f64) -> Ordering {
     x.partial_cmp(&y)
         .unwrap_or_else(|| x.is_nan().cmp(&y.is_nan()))
 }
@@ -108,7 +109,7 @@ impl Walk {
     fn compare(&mut self, a: &Value, b: &Value, left: usize) -> Ordering {
         match (a, b) {
             (Value::List(x), Value::List(y)) => self.once(pair(x, y), left, |walk| {
-                let (x, y) = (x.borrow(), y.borrow());
+                let (x, y) = (x.items(), y.items());
                 walk.steps += x.len().min(y.len());
                 for (x, y) in x.iter().zip(y.iter()) {
                     let found = walk.compare(x, y, left - 1);

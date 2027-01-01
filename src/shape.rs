@@ -4517,6 +4517,11 @@ mod tests {
         let mut all = merged(&Entries::new(), &one);
         all.read_by_name();
         assert_eq!(names(all.shape()), ["merged", "n"]);
+        // One from data that nobody has asked for its shape yet may be asked for it still.
+        let mut all = merged(&of_data(&["read", "n"]), &other);
+        assert!(all.shape() == NONE && all.is_unasked());
+        all.read_by_name();
+        assert_eq!(names(all.shape()), ["read", "n", "v", "w"]);
         // One whose keys come and go has lost its shape for good.
         let mut gone = record(&["merged", "n"]);
         gone.shift_remove("n");
@@ -4530,6 +4535,30 @@ mod tests {
         let mut all = merged(&one, &of_data(&many));
         all.read_by_name();
         assert_eq!((all.shape(), all.len()), (NONE, RECORD + 3));
+    }
+
+    /// Maps from data share a list of their keys, and that keeps whether one of them was asked for
+    /// its shape. One that gets another key has a list of its own from then on, which nobody has
+    /// asked about.
+    #[test]
+    fn a_list_of_keys_that_is_copied_for_one_more_was_asked_by_nobody() {
+        let asked = |map: &Entries| match map.beside().has() {
+            Has::Keys {
+                keys: Some(keys), ..
+            } => keys.1.get(),
+            _ => panic!("it has no list of keys"),
+        };
+        let keys = DataKeys::of(["kept", "once"].map(Text::from).to_vec());
+        let came = || {
+            let mut values = New::<crate::value::AList>::with_room(2);
+            values.row_mut().extend([Value::Null, Value::Null]);
+            Entries::came_with(&keys, values)
+        };
+        let (mut first, mut second, third) = (came(), came(), came());
+        first.read_by_name();
+        assert!(first.shape() != NONE && keys.were_asked() && asked(&third));
+        second.insert("more".into(), Value::Null);
+        assert!(!asked(&second) && asked(&third));
     }
 
     /// Merging makes no shape by itself, whatever is merged. Otherwise data could make more of them

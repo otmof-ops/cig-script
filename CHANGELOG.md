@@ -33,6 +33,32 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A list of numbers takes half the memory, and one of bools a sixteenth** (#388, decision 0050;
+  interface 23). Every item of a list took 16 bytes, whatever it was. A list whose items are all
+  whole numbers, all floats or all bools has just those in it now: eight bytes each, or one for a
+  bool. A list of a million numbers takes 8 MB where it took 16, and a million bools take 1 MB.
+  A script sees no difference: nothing it prints or raises is another, it may be as long as before,
+  and an item of another kind goes in as it did. The list takes as much as it did from then on.
+  The record of a script's runs says how the lists lay that it met (format 5), so an older one is
+  written anew.
+- **Functions call each other for less in machine code** (#388, decision 0053). A call hands over
+  what the caller has in registers, and the registers and records of a run lie where they stay
+  until it's over, so nobody asks where they are. cig reserves up to 171 MiB of addresses for
+  that, and no memory for them. Under `ulimit -v` it's 16 MiB, or a 64th of the limit if that is
+  more, and a program that needs all of its limit but for that much may be refused memory now that
+  it got before.
+- **The board can be objected to, and says what it can't read** (#388). `bench/field/objections.toml`
+  has everything that was ever said against it, a cell has a `?` until that's settled, and
+  `field.py again PROGRAM SIDE` measures a cell once more and says whether it agrees. Of energy,
+  which GitHub's machines don't tell, the head of a board says that it's measured privately.
+  (Internal.)
+- **The first run on a machine has its machine code sooner** (#388, decision 0015, section 3). Where
+  no compiler is known yet, a run waited until the compiler had hashed its own file to say which one
+  it is, while `cig` hashed the same file beside it. Now the compiler is told which file was
+  started, and says so if it's that one: 2 ms and not 13. It's asked for the code right then, and
+  `cig`'s own hash goes on beside that. First runs that last until their machine code comes take
+  0.76 of the time on x86-64 and 0.85 on aarch64, and shorter ones 0.92 and 0.99. This needs a
+  `cig-cherry` that takes `--versions --file`; an older one is asked as before.
 - **`m[k] = v` finds its key as a read does** (#388, decision 0034). Where the script had worked the
   key out and the map had it already, the store looked for it in the tree of shapes each time. Now
   the keys of such maps are put side by side at the first store, and the interpreter's fast loop
@@ -78,9 +104,8 @@ the release does not publish without one (`tests/release_corpus.rs`,
   its code.
 - **A list's head has room for what comes next** (#388, decision 0036, section 2; interface 20).
   It gets a length each for whole numbers, floats and bools that lie in a list by themselves, and
-  its state gets bits for that and for data that holds itself. Nobody makes such a list yet, and no
-  script does anything else than before. A list can have 4,294,967,295 items at most, which take
-  64 GB. (Internal.)
+  its state gets bits for that and for data that holds itself. No script does anything
+  else than before. A list can have 4,294,967,295 items at most, which take 64 GB. (Internal.)
 - **A run has its machine code as soon as the compiler has written it** (#388, decision 0015,
   amended). It waited until the compiler had given its memory back and the process that asked
   it was over, too. Now the answer is checked and kept as soon as it's whole, and the run

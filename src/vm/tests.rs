@@ -15,13 +15,15 @@ use cig_bytecode::{
     verify_module, wide_prefix, BurnRegion, HandlerEntry, Instr, Module, RegionLabel, RegionRow,
     UpvalDesc, UpvalKind, RESERVED_U32,
 };
-use cig_native::tagset::TagSet;
+use cig_native::tagset::{Lists, TagSet};
 use indexmap::IndexMap;
 
 /// Calls that a builtin makes.
 mod again;
 /// Calls a body makes by itself.
 mod called;
+/// Lists of numbers, which lie as such, and what is done with them held to lists of values.
+mod flat;
 /// Everyday forms in the second tier: two lists joined, and a method
 /// of a map by the shape its site keeps.
 mod forms;
@@ -1049,6 +1051,7 @@ fn the_miss_that_gives_a_resume_point_up_is_reported_as_any_other() {
     let ints = Seen::Operands {
         left: TagSet::INT,
         right: TagSet::INT,
+        lists: Lists::NONE,
     };
     assert_eq!(seen(), Some(ints), "63 misses, every one on ints");
     // The 64th meets a float. Its count closes the point, and the
@@ -1058,6 +1061,7 @@ fn the_miss_that_gives_a_resume_point_up_is_reported_as_any_other() {
     let widened = Seen::Operands {
         left: TagSet::INT.join(TagSet::FLOAT),
         right: TagSet::INT,
+        lists: Lists::NONE,
     };
     assert_eq!(seen(), Some(widened), "the closing miss is reported");
     // It was the closing one: the body is not entered again.
@@ -1106,12 +1110,14 @@ fn again_reports_its_miss_to_the_observer_where_a_recording_is_open() {
     let ints = Seen::Operands {
         left: TagSet::INT,
         right: TagSet::INT,
+        lists: Lists::NONE,
     };
     assert_eq!(seen(&p), Some(ints));
     assert_eq!(add(&mut i, &p, Value::float(0.5), Value::Int(2)), "2.5");
     let widened = Seen::Operands {
         left: TagSet::INT.join(TagSet::FLOAT),
         right: TagSet::INT,
+        lists: Lists::NONE,
     };
     assert_eq!(seen(&p), Some(widened));
 
@@ -4982,18 +4988,25 @@ fn callbacks_reuse_one_set_of_registers_and_carry_nothing_over() {
         // Each callback's R1 starts null, never the last callback's value
         // or its cell.
         assert_eq!(got.repr(), "[null, null, null]", "cell: {cell}");
-        // The set the run gave back holds no value, cell, frame or try.
-        let kept = i.vm_regs.as_ref().expect("a kept set");
-        assert!(kept.stack.is_empty() && kept.cells.is_empty());
-        assert!(kept.frames.is_empty() && kept.tries.is_empty());
-        assert!(kept.burns.is_empty() && kept.closures.is_empty());
-        assert!(kept.stack.capacity() > 0);
-        // A second run takes it and gives it back.
-        assert_eq!(
-            run(&mut i, &program(&m)).unwrap().repr(),
-            "[null, null, null]"
-        );
-        assert!(i.vm_regs.is_some());
+        // The sets that were given back hold no value, cell, frame or try. There is one for the
+        // run and one for its callbacks, and a second run takes what there is.
+        let sets_are_empty = |i: &Interp| {
+            assert!((1..=2).contains(&i.vm_regs.len()), "{}", i.vm_regs.len());
+            for kept in &i.vm_regs {
+                assert!(kept.stack.is_empty() && kept.cells.is_empty());
+                assert!(kept.frames.is_empty() && kept.tries.is_empty());
+                assert!(kept.burns.is_empty() && kept.closures.is_empty());
+            }
+            assert!(i.vm_regs.iter().any(|kept| kept.stack.capacity() > 0));
+        };
+        sets_are_empty(&i);
+        for _ in 0..2 {
+            assert_eq!(
+                run(&mut i, &program(&m)).unwrap().repr(),
+                "[null, null, null]"
+            );
+            sets_are_empty(&i);
+        }
     }
 }
 
@@ -5008,7 +5021,7 @@ fn a_builtin_makes_all_its_calls_on_one_machine() {
         let mut i = interp();
         let before = super::AGAIN.with(std::cell::Cell::get);
         let ended = run(&mut i, &p).map(|_| ()).map_err(|e| e.message);
-        assert!(i.vm_regs.is_some(), "the registers came back: {src}");
+        assert!(!i.vm_regs.is_empty(), "the registers came back: {src}");
         assert_eq!(i.calls_left(), interp().calls_left(), "{src}");
         (super::AGAIN.with(std::cell::Cell::get) - before, ended)
     };
@@ -12385,7 +12398,7 @@ fn seen_at(proto: &Proto, ops: &[Op]) -> Vec<Seen> {
 /// An operand site that saw a float on either side.
 fn saw_float(seen: &Seen) -> bool {
     match seen {
-        Seen::Operands { left, right } => {
+        Seen::Operands { left, right, .. } => {
             TagSet::FLOAT.within(*left) || TagSet::FLOAT.within(*right)
         }
         _ => false,
@@ -12575,7 +12588,8 @@ fn a_recording_writes_what_each_kind_of_site_saw() {
         seen_at(add, &[Op::ADD]),
         vec![Seen::Operands {
             left: INT_FLOAT,
-            right: INT_FLOAT
+            right: INT_FLOAT,
+            lists: Lists::NONE,
         }]
     );
     let get = p.funcs.get(get_i).expect("get ran");
@@ -12611,7 +12625,8 @@ fn a_recording_writes_what_each_kind_of_site_saw() {
         seen_at(top, &[Op::GETINDEX]),
         vec![Seen::Operands {
             left: TagSet::LIST,
-            right: TagSet::INT
+            right: TagSet::INT,
+            lists: Lists::INTS,
         }]
     );
     let push =
@@ -12620,7 +12635,8 @@ fn a_recording_writes_what_each_kind_of_site_saw() {
         seen_at(top, &[Op::CALLM]),
         vec![Seen::Method {
             receiver: TagSet::LIST,
-            slot: push
+            slot: push,
+            lists: Lists::INTS,
         }]
     );
 }
@@ -12635,7 +12651,8 @@ fn a_site_that_saw_int_plus_float_is_told_from_one_that_saw_each_alone() {
         seen_at(mixed, &[Op::ADD]),
         vec![Seen::Operands {
             left: TagSet::INT,
-            right: TagSet::FLOAT
+            right: TagSet::FLOAT,
+            lists: Lists::NONE,
         }]
     );
     let alike = p.funcs.get(func_named(&p, "alike")).expect("alike ran");
@@ -12643,7 +12660,8 @@ fn a_site_that_saw_int_plus_float_is_told_from_one_that_saw_each_alone() {
         seen_at(alike, &[Op::ADD]),
         vec![Seen::Operands {
             left: INT_FLOAT,
-            right: INT_FLOAT
+            right: INT_FLOAT,
+            lists: Lists::NONE,
         }]
     );
 }
@@ -12831,7 +12849,7 @@ fn a_recorded_run_gives_back_what_a_run_gives_back() {
             0,
             "{src}: the depth is given back"
         );
-        assert!(i.vm_regs.is_some(), "{src}: the registers are given back");
+        assert!(!i.vm_regs.is_empty(), "{src}: the registers are given back");
         assert_eq!(made(&i), u32::from(plan.is_some()));
         r.err().map(|d| (d.code, d.message, d.line, d.col))
     };
@@ -13045,13 +13063,17 @@ fn a_run_prints_what_each_site_saw_with_shapes_by_their_keys() {
         1,
         "{sites:#?}"
     );
-    assert_eq!(ending("getindex operands {list} {int}"), 1, "{sites:#?}");
+    assert_eq!(
+        ending("getindex operands {list} {int} lists [ints]"),
+        1,
+        "{sites:#?}"
+    );
     assert_eq!(ending(&format!("callf call fn{get}")), 1, "{sites:#?}");
     assert_eq!(ending(&format!("callf call fn{add}")), 2, "{sites:#?}");
     let push =
         crate::stdlib::method_slot(&Value::list(Vec::new()), "push").expect("a list has push");
     assert_eq!((push >> 16) & 0xff, 2);
-    let method = format!("callm method {{list}} 2:{}", push & 0xffff);
+    let method = format!("callm method {{list}} 2:{} lists [ints]", push & 0xffff);
     assert_eq!(ending(&method), 1, "{sites:#?}");
     assert!(!lines.iter().any(|l| l.contains("more")), "{lines:#?}");
 }
@@ -13961,7 +13983,7 @@ fn a_recording_is_carried_on_the_plain_machine_and_the_frames_come_back() {
             .err()
             .map(|d| (d.code, d.message.clone(), d.line, d.col));
         let kept = (i.steps(), i.loop_depth, i.call_depth_for_tests());
-        assert!(i.vm_regs.is_some(), "{src}: the registers are given back");
+        assert!(!i.vm_regs.is_empty(), "{src}: the registers are given back");
         (r.ok(), buf.text(), end, kept, (quick().0 - before, i.left))
     };
     let (want, want_out, want_end, want_kept, (_, want_left)) = ran(S5, None);
