@@ -1,22 +1,9 @@
 [
-  {
-    "name": "lists1",
-    "commit": "67336e1ae13767bc4c936f200b0f3aac7c665839",
-    "compiler": "c54f49a84baa507759165cb4f2cd386cfff247a9",
-    "compiler_for": "both",
-    "repository": "cig-script",
-    "bins": "cig",
-    "trained": true
-  },
-  {
-    "name": "lists1-arm",
-    "commit": "67336e1ae13767bc4c936f200b0f3aac7c665839",
-    "compiler": "c54f49a84baa507759165cb4f2cd386cfff247a9",
-    "compiler_for": "both",
-    "repository": "cig-script",
-    "bins": "cig",
-    "trained": true,
-    "os": "ubuntu-24.04-arm",
-    "target": "aarch64-unknown-linux-musl"
-  }
+    {
+        "name": "listscc1",
+        "repository": "cig-compile",
+        "commit": "ae6d120d3889c67f81a5f94df1d453218fca0baf",
+        "bins": "cigcompile cig-cherry",
+        "trained": true
+    }
 ]
