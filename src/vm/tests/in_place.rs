@@ -701,9 +701,21 @@ fn a_function_that_nobody_made_is_there_where_the_bytecode_goes_on() {
     let rows: Vec<Placed> = calls.iter().chain(&late).copied().collect();
     // Nobody comes in between the `closure` and its call: whoever leaves there goes on at the `closure`.
     let [made, call] = [&late, &calls].map(|rows| rows.first().expect("there are some").pc);
-    let pcs = proto(work).code.iter().flatten().map(|d| d.pc);
-    let pcs: Vec<u32> = pcs.filter(|pc| !(made + 1..=call).contains(pc)).collect();
+    let all: Vec<u32> = proto(work).code.iter().flatten().map(|d| d.pc).collect();
+    let between = |pc: &&u32| (made + 1..=call).contains(*pc);
+    let pcs: Vec<u32> = all.iter().filter(|pc| !between(pc)).copied().collect();
     super::super::stack_starts_here(2 << 20);
+    // The VM takes no way in there from a body that says it has one.
+    let entered = |pcs: &[u32]| {
+        let p = script_program(src);
+        p.attach_test_body_with_calls((work, pcs), &rows);
+        let before = native::ENTERED.get();
+        let one = ("", Turn::One, false, None, Place::Never);
+        assert_eq!(in_style(one, || run(&p)), whole);
+        native::ENTERED.get() - before
+    };
+    assert!(all.len() > pcs.len() && entered(&pcs) > 20);
+    assert_eq!(entered(&all), entered(&pcs));
     let (mut placed, mut stopped) = (0, 0);
     let stops = (0..40).flat_map(|after| {
         [Turn::One, Turn::Quick].map(|turn| ("stops", turn, false, None, Place::Stops(after)))
