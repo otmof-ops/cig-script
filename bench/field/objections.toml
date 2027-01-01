@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+#
+# What somebody says is wrong on the board, in the order it came. README.md, "If something here is wrong", says what
+# belongs into a table, and SPEC.md, B8, what the board makes of it. None is taken out again: one that's settled gets
+# a day (`settled`) and what came of it (`outcome`).

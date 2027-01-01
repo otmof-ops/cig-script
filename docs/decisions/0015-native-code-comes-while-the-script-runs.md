@@ -123,6 +123,19 @@ It gathers what it saw and starts a thread, which takes 0.2 ms, once a question.
 - **The script** was parsed and checked: 0.25 ms for one of 1,400 bytes. But its module is found by its text, and a module is kept only for a text that this very cig has checked.
 - **The memory that's left** was looked at twice within a millisecond.
 
+**It says who it is without reading itself** (added on 1 January 2027). A home that trusts no compiler learns first which one it has. `cig` takes the hash of the compiler's file for that, and the compiler's answer to `--versions` had a hash of its own file as well, by which one behind a launcher is told from the launcher. That's 80 million instructions and 11 of the 13 ms that the answer took, for what `cig` was working out on another processor. Now `cig` says which file it has started, by its length and its times (`--versions --file`). A compiler that is this very file answers `image started`, and one behind a launcher hashes its file as before.
+
+So the answer is there after 2 ms, and with it all that decides whether this compiler fits. The run's question goes out right then, and `cig`'s own hash goes on beside it. The hash is the name that the answer is kept under: whoever has it keeps the answer, and an answer that comes first waits for it. Nothing is guessed, no more goes on at a time than before, and there's one hash less to take.
+
+First runs in homes where cig had never run, twelve programs and sizes of Are We Fast Yet's ports, 24 rounds by turns on two hosted machines with four processors each:
+
+| time from start to end, after ÷ before | x86-64 | aarch64 |
+|---|---:|---:|
+| runs that last until machine code comes (six and four of the twelve, 25 to 147 ms) | 0.76 | 0.85 |
+| runs that are over before | 0.92 | 0.99 |
+
+With `strace` beside it the compiler's answer about itself took 30 and 46 ms, and takes 4 now. On the x86-64 machine two processors share a core, so there the short runs gain by the hash that nobody takes any more. An earlier session on a third machine came out alike: 0.78 and 0.98.
+
 The process takes no word of the run's for any of it. Everything else is found out anew, as before.
 
 From the question to the machine code these scripts take 19.5 ms where they took 22.0, and 15.4 of that is the compile.
@@ -234,7 +247,7 @@ First runs, in homes that never saw the script, on the build with the change aga
 
 ## Weighed and not taken
 
-- **The question before it's known who answers.** (Built and measured on 31 December 2026.) A home that trusts no compiler learns first which one it has: it takes the hash of the compiler's file, and asks it what it was made from. The run's question could go beside those two, with its answer held back until they are over. In homes that are new, first runs of a tenth of a second and more came out 5 to 15 ms sooner on two machines with four processors each: 0.92 to 0.96 of the time over twelve ports. But a run that is over before any answer comes got slower by it, by 2 to 8 ms of 15 to 50, since what went on beside it shared its two cores. With less at a time it lost the same and gained less. A home is new once, and most often where a machine is made for one job and runs a short script in it.
+- **The question before it's known who answers.** (Built and measured on 31 December 2026.) A home that trusts no compiler learns first which one it has: it takes the hash of the compiler's file, and asks it what it was made from. The run's question could go beside those two, with its answer held back until they are over. In homes that are new, first runs of a tenth of a second and more came out 5 to 15 ms sooner on two machines with four processors each: 0.92 to 0.96 of the time over twelve ports. But a run that is over before any answer comes got slower by it, by 2 to 8 ms of 15 to 50, since what went on beside it shared its two cores. With less at a time it lost the same and gained less. (What was taken a day later asks as soon as the compiler has said who it is, which takes 2 ms now: section 3.) A home is new once, and most often where a machine is made for one job and runs a short script in it.
 - **Asking at once,** when the first function is warm. It wins a few milliseconds in a run that goes on, and a script that ends sooner has paid for a compile it might never use.
 - **Going by the clock.** Steps say how much bytecode there is to save; time spent waiting or in a builtin does not. (Tried again on 31 December 2026, for time in a builtin: section 2.)
 - **Compiling the hottest function first and the others after it.** The plan compiles what pays by the profile, which this early is one function or two.
