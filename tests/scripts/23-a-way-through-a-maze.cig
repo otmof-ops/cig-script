@@ -1,0 +1,93 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# A maze from lines of text, the shortest way through it, and how far every place is from the start.
+
+stick plan = [
+  "S..#......#....",
+  ".#.#.####.#.##.",
+  ".#...#....#..#.",
+  ".#####.######.#",
+  "...#...#......#",
+  "##.#.###.####..",
+  "...#.....#...#.",
+  ".#########.#.#.",
+  "...........#..E",
+]
+
+pull maze(lines) {
+  stick m = {cells: [], wide: lines[0].len(), high: lines.len(), start: null, end: null}
+  for y in 0..lines.len() {
+    roll row = []
+    for x in 0..m.wide {
+      stick c = lines[y][x]
+      if c == "S" { m.start = [x, y] }
+      if c == "E" { m.end = [x, y] }
+      row.push(c != "#")
+    }
+    m.cells.push(row)
+  }
+  snuff m
+}
+pull is_free(m, x, y) { snuff x >= 0 and y >= 0 and x < m.wide and y < m.high and m.cells[y][x] }
+
+stick steps = [[1, 0], [0, 1], [-1, 0], [0, -1]]
+pull distances(m, from) {
+  roll far = []
+  for y in 0..m.high { far.push([-1].repeat(m.wide)) }
+  far[from[1]][from[0]] = 0
+  roll line = [from]
+  while line.len() > 0 {
+    stick here = line.remove(0)
+    stick d = far[here[1]][here[0]]
+    for s in steps {
+      stick x = here[0] + s[0]
+      stick y = here[1] + s[1]
+      if is_free(m, x, y) and far[y][x] < 0 {
+        far[y][x] = d + 1
+        line.push([x, y])
+      }
+    }
+  }
+  snuff far
+}
+pull way(m, far) {
+  roll at = m.end
+  if far[at[1]][at[0]] < 0 { snuff null }
+  roll out = [at]
+  while at != m.start {
+    for s in steps {
+      stick x = at[0] + s[0]
+      stick y = at[1] + s[1]
+      if is_free(m, x, y) and far[y][x] == far[at[1]][at[0]] - 1 {
+        at = [x, y]
+        out.push(at)
+        break
+      }
+    }
+  }
+  snuff out.reverse()
+}
+
+stick m = maze(plan)
+stick far = distances(m, m.start)
+stick found = way(m, far)
+exhale "from ${m.start} to ${m.end} in ${found.len() - 1} steps"
+roll marked = plan.map(pack(l) => l.chars())
+for p in found.slice(1, found.len() - 1) { marked[p[1]][p[0]] = "o" }
+for row in marked { exhale row.join("") }
+for row in far { exhale row.map(pack(d) => str(d).pad_left(3)).join("") }
+exhale "farthest", far.flatten().max(), "never reached", far.flatten().count(-1) - plan.join("").count("#")
+
+# A larger one without walls but for a few, and the same question from many places.
+roll lines = []
+for y in 0..24 {
+  roll l = ""
+  for x in 0..24 { l += ["#", "."][math.min(1, (x * 7 + y * 13 + x * y) % 5)] }
+  lines.push(l)
+}
+stick big = maze(lines)
+roll total = 0
+for i in 0..6 {
+  if is_free(big, i * 3, i) { total += distances(big, [i * 3, i]).flatten().filter(pack(d) => d > 0).sum() }
+}
+exhale total
