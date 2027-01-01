@@ -46,26 +46,5 @@
         "-Cllvm-args=-align-loops=64"
       ]
     }
-  },
-  {
-    "name": "pair65",
-    "repository": "cig-compile",
-    "commit": "b80ef2e9cf0deae3304ef671a58774944d034330",
-    "bins": "cigcompile cig-runtime cig-cherry",
-    "trained": false
-  },
-  {
-    "name": "pair22w",
-    "repository": "cig-compile",
-    "commit": "03e53e01911c05a39ca9dca1d05b5532e073977e",
-    "bins": "cigcompile cig-runtime cig-cherry",
-    "trained": false
-  },
-  {
-    "name": "pair65s",
-    "repository": "cig-compile",
-    "commit": "9b2eacad37599e5847d42f773b50489148bea144",
-    "bins": "cigcompile cig-runtime cig-cherry",
-    "trained": false
   }
 ]

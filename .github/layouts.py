@@ -23,12 +23,14 @@ spec.loader.exec_module(release)
 
 target, out = sys.argv[1], pathlib.Path(sys.argv[2]).resolve()
 folder = release.ROOT / "target"
-counts = release.Counts(release.profdata(), folder / "counting" / "counts")
+# (Where a tree finds LLVM's tools has moved once.)
+profdata = release.profdata() if hasattr(release, "profdata") else release.pack_names.tool("llvm-profdata", release.ROOT)
+counts = release.Counts(profdata, folder / "counting" / "counts")
 generate = f"-Cprofile-generate={counts.folder.as_posix()}"
 release.train(release.build(target, folder / "counting", [generate, "--cfg=cig_counts_itself"]), counts)
-use = f"-Cprofile-use={counts.profile().as_posix()}"
+use = [f"-Cprofile-use={counts.profile().as_posix()}", *(getattr(release, "SPLIT", []) if target in release.ORDERED else [])]
 for name, flags in json.loads(os.environ["LAYOUTS"]).items():
-    cig = release.build(target, folder, [use, *flags], ordered=target in release.ORDERED)
+    cig = release.build(target, folder, [*use, *flags], ordered=target in release.ORDERED)
     release.check(cig)
     if target in release.ORDERED:
         release.together(cig)
