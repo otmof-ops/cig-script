@@ -3073,7 +3073,9 @@ fn a_run_that_ends_while_the_process_is_at_its_end_asks_once_more_behind_it() {
 /// comes behind it finds the verdict.
 #[test]
 fn two_runs_at_once_ask_once_more_between_them() {
-    let source = later_until_it_began("");
+    // Each goes on when both have asked. A busy machine had the first at its end before the second
+    // had begun, and that one found nothing that it would have to ask for.
+    let source = later_until_it_began("").replace("\"began\"", "\"both-asked\"");
     let place = Place::new(&source);
     place.stand_in_that_is_held(&source);
     let start = || {
@@ -3081,7 +3083,10 @@ fn two_runs_at_once_ask_once_more_between_them() {
         let run = run.stdout(Stdio::piped()).stderr(Stdio::piped());
         run.spawn().expect("cig starts")
     };
-    for run in [start(), start()] {
+    let both = [start(), start()];
+    place.after(2, 0);
+    fs::write(place.at("both-asked"), "").expect("lets both go on");
+    for run in both {
         let out = run.wait_with_output().expect("cig ends");
         assert_eq!(text(&out.stdout), LATER_SAYS, "{}", text(&out.stderr));
     }
