@@ -1,28 +1,35 @@
 [
   {
-    "name": "rel13",
+    "name": "rel14",
+    "commit": "07517ce3145a597d9e00050e11c706df1cd99084",
+    "compiler": "3657dc2ae30b8fe54df873d08d2b142f11d0a0cb",
+    "compiler_for": "both",
     "repository": "cig-script",
-    "commit": "dd2ad0b97c1c8a6d499479626462fb0398e8587a",
     "bins": "cig",
-    "trained": true,
-    "compiler": "4bc54ed9f84bdda63db5aa3f3d439b88dee67daa",
-    "compiler_for": "both"
+    "trained": true
   },
   {
-    "name": "rel13-arm",
+    "name": "rel14-old",
+    "commit": "42d4ec37c797bb8c337d6fc7a8e34400908cda98",
+    "repository": "cig-script",
+    "bins": "cig",
+    "trained": true
+  },
+  {
+    "name": "rel14-arm",
     "os": "ubuntu-24.04-arm",
     "target": "aarch64-unknown-linux-musl",
+    "commit": "07517ce3145a597d9e00050e11c706df1cd99084",
+    "compiler": "3657dc2ae30b8fe54df873d08d2b142f11d0a0cb",
+    "compiler_for": "both",
     "repository": "cig-script",
-    "commit": "dd2ad0b97c1c8a6d499479626462fb0398e8587a",
     "bins": "cig",
-    "trained": true,
-    "compiler": "4bc54ed9f84bdda63db5aa3f3d439b88dee67daa",
-    "compiler_for": "both"
+    "trained": true
   },
   {
-    "name": "cc22c",
+    "name": "cc22d",
     "repository": "cig-compile",
-    "commit": "3657dc2ae30b8fe54df873d08d2b142f11d0a0cb",
+    "commit": "c1401a7f034cca6eda3b9e2303c9780e25131359",
     "bins": "cigcompile cig-cherry",
     "trained": true
   }
