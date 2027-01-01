@@ -21,7 +21,7 @@
 //! when it is first touched, all zeros, and here zeros are a value: a register
 //! that holds null, a record of nothing. But some systems count what a process
 //! could touch, as if it had it. So only the first part of a room is [open](Room::opens)
-//! at the start, and the rest of it once that is not enough.
+//! at the start, and twice as much each time that is not enough.
 
 use core::mem::ManuallyDrop;
 use core::ptr::NonNull;
@@ -235,14 +235,15 @@ impl<T: Zero> Pile<T> {
     }
 
     /// Where they stay there is memory for `len` of them from here on, or for as many as there is
-    /// room for ([`Pile::capacity`] says it): all of the room gets it, since whoever needs more
-    /// than was open at first may need any number. Nothing changes where the system has no memory.
+    /// room for ([`Pile::capacity`] says it), and for twice as many as there was at the least:
+    /// whoever needs more may need any number. Nothing changes where the system has no memory.
     #[cold]
     #[inline(never)]
     pub fn opens(&mut self, len: usize) {
         if self.stay() {
             let mut room = self.room();
-            let _ = room.opens(self.many) || room.opens(len.min(self.many));
+            let twice = len.max(2 * self.capacity);
+            let _ = room.opens(twice.min(self.many)) || room.opens(len.min(self.many));
             self.capacity = room.open();
         }
     }

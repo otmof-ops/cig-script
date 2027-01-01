@@ -262,8 +262,9 @@ fn calls_of_a_bodys_own_nest_as_deep_as_calls_do_and_no_deeper() {
 
 /// How many calls the VM had to make for want of room in six turns of a loop, each of which does this
 /// with calls nested three thousand deep. At a start there are places for the registers of a
-/// thousand. The first call that goes deeper has the rest opened, and every body that stands below
-/// hears of it: so that's one call for the whole loop, and not one in each turn.
+/// thousand. The first call that goes deeper has as many more opened, and the first behind those
+/// twice as many, and every body that stands below hears of it: so that's two calls for the whole
+/// loop, and none in the turns behind the first.
 fn refused_in(turn: &str, prints: &str) -> u64 {
     let down = "pull down(n) {\n  if n == 0 {\n    snuff 0\n  }\n  snuff 1 + down(n - 1)\n}\npull ends(n, xs) {\n  if n == 0 {\n    snuff xs[5]\n  }\n  snuff 1 + ends(n - 1, xs)\n}\npull tried(n) {\n  try {\n    snuff ends(n, [1])\n  } ashtray e {\n    snuff down(n)\n  }\n}\n";
     let src = format!(
@@ -292,15 +293,15 @@ fn refused_in(turn: &str, prints: &str) -> u64 {
 
 #[test]
 fn a_loop_hears_of_the_room_that_a_recursion_in_it_has_opened() {
-    assert_eq!(refused_in("down(3000)", "18000"), 1);
+    assert_eq!(refused_in("down(3000)", "18000"), 2);
 }
 
 /// The function that `map` calls runs in a body that a host of its own stands at, and the loop's is
-/// the one below.
+/// the one below. Its machine begins with places for eight calls, and is kept from turn to turn.
 #[test]
 fn a_loop_hears_of_the_room_that_was_opened_in_what_a_builtin_called() {
     let turn = "[3000].map(pack(x) => down(x))[0] + down(3000)";
-    assert!(refused_in(turn, "36000") <= 2);
+    assert!(refused_in(turn, "36000") <= 9 + 2);
 }
 
 /// An error from far down ends three thousand calls at once, and the function that catches it goes
@@ -613,6 +614,55 @@ fn a_machine_whose_registers_can_not_stay_runs_the_bytecode() {
     assert_eq!((without.2, without.3), ([0; 3], false));
     let why = "the system has no 171 MiB of addresses for the registers that native code runs on";
     assert_eq!(without.4.as_deref(), Some(why));
+}
+
+/// A machine that runs a function for a builtin opens little at first, since there may be
+/// thousands of those, one in the other. What isn't enough doubles, with the records, until
+/// there's a place for each call that can nest.
+#[test]
+fn a_machine_inside_another_opens_little_and_then_twice_as_much() {
+    let (p, mut i) = (incs(1), interp());
+    let place = layout::REGISTERS as usize;
+    let most_of_all = crate::interp::MAX_CALL_DEPTH;
+    // There's a stack for as many bodies. (None runs.)
+    super::super::stack_starts_here(256 << 20);
+    for (outside, first) in [
+        (0, super::super::AT_FIRST),
+        (7, super::super::AT_FIRST_INSIDE),
+    ] {
+        i.set_depth(outside, 0);
+        i.vm_regs.clear();
+        let mut m = super::super::Machine::<super::super::Bodied>::start(&mut i, false);
+        let calls = |m: &mut super::super::Machine<'_, super::super::Bodied>| {
+            let most = m.room_for_calls(&p, 0).expect("there is room");
+            let (_, end) = m.frames.room(0, most.records);
+            (
+                m.stack.capacity() / place,
+                (end as usize - m.frames.as_slice().as_ptr() as usize) / layout::FRAME_SIZE,
+            )
+        };
+        let (mut open, records) = calls(&mut m);
+        assert_eq!((open, records), (first, first - 1), "{outside} outside");
+        // As many calls are nested as there are places for, each with few registers.
+        let mut steps = 0;
+        while m.frames.as_slice().len() < most_of_all {
+            m.frames.push(Frame::new(0, 0, 0, 0, 0, 0));
+            let (now, records) = calls(&mut m);
+            let there = m.frames.as_slice().len();
+            assert!(now == open || now >= 2 * open, "{open} and then {now}");
+            assert!(
+                records > there || there == most_of_all,
+                "{records} at {there}"
+            );
+            steps += usize::from(now != open);
+            open = now;
+        }
+        assert!((most_of_all..3 * most_of_all).contains(&open), "{open}");
+        assert!(steps <= 9, "{steps} steps to {open} places");
+        m.frames.clear();
+    }
+    i.set_depth(0, 0);
+    super::super::stack_starts_here(2 << 20);
 }
 
 /// Where the room is smaller than what a script may have, machine code makes as many calls as

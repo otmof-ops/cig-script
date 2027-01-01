@@ -278,11 +278,18 @@ impl Frames {
         &self.all
     }
 
-    /// They stay where they are from here on, and there is room for `most` of them.
-    /// `false` where the system has no memory of that length for them.
+    /// They stay where they are from here on, and there is room for `most` of them, with memory
+    /// for the `first`. `false` where the system has no memory of that length for them.
     #[inline(always)]
-    pub fn settle(&mut self, most: usize) -> bool {
-        self.all.settle(most, most)
+    pub fn settle(&mut self, most: usize, first: usize) -> bool {
+        self.all.settle(most, first)
+    }
+
+    /// There is memory for `len` of them from here on, where they stay ([`Pile::opens`]).
+    pub fn opens(&mut self, len: usize) {
+        if len > self.all.capacity() {
+            self.all.opens(len);
+        }
     }
 
     /// Where record `number` is, and where the room ends that machine code has
@@ -565,7 +572,7 @@ mod tests {
                 ..Frame::default()
             });
         }
-        assert!(all.settle(100));
+        assert!(all.settle(100, 100));
         all
     }
 
@@ -607,7 +614,7 @@ mod tests {
         assert!(all.set_innermost(1));
         let left: Vec<_> = all.iter().map(|f| f.func).collect();
         assert_eq!(left, [0, 1]);
-        assert!(all.settle(100));
+        assert!(all.settle(100, 100));
         assert_eq!(all.room(2, 100).0, top);
     }
 
@@ -657,7 +664,7 @@ mod tests {
         assert!(!all.set_innermost(2) && all.len() == 2);
         let (top, end) = all.room(1, usize::MAX);
         assert!(top.cast_const() >= end && all.ever(0, 1).is_empty());
-        assert!(all.settle(10));
+        assert!(all.settle(10, 10));
         let (top, end) = all.room(1, usize::MAX);
         let top = top.cast_const();
         for wrong in [

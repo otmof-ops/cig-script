@@ -34,9 +34,32 @@ Six rules in one build, chosen by a variable, 49 compiled programs by turns on a
 
 Bounce goes from 9.2 to 7.2 MB, and of the everyday programs `documents`, `group`, `table`, `template` and `tokens` hold 2 MB less each, at 0.96 to 1.01 of the cycles.
 
-- **Pieces for large blocks keep their huge pages,** though a list that grows past 64 KB leaves one nearly empty for each size on its way. Long texts are read from end to end in them, and that goes faster through one page than through 512.
-- **What it can cost is bounded:** a page fault for each 4 KB of 2 MB, once in a process, a quarter of a millisecond in all. `maps` runs for 5 ms and fills them, and that's its 7%.
+- **Pieces for large blocks keep their huge pages** (but for the first half a megabyte of one, see below), though a list that grows past 64 KB leaves one nearly empty for each size on its way. Long texts are read from end to end in them, and that goes faster through one page than through 512.
+- **What it can cost is bounded:** a page fault for each 4 KB of 2 MB, once in a process, a quarter of a millisecond in all. `maps` runs for 5 ms and fills them, and that's its 7%. (It was more than that, and it's gone: see below.)
 - **The wider rule gives two programs 2 MB more** and makes the same one pay. But what it can cost has no bound: a program that goes on taking such pieces has each of them in small pages.
+
+## Amended on the same day: a large piece has little in there, and a block comes in whole
+
+On GitHub's machines `maps` took 1.10 of its time, with the same instructions, and the gate of cig-compile refused it. That was worth a second look, and there were two things to see.
+
+**What lies there.** In `maps` the piece behind the first one in those 2 MB is one for large blocks. It takes 4 MB, so its first 1.5 were in small pages, and the tables of `maps` lay there as they grew: what the rule was not to do. Now the next such piece has no more than half a megabyte in there. mimalloc takes the first run of free addresses that's long enough. So 64 KB in front of the last half megabyte are kept back, at the moment when the rule applies, and nothing of 4 MB has room across them. That's done with mimalloc's own function for its map of what's free, and it's only done where the books at the head of the arena have in them what cig handed over itself. With a mimalloc that keeps them in another order the rule would be what it was, and a test would say so. Nobody writes to the 64 KB, so they're addresses and no memory.
+
+**What a page costs.** A table that's filled at random in 1.5 MB has a page fault for each 4 KB: 3,700 cycles of the kernel's, and 1,300 of the program's own, which begins again with nothing at hand. One call for many pages (`MADV_POPULATE_WRITE`) costs 2,000 a page, most of it to clear them, and the program's own cycles are the same as in a huge page. So a block of 16 KB or more that lies in small pages comes in with one call when it's handed out, each page once in a process. A list or a text that grows is copied into pages that are there.
+
+One build again, a variable chooses, `cig run` with the module it kept, by turns on the same core with nothing else running, medians of 13 runs. Beside the heap without this decision, over `maps`, `words`, `strings`, `documents`, `group`, `table`, `template` and `tokens`:
+
+| | peak | cycles | `maps` | `documents` |
+|---|---:|---:|---:|---:|
+| the rule as it was decided | 0.917 | 1.001 | 1.045 | 0.993, 10.3 MB for 12.0 |
+| and blocks come in whole | 0.912 | 0.992 | 1.038 | 0.991, 10.1 MB |
+| and a large piece begins behind the small pages | 0.935 | 0.986 | 0.996 | 1.003, 12.3 MB |
+| **and it begins half a megabyte before they end** | **0.911** | **0.982** | **0.972** | **0.995, 10.3 MB** |
+| a quarter of a megabyte | 0.921 | 0.986 | 0.980 | 1.002, 10.2 MB |
+
+Over all 26 programs of `bench/compute` and the everyday ones that run for less than a tenth of a second: 0.972 of the peak and 0.997 of the cycles. `regex-ish` takes 0.95 and `strings` 0.96. What stands above 1.01 are the three shortest, by less than they differ from run to run.
+
+- **All of a piece for small blocks at once** was tried too, for those behind the thirty that a start has. It saved up to 370 more page faults, and no cycles that could be told from nothing, for 0.7% more memory.
+- **Making one huge page of the small ones** at the moment when a large piece begins among them (`MADV_COLLAPSE`) takes a tenth of a millisecond at best, and half of one on a busy machine, where the kernel waits for all processors.
 
 ## Consequences
 

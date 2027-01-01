@@ -1008,6 +1008,7 @@ pub fn hop_filter_with(io_uring: bool) -> Result<Vec<libc::sock_filter>, String>
     const ARCH: u32 = 0xC000_00B7;
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
+        let _ = io_uring;
         return Err(
             "contain needs x86_64 or aarch64; this cig was built for another architecture"
                 .to_string(),
@@ -1154,7 +1155,10 @@ pub fn refusal_filter() -> Result<Vec<libc::sock_filter>, String> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 fn jeq_arch(arch: u32) -> libc::sock_filter {
     libc::sock_filter {
         code: 0x15,

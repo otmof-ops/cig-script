@@ -54,7 +54,7 @@ footer         80 bytes, at the body's end
 | 0 | 8 | magic, ASCII `CIGNATV1` |
 | 8 | 4 | format version: `4` |
 | 12 | 4 | architecture: `1` x86-64, `2` aarch64 |
-| 16 | 4 | interface version: `20` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
+| 16 | 4 | interface version: `22` (the context, the entry convention, the body signature, the helpers' table, a register's size) |
 | 20 | 4 | code length |
 | 24 | 4 | entry count |
 | 28 | 4 | site count |
@@ -147,6 +147,32 @@ call in place, with the function that the register has or a value that it makes 
 registers around. When the function returns, the builtin goes on: what it gave goes where
 `map` or `filter` puts it, the rest of the items get their calls, and the four registers are
 empty.
+
+**A function that nobody has made** has rows too, behind those of all calls. In
+`each(xs, pack(x) { total += x })` a body may have the call of `each` in place, and in there the
+one of the function that it's handed. Nobody needs a value of that function then, so the body
+makes none, and null lies in the register of the argument. There is a row for each register that
+would have it:
+
+| offset | size | field |
+|---:|---:|---|
+| 0 | 4 | `within`: the call that has the register, with the top bit set (`Placed::LATE`) |
+| 4 | 4 | `pc`: what puts the function there, in the function around that call: the `closure`, or a `mov` from another such register |
+| 8 | 4 | `func`: the function, by its index in the module |
+| 12 | 4 | zero |
+
+The runtime makes the function wherever the body stops, from the registers around, as the
+`closure` would have. It lies in each of these registers where the bytecode has it at that point:
+from behind the instruction that puts it there up to the call. That's so in the frames of the
+calls that the body stops in, and in the body's own function as well: in front of a call it may
+have to let go of something, and stop right there. When the body goes on by itself inside of a
+call, the registers have null again. `cig` checks each row against the bytecode, as it does those
+of the calls.
+
+**A variable that only such functions share** needs no cell. A row with `within` = `Placed::LATE`,
+the pc of its `cellnew`, and the body's own function says that the body has it in the register by
+itself. The runtime takes the value out of the cell in front of an entry, and where the body stops
+it makes a cell for it again, before any frame or function.
 
 **There is one encoding of a section.** The writer and the reader apply
 the same rules. What `Section::to_bytes` writes, `Section::parse` reads
