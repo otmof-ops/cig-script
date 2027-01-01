@@ -1,0 +1,89 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# Customers and counters: a queue that gives whatever is due next, and how long everybody waited.
+
+pull heap(before) { snuff {items: [], before: before} }
+pull put(h, item) {
+  stick xs = h.items
+  xs.push(item)
+  roll i = xs.len() - 1
+  while i > 0 {
+    stick up = math.floor((i - 1) / 2)
+    if not (h.before)(xs[i], xs[up]) { break }
+    stick t = xs[i]
+    xs[i] = xs[up]
+    xs[up] = t
+    i = up
+  }
+}
+pull take(h) {
+  stick xs = h.items
+  stick first = xs[0]
+  stick last = xs.pop()
+  if xs.len() == 0 { snuff first }
+  xs[0] = last
+  roll i = 0
+  while true {
+    roll least = i
+    for c in [2 * i + 1, 2 * i + 2] {
+      if c < xs.len() and (h.before)(xs[c], xs[least]) { least = c }
+    }
+    if least == i { break }
+    stick t = xs[i]
+    xs[i] = xs[least]
+    xs[least] = t
+    i = least
+  }
+  snuff first
+}
+
+roll seed = 42
+pull chance() {
+  seed = (seed * 16807) % 2147483647
+  snuff seed / 2147483647.0
+}
+
+pull day(counters, customers) {
+  stick due = heap(pack(a, b) => a.at < b.at or (a.at == b.at and a.number < b.number))
+  roll at = 0.0
+  for n in 0..customers {
+    at += 0.5 + chance() * 3.0
+    put(due, {at: at, kind: "comes", number: n})
+  }
+  roll free = counters
+  roll waiting = []
+  roll waits = []
+  roll longest = 0
+  roll end = 0.0
+  while due.items.len() > 0 {
+    stick e = take(due)
+    end = e.at
+    if e.kind == "comes" {
+      waiting.push(e)
+      longest = math.max(longest, waiting.len())
+    } else {
+      free += 1
+    }
+    while free > 0 and waiting.len() > 0 {
+      stick next = waiting.remove(0)
+      free -= 1
+      waits.push(e.at - next.at)
+      put(due, {at: e.at + 1.0 + chance() * 6.0, kind: "goes", number: next.number})
+    }
+  }
+  snuff {waits: waits, longest: longest, end: end}
+}
+
+for counters in [1, 2, 3, 4] {
+  stick d = day(counters, 150)
+  stick mean = d.waits.sum() / d.waits.len()
+  stick none = d.waits.count(0.0)
+  exhale "${counters} open: waited ${math.round(mean, 2)} in the mean, ${math.round(d.waits.max(), 2)} at the most, ${none} not at all; ${d.longest} in line; closed at ${math.round(d.end, 1)}"
+}
+
+# The same queue for other things, by another order.
+stick names = heap(pack(a, b) => a.len() < b.len() or (a.len() == b.len() and a < b))
+for n in "the quick brown fox jumps over the lazy dog and runs away".split(" ") { put(names, n) }
+roll out = []
+while names.items.len() > 0 { out.push(take(names)) }
+exhale out
