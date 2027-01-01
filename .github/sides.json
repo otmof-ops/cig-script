@@ -1,9 +1,9 @@
 [
     {
-        "name": "cf-split",
+        "name": "heaprules2",
         "repository": "cig-compile",
-        "commit": "93404f4d46e0f3ffbe40eacdfa10a29afad588d2",
-        "bins": "cigcompile cig-cherry",
-        "trained": true
+        "commit": "107d8060154f3640c9e61fc67549ab58c5030c59",
+        "bins": "cigcompile cig-runtime cig-cherry",
+        "trained": false
     }
 ]
