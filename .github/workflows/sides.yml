@@ -82,7 +82,8 @@ jobs:
             args=(); for b in $BINS; do args+=(--bin "$b"); done
             cargo build --locked --release --target "$TARGET" "${args[@]}"
           fi
-          [ -n "$LAYOUTS" ] || for b in $BINS; do cp "target/$TARGET/release/$b" side/; done
+          # A release packs the names of its functions. The one with the linker's table is for a profiler.
+          [ -n "$LAYOUTS" ] || for b in $BINS; do cp "target/$TARGET/release/$b" side/; cp "target/$TARGET/release/$b.symbols" side/ 2> /dev/null || true; done
           jq -n --arg side "$NAME" --arg commit "$(git rev-parse HEAD)" --arg rustc "$(rustc -V)" --arg trained "$TRAINED" \
             --argjson seconds "$(($(date +%s) - started))" --arg sums "$(cd side && find . -type f -exec sha256sum {} +)" \
             '{side: $side, commit: $commit, target: env.TARGET, profile: "release", trained: $trained, rustc: $rustc, seconds: $seconds, sha256: ($sums | split("\n") | map(split("  ") | {(.[1][2:]): .[0]}) | add)}' > side/build.json
