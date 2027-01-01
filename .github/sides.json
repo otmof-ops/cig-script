@@ -1,9 +1,9 @@
 [
     {
-        "name": "heaprules",
+        "name": "cf-base",
         "repository": "cig-compile",
-        "commit": "983fa7ae4db92032dbbd852f278e30b9394b9432",
-        "bins": "cigcompile cig-runtime cig-cherry",
-        "trained": false
+        "commit": "fc03dd3bb5e99b588c7be1354217b636a0c11afb",
+        "bins": "cigcompile cig-cherry",
+        "trained": true
     }
 ]
