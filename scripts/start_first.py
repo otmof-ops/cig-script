@@ -22,6 +22,7 @@ bench/compute come to, those first that most of them do.
 Linux, on x86-64 and 64-bit ARM, with GNU's linker or LLVM's.
 """
 
+import bisect
 import collections
 import contextlib
 import ctypes
@@ -94,6 +95,32 @@ exhale names.map(pack(x) => x + "!").filter(pack(x) => len(x) > 3)
 exhale json.stringify(seen)
 """
 
+# One that changes things, in the folder that it's started in, and leaves nothing there. Scripts of
+# the folders above that do are left out, since nobody knows where.
+CHANGING = """\
+stick rows = [{name: "ann", n: 3}, {name: "bob", n: 12}, {name: "cid", n: 7}]
+burn {
+  fs.mkdir("notes/old")
+  fs.write_text("notes/a.txt", "one\\ntwo\\n")
+  fs.append_text("notes/a.txt", "three\\n")
+  fs.cp("notes/a.txt", "notes/b.txt")
+  fs.mv("notes/b.txt", "notes/old/b.txt")
+  csv.write("notes/rows.csv", rows, {header: true})
+  json.save("notes/rows.json", {rows: rows, when: time.now_iso()})
+}
+stick read = csv.read("notes/rows.csv", {header: true})
+exhale fs.read_lines("notes/a.txt").len(), read.map(pack(r) => int(r.n)).sum(), fs.list("notes").len()
+exhale json.load("notes/rows.json").rows.len(), fs.size("notes/a.txt"), hash.sha256_file("notes/old/b.txt")
+burn {
+  if cig.os() == "windows" {
+    exhale proc.text("cmd", ["/c", "echo done"]).trim()
+  } else {
+    exhale proc.text("echo", ["done"]).trim()
+  }
+  fs.rm("notes")
+}
+"""
+
 # What `ptrace` is asked for, and the events it is told to stop at (linux/ptrace.h).
 TRACEME, CONT, GETREGS, SETREGS, SETOPTIONS, GETREGSET = 0, 7, 12, 13, 0x4200, 0x4204
 FORK, VFORK, CLONE, EXEC, EXITKILL = 1, 2, 3, 4, 1 << 20
@@ -161,18 +188,36 @@ class Program(Elf):
         self.code = [s[3:6] for s in self.sections if s[1] == 1 and s[2] & 4]
         self.names, self.length = {}, {}
         for name, kind, section, address, length in self.symbols:
-            if kind == 2 and 0 < section < len(self.sections) and self.sections[section][2] & 4:
-                self.names.setdefault(address, []).append(self.text(name))
-                self.length[address] = max(length, self.length.get(address, 0))
+            if kind in (0, 2) and 0 < section < len(self.sections) and self.sections[section][2] & 4:
+                name = self.text(name)
+                # LLVM gives the symbol of what it splits off no type.
+                if kind == 2 or name.endswith(".cold"):
+                    self.names.setdefault(address, []).append(name)
+                    self.length[address] = max(length, self.length.get(address, 0))
+        # What a compiler has split off a function, since its profile says that it isn't run. It's
+        # jumped into, and at any place.
+        self.cold = sorted(f for f, names in self.names.items() if any(n.endswith(".cold") for n in names))
 
     def planted(self):
-        """The code with a breakpoint on each function: address and bytes of each section."""
+        """The code with a breakpoint on each function, and over the whole of what is split off one:
+        address and bytes of each section."""
+        cold = set(self.cold)
         for start, at, length in self.code:
             code = bytearray(self.data[at : at + length])
             for f in self.names:
                 if start <= f < start + length:
-                    code[f - start : f - start + len(STOP)] = STOP
+                    stops = STOP * max(1, self.length[f] // len(STOP) if f in cold else 1)
+                    code[f - start : f - start + len(stops)] = stops
             yield start, bytes(code)
+
+    def stood_at(self, address):
+        """The function that the breakpoint at `address` is for, and how many bytes of it there are
+        to put back. `None` if there is none."""
+        if address in self.names and address not in self.cold:
+            return address, len(STOP)
+        n = bisect.bisect_right(self.cold, address)
+        f = self.cold[n - 1] if n else address
+        return (f, max(len(STOP), self.length[f])) if n and address < f + max(1, self.length[f]) else None
 
     def first_come(self, args, cwd, env, by=None):
         """The addresses of the functions that a run with `args` comes to, in the order it first
@@ -268,12 +313,13 @@ class Process:
             # A process that met an `int3` stands behind it.
             ptrace(GETREGS, pid, 0, ctypes.addressof(registers))
             at = registers[16] = registers[16] - 1
-        address = at - (self.base or 0)
-        if self.base is None or address not in program.names:
+        stood = program.stood_at(at - self.base) if self.base is not None else None
+        if stood is None:
             fail(f"process {pid} stopped at {at:#x}, where no breakpoint was")
+        address, length = stood
         start, place, _ = next(c for c in program.code if c[0] <= address < c[0] + c[2])
         own = place + address - start
-        os.pwrite(self.memory, program.data[own : own + len(STOP)], at)
+        os.pwrite(self.memory, program.data[own : own + length], self.base + address)
         if not ARM:
             ptrace(SETREGS, pid, 0, ctypes.addressof(registers))
         return address
@@ -311,14 +357,19 @@ def training():
             code = "\n".join(line for line in text.split("\n") if not line.lstrip().startswith("#"))
             if not CHANGES.search(code):
                 yield path, text
+    for name, text in (("everyday.cig", EVERYDAY), ("changing.cig", CHANGING)):
+        yield pathlib.Path(name), text
 
 
 def most_first(runs):
-    """The functions that `runs` come to: first the ones that most of them do, and among those
-    that as many do, the ones that come first in a run."""
-    many = collections.Counter(f for met in runs for f in met)
-    place = {f: n for met in runs for n, f in enumerate(met)}
-    return sorted(many, key=lambda f: (-many[f], place[f]))
+    """The functions that `runs` come to: first the ones that most of them do. Among those that as
+    many do, the ones that the same runs come to lie together, in the order they come in."""
+    who, place = collections.defaultdict(list), {}
+    for run, met in enumerate(runs):
+        for n, f in enumerate(met):
+            who[f].append(run)
+            place[f] = n
+    return sorted(who, key=lambda f: (-len(who[f]), who[f], place[f]))
 
 
 class Starts:
@@ -413,7 +464,7 @@ class Starts:
         """The functions that the first runs of scripts come to, each in a home that never saw one,
         those first that most of them do."""
         runs = []
-        for n, (path, text) in enumerate([*training(), (pathlib.Path("everyday"), EVERYDAY)]):
+        for n, (path, text) in enumerate(training()):
             home = str(self.dir / "elsewhere" / str(n))
             runs.append(self.ends(path.name, "run", self.script("first", text), CIGSCRIPT_HOME=home))
             shutil.rmtree(home, ignore_errors=True)

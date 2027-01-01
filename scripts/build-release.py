@@ -246,8 +246,10 @@ def programs(cig, counts):
     """Scripts as programs of machine code, over the cig that counts. One that the compiler doesn't take is left out."""
     with Home(cig) as home:
         made = pathlib.Path(home.dir, "made")
-        for path, _ in start_first.training():
-            args = [COMPILER, "build", str(path), "-o", str(made), "--runtime", home.cig]
+        for path, text in start_first.training():
+            script = pathlib.Path(home.dir, path.name)
+            script.write_text(text, encoding="utf-8", newline="\n")
+            args = [COMPILER, "build", str(script), "-o", str(made), "--runtime", home.cig]
             if subprocess.run(args, cwd=home.dir, env=home.env, capture_output=True, timeout=300).returncode:
                 continue
             with Home(made) as alone:
