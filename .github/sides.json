@@ -1,9 +1,22 @@
 [
-    {
-        "name": "cc23q",
-        "repository": "cig-compile",
-        "commit": "c59f441e5be83f8d9f13f483300ae5a73cd0c723",
-        "bins": "cigcompile cig-cherry",
-        "trained": true
-    }
+  {
+    "name": "lists1",
+    "commit": "67336e1ae13767bc4c936f200b0f3aac7c665839",
+    "compiler": "c54f49a84baa507759165cb4f2cd386cfff247a9",
+    "compiler_for": "both",
+    "repository": "cig-script",
+    "bins": "cig",
+    "trained": true
+  },
+  {
+    "name": "lists1-arm",
+    "commit": "67336e1ae13767bc4c936f200b0f3aac7c665839",
+    "compiler": "c54f49a84baa507759165cb4f2cd386cfff247a9",
+    "compiler_for": "both",
+    "repository": "cig-script",
+    "bins": "cig",
+    "trained": true,
+    "os": "ubuntu-24.04-arm",
+    "target": "aarch64-unknown-linux-musl"
+  }
 ]
