@@ -1,11 +1,28 @@
 [
   {
-    "name": "rel2-both",
-    "compiler": "fc03dd3bb5e99b588c7be1354217b636a0c11afb",
-    "compiler_for": "both",
+    "name": "rel3",
     "repository": "cig-script",
-    "commit": "803a74e8418476aee20078ef548d0174620ae238",
+    "commit": "26f94de4d38f49214e59081c39d4cc3c70ac7905",
     "bins": "cig",
-    "trained": true
+    "trained": true,
+    "layouts": {
+      "plain": [],
+      "n32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5"
+      ],
+      "l64": [
+        "-Cllvm-args=-align-loops=64"
+      ],
+      "n16-l32": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=4",
+        "-Cllvm-args=-align-loops=32"
+      ],
+      "n32-l64": [
+        "-Cllvm-args=-align-all-nofallthru-blocks=5",
+        "-Cllvm-args=-align-loops=64"
+      ]
+    },
+    "compiler": "fc03dd3bb5e99b588c7be1354217b636a0c11afb",
+    "compiler_for": "both"
   }
 ]
