@@ -1019,6 +1019,11 @@ pub fn handed(kept: &Profile, maker: &[u8; 32]) -> Option<Handed> {
     handed_to(kept, Some(maker))
 }
 
+/// [`handed`], for a compiler whose maker isn't known yet: every mark is another's.
+pub fn handed_to_any(kept: &Profile) -> Option<Handed> {
+    handed_to(kept, None)
+}
+
 /// [`handed`], for the compiler this cig trusts or for none: with no
 /// compiler trusted every mark is another's.
 fn handed_to(kept: &Profile, maker: Option<&[u8; 32]>) -> Option<Handed> {

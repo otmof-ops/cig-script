@@ -3150,6 +3150,7 @@ fn window_corpus() -> Vec<(&'static str, &'static str)> {
         ("arg-then-write", "pull f(a, b) {\n  snuff [a, b]\n}\nroll x = 1\nroll y = x + 1\nx = 5\nexhale f(y + 0, x), f(x + 1, x)\nx = f(x * 2, x)[0]\nexhale x\n"),
         ("builtins", "roll n = 16\nexhale math.sqrt(n * 1.0), str(n % 5), type_of(n / 2), range(n - 14, n - 10)\n"),
         ("error-positions", "pull f(a, b) {\n  snuff a\n}\nroll s = \"x\"\nroll n = 1\nexhale f(n, s * s)\n"),
+        ("repeated", "roll n = 3\npull more(x) {\n  n += x\n  exhale \"more\", n\n  snuff n\n}\nexhale [0].repeat(n), [null].repeat(more(1)), [\"a\"].repeat(more(2)).len()\nexhale [n].repeat(more(1)), [1.5, n].repeat(more(-5)), [\"a${n}\"].repeat(more(1))\nfor wrong in [\"x\", null, 2.5, -9] {\n  try {\n    exhale [true].repeat(more(wrong))\n  } ashtray e {\n    exhale e.message, e.line, n\n  }\n  try {\n    exhale [true].repeat(wrong)\n  } ashtray e {\n    exhale e.message, e.line\n  }\n}\nexhale [1]?.repeat(2), [1].repeat(1), [1].repeat(0)\nexhale [7].repeat(more(\n  2))\nexhale [7].repeat(\n  \"at its own place\")\n"),
     ]
 }
 
@@ -3200,6 +3201,24 @@ fn an_argument_is_made_in_its_window() {
             t.contains("mov "),
             "-O{level}: a slot read with no copy is moved:\n{t}"
         );
+    }
+}
+
+/// A list of one constant that is repeated is made when the count is there: whoever makes it can
+/// have the room for all of it at once. Any other is made where it's written.
+#[test]
+fn a_list_to_be_repeated_is_made_when_its_count_is_known() {
+    let constants = ["0", "null", "true", "2.5", "\"a\""].map(|one| (one, true));
+    let others = ["n", "\"a${n}\"", "1, 2", "", "[0]", "n + 1"].map(|other| (other, false));
+    for (items, is_last) in constants.into_iter().chain(others) {
+        let src = format!("pull f(n) {{\n  snuff [{items}].repeat(n % 7)\n}}\nexhale f(9)\n");
+        for level in [0, 1] {
+            let ops = ops_of_f(&compile(&src, level));
+            let of = |names: &[&str]| ops.iter().rposition(|op| names.contains(&op.as_str()));
+            let (made, count) = (of(&["listof", "newlist"]), of(&["modk", "mod"]));
+            let both = made.zip(count).expect("a list and its count");
+            assert_eq!(both.0 > both.1, is_last, "-O{level} [{items}]: {ops:?}");
+        }
     }
 }
 

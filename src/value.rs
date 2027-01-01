@@ -173,6 +173,13 @@ const _: () = {
     assert!(std::mem::size_of::<Option<Value>>() == 16);
 };
 
+// SAFETY: the tag of null is 0, and it has no word. So sixteen zeros are null, which owns
+// nothing.
+unsafe impl cig_native::room::Zero for Value {
+    const ZERO: Value = Value::Null;
+}
+const _: () = assert!(cig_native::value::NULL == 0);
+
 #[cfg(test)]
 thread_local! {
     /// How many pairs of lists or maps this thread's comparisons kept for
@@ -2010,6 +2017,14 @@ fn no_room(wants: &str, span: Span) -> Diagnostic {
         .code("E514")
         .at(span)
         .with_hint(hint)
+}
+
+/// There is no memory for so much of `what`, whatever the ceiling is.
+#[cold]
+pub(crate) fn no_memory(what: &str, span: Span) -> Diagnostic {
+    let more = format!("{what} would need more than there is memory for");
+    let error = crate::diagnostics::runtime(more).code("E514").at(span);
+    error.with_hint("work in smaller pieces")
 }
 
 /// Refuse to build `bytes` bytes for `what` when it is over the ceiling.
