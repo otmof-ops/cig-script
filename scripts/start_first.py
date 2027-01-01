@@ -345,6 +345,7 @@ class Starts:
         (self.dir / "start").write_bytes(compiled(self.cig, version, hello.read_bytes(), module))
         (self.dir / "start").chmod(0o755)
         order += self.of(program=Program(self.dir / "start"))
+        order += self.by_machine_code()
         everyday = self.script("everyday", EVERYDAY)
         order += self.of("run", everyday) + self.of("run", everyday)
         order += self.of("run", self.script("wrong", "exhale [1, 2][5]\n"), code=1)
@@ -355,6 +356,19 @@ class Starts:
         shutil.rmtree(self.dir / ".cigscript")
         order += self.of("run", hello) + self.shared()
         return list(dict.fromkeys(order))
+
+    def by_machine_code(self):
+        """The functions that compiled programs come to, those first that most of them do. They lie
+        right behind a start's: a program runs nothing of what a check or the tree-walker needs.
+        START_FIRST_COMPILER is a cigcompile that makes programs for this cig. Without one there
+        are none."""
+        compiler, runs = os.environ.get("START_FIRST_COMPILER"), []
+        for script in sorted(PROGRAMS.glob("*.cig")) if compiler else ():
+            made = self.dir / "made"
+            args = [compiler, "build", script, "-o", made, "--runtime", self.cig]
+            subprocess.run([*map(str, args)], env=self.env, cwd=self.dir, check=True, stdout=subprocess.DEVNULL, timeout=120)
+            runs.append(self.of(program=Program(made)))
+        return most_first(runs)
 
     def shared(self):
         """The functions that programs come to, those first that most of them do."""
