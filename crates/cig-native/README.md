@@ -161,10 +161,12 @@ would have it:
 | 8 | 4 | `func`: the function, by its index in the module |
 | 12 | 4 | zero |
 
-The runtime makes the function where it makes the frames, from the registers around, as the
+The runtime makes the function wherever the body stops, from the registers around, as the
 `closure` would have. It lies in each of these registers where the bytecode has it at that point:
-from behind the instruction that puts it there up to the call. When the body goes on by itself in
-there, the registers have null again. `cig` checks each row against the bytecode, as it does those
+from behind the instruction that puts it there up to the call. That's so in the frames of the
+calls that the body stops in, and in the body's own function as well: in front of a call it may
+have to let go of something, and stop right there. When the body goes on by itself inside of a
+call, the registers have null again. `cig` checks each row against the bytecode, as it does those
 of the calls.
 
 **A variable that only such functions share** needs no cell. A row with `within` = `Placed::LATE`,

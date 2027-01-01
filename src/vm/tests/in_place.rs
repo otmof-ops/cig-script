@@ -673,9 +673,9 @@ fn placed_at(within: u32, pc: u32, func: usize) -> Placed {
 }
 
 /// A function that is made for a call in place alone isn't made: its register has null, and the tables
-/// say which one it would be ([`Placed::LATE`]). Wherever the body stops in there, the VM makes it for
-/// each register that has it in the bytecode by then: where it's written, where it's handed on, and
-/// where it's called.
+/// say which one it would be ([`Placed::LATE`]). Wherever the body stops in there, and in front of the
+/// call, the VM makes it for each register that has it in the bytecode by then: where it's written,
+/// where it's handed on, and where it's called.
 #[test]
 fn a_function_that_nobody_made_is_there_where_the_bytecode_goes_on() {
     let src = "pull each(xs, f) {\n  for x in xs { f(x) }\n}\npull both(xs, f) {\n  each(xs, f)\n  each(xs, f)\n}\npull text(x) {\n  if x == 3 { cough \"three\" }\n  snuff str(x)\n}\npull work(n) {\n  roll all = []\n  for i in 0..n {\n    roll said = \"\"\n    both([i, 2], pack(x) {\n      said += \"\"\n      said += text(x)\n    })\n    all.push(said)\n    exhale all\n  }\n}\ntry { work(4) } ashtray e { exhale e.message, e.line }\n";
@@ -717,9 +717,9 @@ fn a_function_that_nobody_made_is_there_where_the_bytecode_goes_on() {
     assert!(all.len() > pcs.len() && entered(&pcs) > 20);
     assert_eq!(entered(&all), entered(&pcs));
     let (mut placed, mut stopped) = (0, 0);
-    let stops = (0..40).flat_map(|after| {
-        [Turn::One, Turn::Quick].map(|turn| ("stops", turn, false, None, Place::Stops(after)))
-    });
+    let stops = (0..40).map(Place::Stops).chain([Place::InFront]);
+    let stops = stops
+        .flat_map(|place| [Turn::One, Turn::Quick].map(|turn| ("stops", turn, false, None, place)));
     for style in PLACED.into_iter().chain(stops) {
         let p = script_program(src);
         p.attach_test_body_with_calls((work, &pcs), &rows);
@@ -738,6 +738,9 @@ fn a_function_that_nobody_made_is_there_where_the_bytecode_goes_on() {
         stopped += after.1 - before.1;
     }
     assert!(placed > 150 && stopped > 80, "{placed}, {stopped}");
+    // By two styles, in three of the four turns: the VM runs every other instruction, and in the first
+    // turn that's the `closure`.
+    assert_eq!(native::IN_FRONT.get(), 6);
     // The function shares `said`. With no cell for that either, the cell is made first where a body stops,
     // and the function over it. (These bodies stop before the function has run: it's machine code that
     // would find the variable in its register.)
@@ -749,13 +752,14 @@ fn a_function_that_nobody_made_is_there_where_the_bytecode_goes_on() {
         .chain([placed_at(Placed::LATE, shared, work)])
         .collect();
     let pcs: Vec<u32> = pcs.into_iter().filter(|pc| *pc != shared).collect();
-    for after in 0..6 {
+    let stopped = || native::PLACED.get().1 + native::IN_FRONT.get();
+    for place in (0..6).map(Place::Stops).chain([Place::InFront]) {
         let p = script_program(src);
         p.attach_test_body_with_calls((work, &pcs), &rows);
-        let before = native::PLACED.get().1;
-        let style = ("stops", Turn::One, false, None, Place::Stops(after));
-        assert_eq!(in_style(style, || run(&p)), whole, "{after}");
-        assert!(native::PLACED.get().1 > before + 2, "{after}");
+        let before = stopped();
+        let style = ("stops", Turn::One, false, None, place);
+        assert_eq!(in_style(style, || run(&p)), whole, "{place:?}");
+        assert!(stopped() > before + 2, "{place:?}");
     }
 }
 
@@ -972,6 +976,7 @@ fn a_leave_inside_a_call_in_place_is_kept_as_the_functions_it_was_in() {
     native::PLACING.set(Some(Placing {
         calling: None,
         stops_after: Some(1),
+        in_front: false,
         on_a_guess: true,
         program: None,
     }));

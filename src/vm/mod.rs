@@ -2288,15 +2288,17 @@ impl $Host<'_, '_, '_> {
             }
         }
         let mut made = 0;
-        if inside {
+        let (NativeStop::At(pc) | NativeStop::Raised(pc) | NativeStop::Defect(pc)) = stop;
+        // In front of a call of its own, too, it may have to let go of something and stop there. Where
+        // the call is handed a function that nobody has made, the bytecode wants it then.
+        let lacks_one = |calls: &native::Calls| calls.late(0, pc).next().is_some();
+        if inside || self.body.calls().is_some_and(lacks_one) {
             // The frames of the calls it stopped in stay.
-            let (NativeStop::At(pc) | NativeStop::Raised(pc) | NativeStop::Defect(pc)) = stop;
             made = self.go_inside(ctx, pc);
             ctx.within = 0;
         }
         let quick_raised = std::mem::take(&mut self.quick_raised);
         if !matches!(stop, NativeStop::Raised(_)) || quick_raised {
-            let (NativeStop::At(pc) | NativeStop::Raised(pc) | NativeStop::Defect(pc)) = stop;
             self.absorb_ctx(ctx, pc);
         }
         let func = self.m.frames.last().map_or(0, |f| f.func as usize);

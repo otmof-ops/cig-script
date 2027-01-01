@@ -44,6 +44,8 @@ It takes it from the register below the function's own, where the bytecode puts 
 
 **Whoever makes the frames makes the function too,** from the registers of the function around, as the `closure` would have. It lies in each register where the bytecode has it at that point: from behind the instruction that puts it there up to the call. Where native code goes on after that, these registers have null again. A frame that only says where a call is takes the function's number from the call's row, and needs no value of it.
 
+**That holds for the body's own function as well.** Native code can stop right in front of a call that it has in place: a register that the call is about to use still has something from an earlier one, that has to go first, and it can be the last to hold something else. Then there's no frame to make, and the bytecode makes the call. At first the VM asked the rows only where a body had stopped inside of a call, so it called null there. A random program found it, under a profile that lies.
+
 **A variable that only such functions share needs no cell.** A row says that too: it is of no call (`Placed::LATE` alone), and names the `cellnew`. The variable lies in its register as long as native code runs. The VM takes the value out of the cell in front of an entry, and where the body stops it puts it into a new one before it makes a frame or a function. An extra cell is nothing that the bytecode could notice: a register is read and written through the cell that it carries, whoever made that, and a `cellnew` gives it a new one with the same value.
 
 ## What was considered
@@ -57,7 +59,7 @@ It takes it from the register below the function's own, where the bytecode puts 
 - The bodies in plain Rust that the VM's tests run ([0018](0018-a-call-in-place-has-a-frame-when-somebody-looks.md)) have every `call` in place for up to three functions, and ask `which` in front of each, in every comparison those tests make.
 - A row whose function isn't one the bytecode could call there is refused, and so are bytes that are kept free.
 - A profile with five functions at a place, one of them twice, or out of order is refused.
-- Section 6: rows that name no such instruction, or one behind the call, are refused, and a register has its function where the bytecode has it and nowhere else (`a_register_has_a_function_that_nobody_made_up_to_the_call`). A body that leaves the function out, or the cell, is stopped after each number of instructions inside of the calls, and the script says the same and takes as many steps (`a_function_that_nobody_made_is_there_where_the_bytecode_goes_on`, `a_variable_that_nobody_shares_has_a_cell_where_the_bytecode_goes_on`). cig-compile's comparisons do that with machine code.
+- Section 6: rows that name no such instruction, or one behind the call, are refused, and a register has its function where the bytecode has it and nowhere else (`a_register_has_a_function_that_nobody_made_up_to_the_call`). A body that leaves the function out, or the cell, is stopped in front of its calls, and after each number of instructions inside of them, and the script says the same and takes as many steps (`a_function_that_nobody_made_is_there_where_the_bytecode_goes_on`, `a_variable_that_nobody_shares_has_a_cell_where_the_bytecode_goes_on`). cig-compile's comparisons do that with machine code.
 
 ## What would undo it
 

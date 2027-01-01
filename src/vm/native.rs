@@ -2494,6 +2494,8 @@ thread_local! {
     /// How many calls this thread's bodies had in place, and in how many of
     /// them they stopped with the call's frame open.
     pub(crate) static PLACED: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    /// How many times they stopped in front of one ([`Placing::in_front`]).
+    pub(crate) static IN_FRONT: Cell<u64> = const { Cell::new(0) };
     /// The kind of a first argument that the tests' bodies refuse to be called with, as machine
     /// code does that was made for others.
     pub(crate) static REFUSES: Cell<Option<u8>> = const { Cell::new(None) };
@@ -2853,6 +2855,10 @@ pub(crate) struct Placing {
     /// How many instructions of a call in place the body has done when it
     /// stops inside it; `None` to go on to the return.
     pub(crate) stops_after: Option<u32>,
+    /// It stops in front of each call that it has in place, as machine code does that has to let go of
+    /// something there. That's in its own function, and nothing of the call is done but that the
+    /// registers of the one that's called have null.
+    pub(crate) in_front: bool,
     /// A stop inside is a leave on a guess.
     pub(crate) on_a_guess: bool,
     /// The program whose body is entered: a compiler has the functions it
@@ -3036,6 +3042,10 @@ impl Placing {
     ) -> Option<Stop> {
         let calls = entry.calls()?;
         let mut within = self.into(calls, 0, entry.code_index, pc, ctx, host)?;
+        if self.in_front {
+            IN_FRONT.with(|n| n.set(n.get() + 1));
+            return Some(Stop::At(pc));
+        }
         let (mut placed, mut now, mut done) = (1, 0, 0);
         let stop = loop {
             let here = calls.call(within)?;
