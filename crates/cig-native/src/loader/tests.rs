@@ -916,7 +916,7 @@ pub(crate) mod convention {
         fn captured(&mut self, _up: u32) -> *const u64 {
             unreachable!("captured is not asked for")
         }
-        fn step_in(&mut self, _ctx: &mut Context) -> bool {
+        fn step_in(&mut self, _ctx: &mut Context, _pc: u32) -> bool {
             unreachable!("step_in is not asked for")
         }
         fn step_out(&mut self, _ctx: &mut Context) {
@@ -2275,8 +2275,8 @@ pub(crate) mod on_linux {
                 false => core::ptr::null(),
             }
         }
-        fn step_in(&mut self, ctx: &mut Context) -> bool {
-            self.push_calls.push((STEP_IN, ctx.within, 0));
+        fn step_in(&mut self, ctx: &mut Context, pc: u32) -> bool {
+            self.push_calls.push((STEP_IN, ctx.within, pc));
             ctx.within != 0
         }
         fn step_out(&mut self, _ctx: &mut Context) {
@@ -2613,7 +2613,7 @@ pub(crate) mod on_linux {
         fn captured(&mut self, _up: u32) -> *const Held {
             unreachable!("captured is not asked for")
         }
-        fn step_in(&mut self, _ctx: &mut Context) -> bool {
+        fn step_in(&mut self, _ctx: &mut Context, _pc: u32) -> bool {
             unreachable!("step_in is not asked for")
         }
         fn step_out(&mut self, _ctx: &mut Context) {
@@ -3121,7 +3121,8 @@ pub(crate) mod on_linux {
                 };
                 let steps = match offset {
                     104 => vec![(QUICK_IN, within, 3)],
-                    _ => vec![(STEP_IN, within, 0), (STEP_OUT, 0, 0)],
+                    // (At the pc that the helper is asked for.)
+                    _ => vec![(STEP_IN, within, 3), (STEP_OUT, 0, 0)],
                 };
                 if within != 0 {
                     assert_eq!(stop, gives, "{offset}");
@@ -3233,7 +3234,7 @@ pub(crate) mod on_linux {
             fn captured(&mut self, _up: u32) -> *const u32 {
                 unreachable!("captured is not called in this test");
             }
-            fn step_in(&mut self, _ctx: &mut Context) -> bool {
+            fn step_in(&mut self, _ctx: &mut Context, _pc: u32) -> bool {
                 unreachable!("step_in is not called in this test")
             }
             fn step_out(&mut self, _ctx: &mut Context) {

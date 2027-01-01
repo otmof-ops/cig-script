@@ -132,7 +132,10 @@ jobs:
           pinned cigscript cig-script ../cig-src cig
           pinned cigarscript cigar-script ../cigar-src cigar
           built() { (cd "$1" && rustup target add "$target" && shift && cargo build --release --locked --target "$target" "$@"); }
-          (cd ../cig-src && rustup target add "$target" && python3 scripts/build-release.py "$target")
+          # A cig is trained with programs of machine code as well, which a plain cigcompile makes for it.
+          (cd ../cig-compile && cargo build --release --locked --bin cigcompile)
+          compiler="$(cd ../cig-compile && pwd)/target/release/cigcompile"
+          (cd ../cig-src && rustup target add "$target" && CIG_COMPILER="$compiler" python3 scripts/build-release.py "$target")
           (
             cd ../cig-compile && rustup target add "$target"
             if [ "$ARCH" = aarch64 ]; then    # rustc links it at a fixed address; its release doesn't

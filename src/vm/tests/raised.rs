@@ -182,6 +182,7 @@ fn a_guess_in_a_call_in_place_is_none_either_where_that_raises() {
         PLACING.set(Some(Placing {
             calling: None,
             stops_after: raises.map(|at| at as u32),
+            in_front: false,
             on_a_guess: true,
             program: None,
         }));

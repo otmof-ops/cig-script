@@ -258,7 +258,9 @@ impl Config {
         if let Some(v) = self.values.get(key) {
             return v.clone();
         }
-        let env_key = format!("CIG_{}", key.to_ascii_uppercase());
+        // Joined, and no `format!`: every start asks for some, and would read
+        // a page of the texts that all of cig's `format!`s are written from.
+        let env_key = ["CIG_", &key.to_ascii_uppercase()].concat();
         if let Ok(v) = std::env::var(&env_key) {
             return v;
         }

@@ -1353,7 +1353,7 @@ mod tests {
             fn captured(&mut self, _up: u32) -> *const u64 {
                 core::ptr::null()
             }
-            fn step_in(&mut self, _ctx: &mut Context) -> bool {
+            fn step_in(&mut self, _ctx: &mut Context, _pc: u32) -> bool {
                 false
             }
             fn step_out(&mut self, _ctx: &mut Context) {}
