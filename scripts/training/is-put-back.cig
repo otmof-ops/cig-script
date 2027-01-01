@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# For the training of a release (scripts/start_first.py): a run that fails when it has changed a good
+# deal, so that cig puts all of it back. It ends with an error, and nothing of it is left.
+
+stick here = "put-back-by-training"
+pull page(n) { snuff range(0, 400).map(pack(i) => "page ${n}, line ${i}: ${(n * 31 + i * 17) % 1009}").join("\n") }
+
+burn {
+  fs.mkdir("${here}/old")
+  for n in 0..10 { fs.write_text("${here}/page-${n}.txt", page(n)) }
+}
+burn {
+  for n in 0..10 { fs.write_text("${here}/page-${n}.txt", page(n + 1).upper()) }
+  fs.mv("${here}/page-3.txt", "${here}/old/page-3.txt")
+  fs.rm("${here}/page-4.txt")
+  fs.append_text("${here}/page-5.txt", "\nand one more")
+}
+exhale fs.list(here).len()
+assert(fs.exists("${here}/page-4.txt"), "page 4 is gone")

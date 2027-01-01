@@ -35,6 +35,7 @@ import sys
 import tempfile
 import time
 
+import pack_cold
 import pack_names
 import start_first
 
@@ -229,8 +230,9 @@ def train(cig, counts):
         hello.write_text('exhale "hello"\n', encoding="utf-8", newline="\n")
         for _ in range(STARTS):
             counts.of(home, "run", hello)
-        for args in (["--version"], ["--help"], ["run", "--help"], ["fmt", "--check", hello], ["runs"]):
-            counts.of(home, *args)
+        for args in ([*args] for args, _ in start_first.COMMANDS):
+            counts.of(home, *(hello if a is start_first.SCRIPT else a for a in args))
+        counts.of(home, "run", "--help")
     if COMPILER and os.environ.get("CIG_COMPILER_FOR") != "order":
         programs(cig, counts)
     say(f"trained on {ran} scripts, {counts.runs} runs, {counts.programs} of them programs, in {time.time() - start:.0f} s")
@@ -334,6 +336,8 @@ def main():
     if ordered:
         together(cig)
         say(pack_names.pack(cig, ROOT))
+        say(pack_cold.pack(cig))
+        check(cig)
         crashes(cig)
 
 

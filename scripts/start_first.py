@@ -44,6 +44,8 @@ import subprocess
 import sys
 import tempfile
 
+import pack_cold
+
 # In how many pieces of 64 KB the code of a start may lie in the end, that of a compiled program of
 # bench/compute, and the constants that one of them reads. They are 6, 19 and 4. Far above that the
 # linker did not take the order.
@@ -54,7 +56,7 @@ CONSTANT_PIECES = 10
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # What a release is trained on (build-release.py), and what tells which functions runs come to:
-# every script of these folders that changes nothing. What is not run here is compiled for size
+# every script of these folders that changes nothing, and those of OWN, which are there for this. What is not run here is compiled for size
 # and moved out of the way, an arm of the VM's loop too: trained without a loop over floats, cig
 # ran one 15% slower than a plain build. So an instruction, or a kind of value it works on, that
 # no script here has needs one. And a function that none comes to lies somewhere by itself, and
@@ -63,12 +65,26 @@ TRAINING = [
     "bench/compute",
     "bench/micro",
     "docs/research/data/calls/programs",
+    "scripts/training",
     "tests/corpus",
     "tests/scripts",
     "tests/steps",
     "tests/walker",
 ]
+OWN = "scripts/training"
 CHANGES = re.compile(r"\b(burn|shell|fs\.(write|append|mkdir|rm|cp|mv)|net|http|cmd)\b")
+
+# What people ask cig beside that, and how it ends. SCRIPT stands for one.
+SCRIPT = object()
+COMMANDS = [
+    (["--version"], 0),
+    (["check", SCRIPT], 0),
+    (["runs"], 0),
+    (["--help"], 0),
+    (["explain", "E502"], 0),
+    (["unburn", "--last", "1"], 0),
+    (["rum", SCRIPT], 3),
+]
 
 # What a program is given in every other run: arguments, and as many steps as it wants. People do
 # that, and the scripts here ask for neither.
@@ -556,7 +572,7 @@ def training():
         for path in found:
             text = path.read_text(encoding="utf-8")
             code = "\n".join(line for line in text.split("\n") if not line.lstrip().startswith("#"))
-            if not CHANGES.search(code):
+            if folder == OWN or not CHANGES.search(code):
                 yield path, text
     for name, text in (("everyday.cig", EVERYDAY), ("changing.cig", CHANGING)):
         yield pathlib.Path(name), text
@@ -651,8 +667,9 @@ class Starts:
         order += self.of("run", self.script("everyday", EVERYDAY))
         order += self.of("run", self.script("wrong", "exhale [1, 2][5]\n"), code=1)
         order += self.of("run", self.script("no-script", "roll = 3\n"), code=2)
-        for args in (["--version"], ["check", hello], ["runs"], ["--help"]):
-            order += self.of(*args)
+        self.say("run", self.script("changing", CHANGING))
+        for args, code in COMMANDS:
+            order += self.of(*(hello if a is SCRIPT else a for a in args), code=code)
         shutil.rmtree(self.dir / ".cigscript")
         order += self.of("run", hello)
         return list(dict.fromkeys(order))
@@ -808,7 +825,8 @@ def in_front(program, order, objects, places, reads):
     ):
         inside = "".join(f"    {one}\n" for one in inputs)
         script += f"SECTIONS\n{{\n{page}  {output}.start :\n  {{\n{inside}  }}\n}}\nINSERT BEFORE {output};\n"
-    return script
+    # And everything else of the code apart from that, so that it can be packed.
+    return script + pack_cold.for_packing()
 
 
 def runnable(path):
