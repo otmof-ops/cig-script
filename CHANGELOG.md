@@ -33,6 +33,38 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **Functions call each other for less in machine code** (#388, decision 0053). A call hands over
+  what the caller has in registers, and the registers and records of a run lie where they stay
+  until it's over, so nobody asks where they are. cig reserves up to 171 MiB of addresses for
+  that, and no memory for them. Under `ulimit -v` it's 16 MiB, or a 64th of the limit if that is
+  more, and a program that needs all of its limit but for that much may be refused memory now that
+  it got before.
+- **The board can be objected to, and says what it can't read** (#388). `bench/field/objections.toml`
+  has everything that was ever said against it, a cell has a `?` until that's settled, and
+  `field.py again PROGRAM SIDE` measures a cell once more and says whether it agrees. Of energy,
+  which GitHub's machines don't tell, the head of a board says that it's measured privately.
+  (Internal.)
+- **A piece of a text is taken with fewer questions** (#388). `t.slice(i, j)` asked twice what kind of
+  thing it was given and how the text counts its characters. Where both ends are whole numbers and
+  the text is known to be one byte a character, it goes straight there: 170 instructions less of 520
+  for a short piece. Json of Are We Fast Yet, which cuts its input into tokens, takes 0.94 of its
+  cycles.
+- **`[0].repeat(n)` works its count out first** (#388). Machine code can make the list with room for
+  all of it then, and not a list of one that is made again for the others. It holds for a list with
+  one constant in it, where nobody can see which came first. With cig-compile's half a loop that
+  makes rows of a computed length takes 0.79 of its cycles, and Storage of Are We Fast Yet 0.97.
+- **Both engines say the same of where an error was** (#388, decision 0052). In `"x" >> int >> str`
+  it's `int` that fails. A script's first runs, on the tree walker, marked the whole pipe, and later
+  ones, on bytecode, the function. Both mark the function now, where that's all there is to the right
+  of the `>>`. And a line that is too long to be printed (`E514`) is marked at its `exhale`, where the
+  first runs had the value that was the last straw. A random program found it.
+- **The first run on a machine has its machine code sooner** (#388, decision 0015, section 3). Where
+  no compiler is known yet, a run waited until the compiler had hashed its own file to say which one
+  it is, while `cig` hashed the same file beside it. Now the compiler is told which file was
+  started, and says so if it's that one: 2 ms and not 13. It's asked for the code right then, and
+  `cig`'s own hash goes on beside that. First runs that last until their machine code comes take
+  0.76 of the time on x86-64 and 0.85 on aarch64, and shorter ones 0.92 and 0.99. This needs a
+  `cig-cherry` that takes `--versions --file`; an older one is asked as before.
 - **`m[k] = v` finds its key as a read does** (#388, decision 0034). Where the script had worked the
   key out and the map had it already, the store looked for it in the tree of shapes each time. Now
   the keys of such maps are put side by side at the first store, and the interpreter's fast loop
