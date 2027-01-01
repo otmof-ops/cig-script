@@ -786,7 +786,7 @@ fn walked(shape: u32, way: Way) {
 #[inline(always)]
 fn way_from(from: Block, to: Block, known: u16) -> Way {
     const _: () = assert!(LEAF < CLOSED && CLOSED < WRITTEN && WRITTEN == LEADS);
-    if let Some(way) = as_the_last_one(from.shape()) {
+    if let Some(way) = as_the_last_one(if knobs().walks { NONE } else { from.shape() }) {
         return way;
     }
     let way = walk(from, to, known);
@@ -909,8 +909,7 @@ pub(super) fn may_change(state: &Cell<u16>) {
 // ----- the list -------------------------------------------------------------------------
 
 /// The young are looked at when so many have come since the last look, or fewer that have much
-/// ([`MUCH`]).
-const YOUNG: usize = 4000;
+/// ([`knobs().much`]).
 
 /// One of them is weighed for so many that come, or for fewer where those before had much
 /// ([`Rings::peeks`]). (Things that take turns do it by twos, by nines and so on, and not by so many.)
@@ -927,7 +926,34 @@ const DOUBLED: u32 = 6;
 /// so much was taken for long lists, however few of them there are: one ring can have a list of a
 /// million numbers in it. And all are when twice as much came as the last look at all of them left,
 /// or as this.
-const MUCH: usize = 32 << 20;
+struct Knobs {
+    never: bool,
+    keep: bool,
+    much: usize,
+    young: usize,
+    walks: bool,
+    search: bool,
+    says: bool,
+}
+fn rss() -> usize {
+    let all = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
+    all.split(' ').nth(1).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0) / 256
+}
+fn knobs() -> &'static Knobs {
+    static ARE: std::sync::OnceLock<Knobs> = std::sync::OnceLock::new();
+    ARE.get_or_init(|| {
+        let n = |name: &str, or: usize| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(or);
+        Knobs {
+            never: std::env::var_os("RINGS_NEVER").is_some(),
+            keep: std::env::var_os("RINGS_KEEP").is_some(),
+            much: n("RINGS_MUCH", 32) << 20,
+            young: n("RINGS_YOUNG", 4000),
+            walks: n("RINGS_WALKS", 0) == 1,
+            search: n("RINGS_SEARCH", 1) == 1,
+            says: std::env::var_os("RINGS_SAY").is_some(),
+        }
+    })
+}
 
 /// So many steps of a run pay for one value that a look by the clock goes through. That's some
 /// twenty times what it takes.
@@ -1042,7 +1068,7 @@ pub(super) fn stays(at: At<AList>) -> bool {
             debug_assert!(false, "something goes in the middle of a look");
             return true;
         };
-        let stays = !rings.strikes_out(at);
+        let stays = !(knobs().search && rings.strikes_out(at));
         rings.shells += usize::from(stays);
         stays
     });
@@ -1171,13 +1197,13 @@ impl Rings {
         self.young.push(block);
         self.all += 1;
         if self.heavy_at == 0 {
-            self.heavy_at = taken().wrapping_add(MUCH);
+            self.heavy_at = taken().wrapping_add(knobs().much);
         }
         #[cfg(test)]
         if crate::holds::is_off() {
             return false;
         }
-        let is_time = self.young.len() - self.seen >= self.peek_at.min(young()) || self.is_heavy();
+        let is_time = !knobs().never && (self.young.len() - self.seen >= self.peek_at.min(young()) || self.is_heavy());
         self.waits = is_time && self.on_the_way;
         is_time && !self.on_the_way
     }
@@ -1203,11 +1229,14 @@ impl Rings {
         bytes = bytes.saturating_add(like_it.saturating_mul(some.len() as u64));
         self.peeked = Weighed { many: upto, bytes };
         let each = bytes / (upto as u64).max(1);
-        let room = (MUCH as u64).saturating_sub(bytes) / each.max(1);
+        if knobs().says {
+            eprintln!("peek {new} from {many}: {each} each, {bytes}");
+        }
+        let room = (knobs().much as u64).saturating_sub(bytes) / each.max(1);
         // (And not after each single one when that's near.)
         let least = BETWEEN.min(1 + new / 8);
         self.peek_at = new + (room as usize).clamp(least, BETWEEN);
-        new >= young() || bytes >= MUCH as u64
+        new >= young() || bytes >= knobs().much as u64
     }
 
     #[inline(always)]
@@ -1225,7 +1254,7 @@ impl Rings {
         }
         let more = there.saturating_sub(self.left.many) as u64;
         let each = self.came.bytes / (self.came.many as u64).max(1);
-        more.saturating_mul(each) >= 2 * self.left.bytes.max(MUCH as u64)
+        more.saturating_mul(each) >= 2 * self.left.bytes.max(knobs().much as u64)
     }
 
     /// Looks at the young or passes them on, and at all of them if that's due. If `at` is known, that
@@ -1240,11 +1269,11 @@ impl Rings {
         }
         self.closes_up();
         let new = self.young.len() - self.seen;
-        if new < young() / 2 && self.peeked.bytes < MUCH as u64 && !is_heavy {
+        if new < young() / 2 && self.peeked.bytes < knobs().much as u64 && !is_heavy {
             // Most of them went by themselves.
             return gone;
         }
-        let is_much = is_heavy || self.peeked.bytes >= MUCH as u64;
+        let is_much = is_heavy || self.peeked.bytes >= knobs().much as u64;
         let each = match self.skips > 0 && !is_much {
             true => {
                 self.skips -= 1;
@@ -1255,6 +1284,9 @@ impl Rings {
             false => self.looks_at_the_young(at, is_heavy, &mut gone),
         };
         self.none_is_weighed();
+        if knobs().says {
+            eprintln!("  came {new}: {each} each");
+        }
         self.came.many += new;
         self.came.bytes = self.came.bytes.saturating_add(new as u64 * each);
         if self.are_many() {
@@ -1282,7 +1314,7 @@ impl Rings {
             self.room.marks::<false>(at, most);
         }
         // As many values as there's room for in the memory that they may have. To make them took longer.
-        let least = if is_heavy { MUCH as u64 } else { 0 };
+        let least = if is_heavy { knobs().much as u64 } else { 0 };
         let may_have = self.peeked.bytes.max(least) / size_of::<Value>() as u64;
         let most = most.max(may_have as usize);
         let looked = self.room.look::<false>(&mut list, self.seen, most, gone);
@@ -1290,7 +1322,7 @@ impl Rings {
         self.old.extend(list.drain(..looked.seen));
         self.seen = list.len();
         self.young = list;
-        self.heavy_at = taken().wrapping_add(MUCH);
+        self.heavy_at = taken().wrapping_add(knobs().much);
         // What dies soon can still lie in a register that nobody has written over. So a look in vain
         // is one that saw some for the second time.
         if (gone.blocks.len() - before) * ONE_OF >= looked.into {
@@ -1355,6 +1387,9 @@ pub(crate) fn look_at_all() -> usize {
 
 /// The same, going through no more than `most` values.
 fn look_at(most: usize) -> usize {
+    if knobs().never {
+        return 0;
+    }
     #[cfg(test)]
     if crate::holds::is_off() {
         return 0;
@@ -1410,7 +1445,7 @@ fn young() -> usize {
     if let Some((young, _)) = tests::LENGTHS.get() {
         return young;
     }
-    YOUNG
+    knobs().young
 }
 
 // ----- a look ---------------------------------------------------------------------------
@@ -1723,6 +1758,9 @@ impl Room {
             many: 0,
             bytes: self.scale.bytes,
         };
+        if knobs().says {
+            eprintln!("look {} {} seen {seen} most {most} taken {} rss {} MB", if ALL { "ALL" } else { "young" }, list.len(), taken(), rss());
+        }
         (self.left, self.is_over) = (most, false);
         let (mut there, mut shells, mut ours) = (0, 0, 0);
         for n in 0..list.len() {
@@ -1814,13 +1852,21 @@ impl Room {
         if stay < ours {
             let is_gone = |block: &Block| block.busy() == OURS;
             for block in found.iter().filter(|block| is_gone(block)) {
-                gone.takes::<ALL>(*block);
+                if knobs().keep {
+                    block.has_busy(0);
+                } else {
+                    gone.takes::<ALL>(*block);
+                }
             }
             let (mut n, mut before) = (0, 0);
             list.retain(|block| {
                 let stays = !is_gone(block);
                 if !stays {
-                    gone.takes::<ALL>(*block);
+                    if knobs().keep {
+                        block.has_busy(0);
+                    } else {
+                        gone.takes::<ALL>(*block);
+                    }
                 }
                 before += usize::from(stays && n < seen);
                 n += 1;
