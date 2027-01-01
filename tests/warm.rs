@@ -288,8 +288,18 @@ impl Place {
         )
     }
 
-    /// The lines of a log in this place.
+    /// The lines of a log in this place. Which file a compiler is told that it was started
+    /// from is left out: it's another each time.
     fn lines(&self, log: &str) -> Vec<String> {
+        let whole = self.whole_lines(log);
+        let named = |line: String| match line.starts_with("--versions --file ") {
+            true => "--versions".to_string(),
+            false => line,
+        };
+        whole.into_iter().map(named).collect()
+    }
+
+    fn whole_lines(&self, log: &str) -> Vec<String> {
         fs::read_to_string(self.at(log))
             .unwrap_or_default()
             .lines()
@@ -3063,7 +3073,9 @@ fn a_run_that_ends_while_the_process_is_at_its_end_asks_once_more_behind_it() {
 /// comes behind it finds the verdict.
 #[test]
 fn two_runs_at_once_ask_once_more_between_them() {
-    let source = later_until_it_began("");
+    // Each goes on when both have asked. A busy machine had the first at its end before the second
+    // had begun, and that one found nothing that it would have to ask for.
+    let source = later_until_it_began("").replace("\"began\"", "\"both-asked\"");
     let place = Place::new(&source);
     place.stand_in_that_is_held(&source);
     let start = || {
@@ -3071,7 +3083,10 @@ fn two_runs_at_once_ask_once_more_between_them() {
         let run = run.stdout(Stdio::piped()).stderr(Stdio::piped());
         run.spawn().expect("cig starts")
     };
-    for run in [start(), start()] {
+    let both = [start(), start()];
+    place.after(2, 0);
+    fs::write(place.at("both-asked"), "").expect("lets both go on");
+    for run in both {
         let out = run.wait_with_output().expect("cig ends");
         assert_eq!(text(&out.stdout), LATER_SAYS, "{}", text(&out.stderr));
     }
@@ -3283,6 +3298,29 @@ fn a_compiler_that_takes_threads_is_told_how_many_processors_are_free() {
     place.stand_in(&print(&says), &place.answer(&stopping(LONG)));
     place.run_of("s.cig", LONG_SAYS, &[("CIG_WARM", "wait")]);
     assert_eq!(place.started().iter().filter(with).count(), 0);
+}
+
+#[test]
+fn a_compiler_is_told_which_file_was_started_and_one_that_does_not_take_that_is_asked_without() {
+    let place = Place::new(HOT);
+    place.good_stand_in(&stopping(HOT));
+    place.settle();
+    place.run();
+    let exe = place.own_bin().join("cig-cherry");
+    let mark = cigscript::burn::nativecache::Mark::of(&exe).expect("a file");
+    let told = format!("--versions --file {}", mark.written());
+    assert_eq!(place.whole_lines("started")[0], told);
+    assert_eq!(place.ended(), ["Kept"]);
+    // One from before that refuses the line, and is asked again.
+    let place = Place::new(HOT);
+    let says = format!("[ $# -gt 1 ] && exit 2\n{}", print(&versions(true)));
+    place.stand_in(&says, &place.answer(&stopping(HOT)));
+    place.settle();
+    place.run();
+    let started = place.whole_lines("started");
+    assert!(started[0].starts_with("--versions --file "), "{started:?}");
+    assert_eq!(started[1], "--versions", "{started:?}");
+    assert_eq!(place.ended(), ["Kept"]);
 }
 
 /// Two million calls of a function that does next to nothing.

@@ -34,21 +34,6 @@ import start_first
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-# What it is trained on: every script of these folders that changes nothing. What is
-# not run here is compiled for size and moved out of the way, an arm of the VM's loop
-# too: trained without a loop over floats, cig ran one 15% slower than a plain build.
-# So an instruction, or a kind of value it works on, that no script here has needs one.
-TRAINING = [
-    "bench/compute",
-    "bench/micro",
-    "docs/research/data/calls/programs",
-    "tests/corpus",
-    "tests/scripts",
-    "tests/steps",
-    "tests/walker",
-]
-CHANGES = re.compile(r"\b(burn|shell|fs\.(write|append|mkdir|rm|cp|mv)|net|http|cmd)\b")
-
 # The machines a script runs on beside the one a run picks (`CIG_COUNT_ON`, src/vm/mod.rs).
 MACHINES = ["bodied", "late", "late-plain"]
 STARTS = 60
@@ -63,6 +48,11 @@ UNTRAINED = (
     "|2vm5again.*6Bodied"
 )
 
+
+# A cigcompile that makes programs for this very cig (its interface, its bytecode), where there is
+# one. Then what only native code calls is trained too, but for what reads the tin's own.
+COMPILER = os.environ.get("CIG_COMPILER")
+UNTRAINED_BY_PROGRAMS = "11nativecache"
 
 # Targets rustc links at a fixed address, though their code may lie anywhere:
 # scripts/static-pie.sh links these (decision 0026). Try each without it when
@@ -119,6 +109,8 @@ def build(target, folder, flags, ordered=False):
         env.setdefault("CIG_STATIC_PIE_CC", env.get(name, "cc"))
         env[name] = str(ROOT / "scripts" / "static-pie.sh")
     if ordered:
+        if COMPILER:
+            env["START_FIRST_COMPILER"] = COMPILER
         env["START_FIRST_CC"] = env.get(name, "cc")
         env[name] = str(ROOT / "scripts" / "start_first.py")
     start = time.time()
@@ -167,19 +159,6 @@ class Home:
             return None
 
 
-def scripts():
-    """The training set: each script with its text."""
-    for folder in TRAINING:
-        found = sorted((ROOT / folder).glob("*.cig"))
-        if not found:
-            fail(f"{folder} has no script: say in this file where they are now")
-        for path in found:
-            text = path.read_text(encoding="utf-8")
-            code = "\n".join(line for line in text.split("\n") if not line.lstrip().startswith("#"))
-            if not CHANGES.search(code):
-                yield path, text
-
-
 class Counts:
     """What the training counted: a file for each run, gathered into one profile.
 
@@ -195,7 +174,7 @@ class Counts:
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(parents=True)
         self.tool, self.folder, self.whole = tool, folder, folder / "whole.profdata"
-        self.runs, self.files = 0, []
+        self.runs, self.files, self.programs = 0, [], 0
 
     def of(self, home, *args, **env):
         """One run of the counting cig in `home`: it comes to an end, and leaves its counts."""
@@ -229,14 +208,15 @@ class Counts:
         """What cig is built from: the counts, but for what the training cannot reach."""
         self.gather()
         profile = self.folder / "cig.profdata"
-        subprocess.run([self.tool, "merge", f"--no-function={UNTRAINED}", "-o", profile, self.whole], check=True)
+        never = UNTRAINED_BY_PROGRAMS if self.programs else UNTRAINED
+        subprocess.run([self.tool, "merge", f"--no-function={never}", "-o", profile, self.whole], check=True)
         return profile
 
 
 def train(cig, counts):
     start, ran = time.time(), 0
     with Home(cig) as home:
-        for path, text in scripts():
+        for path, text in start_first.training():
             script = pathlib.Path(home.dir, path.name)
             script.write_text(text, encoding="utf-8", newline="\n")
             # The second is from the module the first kept.
@@ -253,7 +233,25 @@ def train(cig, counts):
             counts.of(home, "run", hello)
         for args in (["--version"], ["--help"], ["run", "--help"], ["fmt", "--check", hello], ["runs"]):
             counts.of(home, *args)
-    say(f"trained on {ran} scripts, {counts.runs} runs, in {time.time() - start:.0f} s")
+    if COMPILER and os.environ.get("CIG_COMPILER_FOR") != "order":
+        programs(cig, counts)
+    say(f"trained on {ran} scripts, {counts.runs} runs, {counts.programs} of them programs, in {time.time() - start:.0f} s")
+
+
+def programs(cig, counts):
+    """Scripts as programs of machine code, over the cig that counts. One that the compiler doesn't take is left out."""
+    with Home(cig) as home:
+        made = pathlib.Path(home.dir, "made")
+        for path, _ in start_first.training():
+            args = [COMPILER, "build", str(path), "-o", str(made), "--runtime", home.cig]
+            if subprocess.run(args, cwd=home.dir, env=home.env, capture_output=True, timeout=300).returncode:
+                continue
+            with Home(made) as alone:
+                for _ in range(2):
+                    counts.of(alone)
+                    counts.programs += 1
+    if counts.programs < 100:
+        fail(f"{counts.programs} runs of programs: {COMPILER} makes none for this cig")
 
 
 def check(cig):
