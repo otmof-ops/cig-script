@@ -118,7 +118,7 @@ impl Kept {
 fn address_of_large(v: &Value) -> Option<usize> {
     match v {
         Value::Str(text) if text.len() >= LONG => Some(text.as_ptr() as usize),
-        Value::List(list) if list.borrow().len() >= LARGE => Some(List::address(list)),
+        Value::List(list) if list.len() >= LARGE => Some(List::address(list)),
         Value::Map(map) if map.borrow().len() >= LARGE => Some(Map::address(map)),
         _ => None,
     }
@@ -143,7 +143,7 @@ fn read_into(v: &Value, state: &RandomState, into: &mut impl Hasher, depth: usiz
         Value::Float(f) => number_into(f.get(), into),
         Value::Str(s) => s.hash(into),
         Value::List(list) => {
-            let list = list.borrow();
+            let list = list.items();
             into.write_u8(4);
             into.write_usize(list.len());
             if depth < DEEP {

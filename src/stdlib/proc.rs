@@ -189,7 +189,7 @@ impl Options {
                 ("cwd", Value::Str(p)) => o.cwd = Some(PathBuf::from(p.to_string())),
                 ("touches", Value::Str(g)) => o.touches = vec![g.to_string()],
                 ("touches", Value::List(l)) => {
-                    for item in l.borrow().iter() {
+                    for item in l.items().iter() {
                         match item {
                             Value::Str(g) => o.touches.push(g.to_string()),
                             other => {
@@ -209,7 +209,7 @@ impl Options {
                 ("box", v) => o.boxed = v.truthy(),
                 ("touches_sealed", Value::Str(g)) => o.touches_sealed = vec![g.to_string()],
                 ("touches_sealed", Value::List(l)) => {
-                    for item in l.borrow().iter() {
+                    for item in l.items().iter() {
                         match item {
                             Value::Str(g) => o.touches_sealed.push(g.to_string()),
                             other => {
@@ -224,7 +224,7 @@ impl Options {
                 }
                 ("skip", Value::Str(g)) => o.skip = vec![g.to_string()],
                 ("skip", Value::List(l)) => {
-                    for item in l.borrow().iter() {
+                    for item in l.items().iter() {
                         match item {
                             Value::Str(g) => o.skip.push(g.to_string()),
                             other => {
@@ -250,7 +250,7 @@ impl Options {
                 ("ok", Value::Int(n)) => ok_given = Some(Some(vec![*n])),
                 ("ok", Value::List(l)) => {
                     let mut codes = Vec::new();
-                    for item in l.borrow().iter() {
+                    for item in l.items().iter() {
                         match item {
                             Value::Int(n) => codes.push(*n),
                             other => {
@@ -289,7 +289,7 @@ impl Options {
                 ("stream", v) => o.stream = v.truthy(),
                 ("reads", Value::List(items)) => {
                     let mut paths = Vec::new();
-                    for item in items.borrow().iter() {
+                    for item in items.items().iter() {
                         match item {
                             Value::Str(p) => paths.push(p.to_string()),
                             other => {
@@ -306,7 +306,7 @@ impl Options {
                 }
                 ("reads", v) => o.reads = v.truthy(),
                 ("env_reads", Value::List(items)) => {
-                    for item in items.borrow().iter() {
+                    for item in items.items().iter() {
                         match item {
                             Value::Str(n) if !n.is_empty() && !n.contains('=') => {
                                 o.env_reads.push(n.to_string())
@@ -1230,7 +1230,7 @@ fn parse_box_spec(
                 }
             }
             ("allow_hosts", Value::List(l)) => {
-                for item in l.borrow().iter() {
+                for item in l.items().iter() {
                     match item {
                         Value::Str(h) => spec.allow_hosts.push(h.to_string()),
                         other => {
@@ -1291,7 +1291,7 @@ fn parse_box_spec(
                 }
             }
             ("expect", Value::List(l)) => {
-                for item in l.borrow().iter() {
+                for item in l.items().iter() {
                     match item {
                         Value::Str(g) => spec.expect.push(g.to_string()),
                         other => {
@@ -1332,7 +1332,7 @@ fn parse_box_spec(
                     .at(s));
                 }
                 #[cfg(target_os = "linux")]
-                for item in l.borrow().iter() {
+                for item in l.items().iter() {
                     match item {
                         Value::Str(p) => spec.decoys.push(p.to_string()),
                         other => {
@@ -3182,7 +3182,7 @@ fn home_globs_of(a: &[Value], name: &str, s: Span) -> Result<Vec<String>, Diagno
     for (k, v) in opts.borrow().iter() {
         match (&**k, v) {
             ("home", Value::List(l)) => {
-                for item in l.borrow().iter() {
+                for item in l.items().iter() {
                     match item {
                         Value::Str(g) => {
                             let g = g.to_string();
@@ -3600,7 +3600,7 @@ fn pipe(i: &mut Interp, a: &[Value], s: Span) -> Result<Value, Diagnostic> {
     let stages: Vec<(String, Vec<String>)> = match a.first() {
         Some(Value::List(l)) => {
             let mut out = Vec::new();
-            for (n, stage) in l.borrow().iter().enumerate() {
+            for (n, stage) in l.items().iter().enumerate() {
                 let words: Vec<String> = match stage {
                     Value::List(w) => super::each_said(w, s)?,
                     Value::Str(one) => vec![one.to_string()],

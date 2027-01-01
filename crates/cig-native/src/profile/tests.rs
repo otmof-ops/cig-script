@@ -39,7 +39,7 @@ fn maker() -> [u8; 32] {
 /// `maker`.
 fn header_by(functions: u32, maker: [u8; 32]) -> Vec<u8> {
     let mut b = b"cigprof\0".to_vec();
-    b.extend([4, 0]);
+    b.extend([5, 0]);
     b.extend([0, 0]);
     b.extend(module());
     b.extend(QUANTUM.to_le_bytes());
@@ -76,7 +76,16 @@ fn operands(pc: u32, left: u16, right: u16) -> Vec<u8> {
     let mut b = site(pc, 1);
     b.extend(left.to_le_bytes());
     b.extend(right.to_le_bytes());
+    // Nothing of how a list lay.
+    b.push(0);
     b
+}
+
+/// `record`, of operands or of a method, which says of its lists that they lay as `lists`.
+fn lay(mut record: Vec<u8>, lists: u8) -> Vec<u8> {
+    let last = record.last_mut().unwrap();
+    *last = lists;
+    record
 }
 
 fn shape(keys: &[&str]) -> Vec<u8> {
@@ -107,6 +116,7 @@ fn call(pc: u32, callees: &[u32], more: u8) -> Vec<u8> {
 fn method(pc: u32, receiver: u16) -> Vec<u8> {
     let mut b = site(pc, 4);
     b.extend(receiver.to_le_bytes());
+    b.push(0);
     b
 }
 
@@ -222,8 +232,9 @@ fn small() -> Profile {
                 Site {
                     pc: 0x0102_0304,
                     seen: Seen::Operands {
-                        left: TagSet::INT,
+                        left: TagSet::INT.join(TagSet::LIST),
                         right: TagSet::FLOAT.join(TagSet::STR),
+                        lists: Lists::FLOATS.join(Lists::BOOLS),
                     },
                 },
                 field_site(0x0102_0305, &[&["x"], &["x", "é"]], true),
@@ -232,6 +243,7 @@ fn small() -> Profile {
                     pc: 0x0102_0307,
                     seen: Seen::Method {
                         receiver: TagSet::LIST.join(TagSet::CHAIN),
+                        lists: Lists::VALUES.join(Lists::INTS),
                     },
                 },
             ],
@@ -258,10 +270,10 @@ fn small() -> Profile {
 /// [`small`]'s bytes, a line a field: its offset, its length, and the
 /// bytes that lie there. Written by hand from the module's comment.
 fn small_table() -> Vec<(usize, usize, Vec<u8>)> {
-    let table: [(usize, usize, &[u8]); 59] = [
+    let table: [(usize, usize, &[u8]); 61] = [
         // The header.
         (0, 8, b"cigprof\0"),
-        (8, 2, &[4, 0]),
+        (8, 2, &[5, 0]),
         (10, 2, &[0, 0]),
         (12, 32, &module()),
         (44, 4, &[0x14, 0x13, 0x12, 0x11]),
@@ -277,63 +289,67 @@ fn small_table() -> Vec<(usize, usize, Vec<u8>)> {
         (132, 1, &[5]),
         (133, 1, &[0b10_1111]),
         (134, 4, &[9, 0, 0, 0]),
-        // Operands: {int} is bit 2, {float, string} bits 3 and 4.
+        // Operands: {int, list} is bits 2 and 5, {float, string} bits 3 and 4, and lists of floats
+        // and of bools bits 2 and 3 of a byte.
         (138, 4, &[0x04, 0x03, 0x02, 0x01]),
         (142, 1, &[1]),
-        (143, 2, &[0x04, 0x00]),
+        (143, 2, &[0x24, 0x00]),
         (145, 2, &[0x18, 0x00]),
+        (147, 1, &[0b1100]),
         // A loop at the same pc, after its site: 512 samples or more.
-        (147, 4, &[0x04, 0x03, 0x02, 0x01]),
-        (151, 1, &[5]),
-        (152, 1, &[9]),
+        (148, 4, &[0x04, 0x03, 0x02, 0x01]),
+        (152, 1, &[5]),
+        (153, 1, &[9]),
         // A field: two shapes and the mark. The shape that is the start
         // of the other comes first; "é" is two bytes.
-        (153, 4, &[0x05, 0x03, 0x02, 0x01]),
-        (157, 1, &[2]),
+        (154, 4, &[0x05, 0x03, 0x02, 0x01]),
         (158, 1, &[2]),
-        (159, 1, &[1]),
-        (160, 2, &[1, 0]),
-        (162, 2, &[1, 0]),
-        (164, 1, b"x"),
-        (165, 2, &[2, 0]),
-        (167, 2, &[1, 0]),
-        (169, 1, b"x"),
-        (170, 2, &[2, 0]),
-        (172, 2, &[0xC3, 0xA9]),
+        (159, 1, &[2]),
+        (160, 1, &[1]),
+        (161, 2, &[1, 0]),
+        (163, 2, &[1, 0]),
+        (165, 1, b"x"),
+        (166, 2, &[2, 0]),
+        (168, 2, &[1, 0]),
+        (170, 1, b"x"),
+        (171, 2, &[2, 0]),
+        (173, 2, &[0xC3, 0xA9]),
         // A call: one callee, no mark.
-        (174, 4, &[0x06, 0x03, 0x02, 0x01]),
-        (178, 1, &[3]),
-        (179, 1, &[1]),
-        (180, 1, &[0]),
-        (181, 4, &[0x44, 0x43, 0x42, 0x41]),
+        (175, 4, &[0x06, 0x03, 0x02, 0x01]),
+        (179, 1, &[3]),
+        (180, 1, &[1]),
+        (181, 1, &[0]),
+        (182, 4, &[0x44, 0x43, 0x42, 0x41]),
         // The leaves at the same pc: 254 windows of them.
-        (185, 4, &[0x06, 0x03, 0x02, 0x01]),
-        (189, 1, &[6]),
-        (190, 1, &[0xFE]),
-        // A method call: {list, chain} is bits 5 and 10.
-        (191, 4, &[0x07, 0x03, 0x02, 0x01]),
-        (195, 1, &[4]),
-        (196, 2, &[0x20, 0x04]),
+        (186, 4, &[0x06, 0x03, 0x02, 0x01]),
+        (190, 1, &[6]),
+        (191, 1, &[0xFE]),
+        // A method call: {list, chain} is bits 5 and 10, and lists of values and of ints bits 0
+        // and 1.
+        (192, 4, &[0x07, 0x03, 0x02, 0x01]),
+        (196, 1, &[4]),
+        (197, 2, &[0x20, 0x04]),
+        (199, 1, &[0b0011]),
         // A closed point at the same pc: its pc and its kind.
-        (198, 4, &[0x07, 0x03, 0x02, 0x01]),
-        (202, 1, &[7]),
+        (200, 4, &[0x07, 0x03, 0x02, 0x01]),
+        (204, 1, &[7]),
         // A loop at a pc with no site: the highest bucket.
-        (203, 4, &[0x08, 0x03, 0x02, 0x01]),
-        (207, 1, &[5]),
-        (208, 1, &[31]),
+        (205, 4, &[0x08, 0x03, 0x02, 0x01]),
+        (209, 1, &[5]),
+        (210, 1, &[31]),
         // A closed point at a pc with no site.
-        (209, 4, &[0x09, 0x03, 0x02, 0x01]),
-        (213, 1, &[7]),
+        (211, 4, &[0x09, 0x03, 0x02, 0x01]),
+        (215, 1, &[7]),
         // The second function: reached, no state, one record.
-        (214, 4, &[0x0E, 0x0C, 0x0B, 0x0A]),
-        (218, 1, &[0xFF]),
-        (219, 1, &[0]),
-        (220, 4, &[1, 0, 0, 0]),
+        (216, 4, &[0x0E, 0x0C, 0x0B, 0x0A]),
+        (220, 1, &[0xFF]),
+        (221, 1, &[0]),
+        (222, 4, &[1, 0, 0, 0]),
         // A call that saw no function of the program, and the mark.
-        (224, 4, &[0, 0, 0, 0]),
-        (228, 1, &[3]),
-        (229, 1, &[0]),
-        (230, 1, &[1]),
+        (226, 4, &[0, 0, 0, 0]),
+        (230, 1, &[3]),
+        (231, 1, &[0]),
+        (232, 1, &[1]),
     ];
     table
         .into_iter()
@@ -341,7 +357,7 @@ fn small_table() -> Vec<(usize, usize, Vec<u8>)> {
         .collect()
 }
 
-/// [`small`]'s 231 bytes, from the table.
+/// [`small`]'s 233 bytes, from the table.
 fn small_bytes() -> Vec<u8> {
     small_table()
         .into_iter()
@@ -390,6 +406,7 @@ fn edge() -> Profile {
                         seen: Seen::Operands {
                             left: TagSet::ALL,
                             right: TagSet::NONE,
+                            lists: Lists::NONE,
                         },
                     },
                     field_site(1, &[&[&long, "x"], &[&wide]], true),
@@ -398,6 +415,7 @@ fn edge() -> Profile {
                         pc: u32::MAX,
                         seen: Seen::Method {
                             receiver: TagSet::ALL,
+                            lists: Lists::NONE,
                         },
                     },
                 ],
@@ -444,6 +462,7 @@ fn small_again() -> Profile {
                     pc: 0,
                     seen: Seen::Method {
                         receiver: TagSet::STR,
+                        lists: Lists::NONE,
                     },
                 }],
             ),
@@ -457,6 +476,7 @@ fn small_again() -> Profile {
                         seen: Seen::Operands {
                             left: TagSet::FLOAT,
                             right: TagSet::INT,
+                            lists: Lists::NONE,
                         },
                     },
                     field_site(0x0102_0305, &[&["y"]], false),
@@ -468,6 +488,7 @@ fn small_again() -> Profile {
                         pc: 0x0102_0307,
                         seen: Seen::Method {
                             receiver: TagSet::MAP,
+                            lists: Lists::NONE,
                         },
                     },
                 ],
@@ -633,6 +654,7 @@ impl Rng {
                         left
                     },
                     right,
+                    lists: Lists::NONE,
                 }
             }
             2 => {
@@ -661,6 +683,7 @@ impl Rng {
             }
             _ => Seen::Method {
                 receiver: self.seen_set(),
+                lists: Lists::NONE,
             },
         }
     }
@@ -755,7 +778,7 @@ impl Rng {
 #[test]
 fn the_constants_are_the_layout() {
     assert_eq!(&MAGIC, b"cigprof\0");
-    assert_eq!(FORMAT, 4);
+    assert_eq!(FORMAT, 5);
     assert_eq!((HEADER_LEN, MAX_KEY, MAX_SHAPES), (128, 4096, 2));
     assert_eq!((Bucket::MOST, LOST_MOST, LEFT_WINDOW), (31, 3, 64));
     assert_eq!(TRIES_MOST, 3);
@@ -791,9 +814,9 @@ fn a_small_profile_is_the_bytes_of_the_table() {
         assert_eq!(&bytes[at..at + len], want, "the field at {at}");
         next = at + len;
     }
-    assert_eq!(next, 231);
-    assert_eq!(bytes.len(), 231);
-    assert_eq!(small().encoded_len(), 231);
+    assert_eq!(next, 233);
+    assert_eq!(bytes.len(), 233);
+    assert_eq!(small().encoded_len(), 233);
     assert_eq!(Profile::from_bytes(&bytes), Ok(small()));
     assert_eq!(Profile::from_bytes(&small_bytes()), Ok(small()));
 }
@@ -805,12 +828,12 @@ fn the_parts_written_by_hand_are_the_writers() {
     let by_hand = [
         header_by(2, maker()),
         function(0x0A0B_0C0D, 5, 0b10_1111, 9),
-        operands(0x0102_0304, 0x0004, 0x0018),
+        lay(operands(0x0102_0304, 0x0024, 0x0018), 0b1100),
         loop_at(0x0102_0304, 9),
         field(0x0102_0305, 1, &[&["x"], &["x", "é"]]),
         call(0x0102_0306, &[0x4142_4344], 0),
         left_at(0x0102_0306, 0xFE),
-        method(0x0102_0307, 0x0420),
+        lay(method(0x0102_0307, 0x0420), 0b0011),
         closed_at(0x0102_0307),
         loop_at(0x0102_0308, 31),
         closed_at(0x0102_0309),
@@ -911,6 +934,7 @@ fn every_kind_every_bucket_and_every_state_read_back() {
                         seen: Seen::Operands {
                             left: TagSet::of((index % 11) as u8).unwrap(),
                             right: TagSet::NONE,
+                            lists: Lists::NONE,
                         },
                     },
                     field_site(1, &[&[]], false),
@@ -922,6 +946,7 @@ fn every_kind_every_bucket_and_every_state_read_back() {
                         pc: 6,
                         seen: Seen::Method {
                             receiver: TagSet::ALL,
+                            lists: Lists::NONE,
                         },
                     },
                 ],
@@ -1044,6 +1069,7 @@ fn a_pcs_records_lie_by_kind_and_stand_beside_its_site_or_alone() {
             Seen::Operands {
                 left: TagSet::INT,
                 right: TagSet::INT,
+                lists: Lists::NONE,
             },
         ),
         (field(9, 1, &[]), field_seen(&[], true)),
@@ -1052,6 +1078,7 @@ fn a_pcs_records_lie_by_kind_and_stand_beside_its_site_or_alone() {
             method(9, 4),
             Seen::Method {
                 receiver: TagSet::INT,
+                lists: Lists::NONE,
             },
         ),
     ];
@@ -1158,11 +1185,15 @@ fn every_set_reads_back_as_its_own_bits() {
                     seen: Seen::Operands {
                         left: set,
                         right: other,
+                        lists: Lists::NONE,
                     },
                 },
                 Site {
                     pc: 1,
-                    seen: Seen::Method { receiver },
+                    seen: Seen::Method {
+                        receiver,
+                        lists: Lists::NONE,
+                    },
                 },
             ],
         )]);
@@ -1289,13 +1320,13 @@ fn the_fuzz_seeds_are_what_the_writer_writes() {
         assert_eq!(file, bytes, "{name}");
     }
     let [small_seed, edge_seed, two] = seeds().map(|(_, bytes)| bytes);
-    assert_eq!(small_seed.len(), 231);
+    assert_eq!(small_seed.len(), 233);
     assert!(taken(&small_seed) && taken(&edge_seed));
     assert_eq!(Profile::from_bytes(&edge_seed), Ok(edge()));
     // Two end to end are refused where the second starts, which is
     // how the target finds it; each half is a profile, and they merge.
-    assert_eq!(refused(&two), refusal(231, TRAILING));
-    let (first, second) = two.split_at(231);
+    assert_eq!(refused(&two), refusal(233, TRAILING));
+    let (first, second) = two.split_at(233);
     let first = Profile::from_bytes(first).unwrap();
     let second = Profile::from_bytes(second).unwrap();
     assert_eq!(second, small_again());
@@ -1477,11 +1508,85 @@ fn another_start_is_refused() {
 
 #[test]
 fn another_format_is_refused() {
-    for format in [0u16, 1, 2, 3, 5, 0x0200, 0x0400, 0x0404, u16::MAX] {
+    for format in [0u16, 1, 2, 3, 4, 6, 0x0200, 0x0500, 0x0505, u16::MAX] {
         let mut bytes = small_bytes();
         bytes[8..10].copy_from_slice(&format.to_le_bytes());
         assert_eq!(refused(&bytes), refusal(8, OTHER_FORMAT));
     }
+}
+
+/// How a list lay is a byte behind a site's sets: each of the four ways and any of them together
+/// where there was a list. It's refused with another bit on, and where there was no list to lie.
+#[test]
+fn how_the_lists_lay_is_a_byte_that_only_a_list_can_have() {
+    for bits in 0..=u8::MAX {
+        for (kind, set) in [
+            (1, TagSet::LIST),
+            (1, TagSet::INT),
+            (4, TagSet::LIST),
+            (4, TagSet::MAP),
+        ] {
+            let mut bytes = match kind {
+                1 => [one_function(1), operands(9, set.bits(), TagSet::INT.bits())].concat(),
+                _ => [one_function(1), method(9, set.bits())].concat(),
+            };
+            let at = bytes.len() - 1;
+            bytes[at] = bits;
+            let want = match (Lists::from_bits(bits), set == TagSet::LIST) {
+                (None, _) => Err(refusal(at, RESERVED_WAY)),
+                (Some(lists), false) if !lists.is_empty() => Err(refusal(at, NO_LIST)),
+                (Some(lists), _) => Ok(lists),
+            };
+            let read = Profile::from_bytes(&bytes);
+            let said = read.map(|profile| match profile.functions[0].sites[0].seen {
+                Seen::Operands { lists, .. } | Seen::Method { lists, .. } => {
+                    assert_eq!(profile.to_bytes().as_deref(), Ok(&bytes[..]));
+                    lists
+                }
+                _ => panic!("another site"),
+            });
+            assert_eq!(said, want, "{bits:#x} of {set}");
+        }
+    }
+    // The writer refuses it as the reader does, at the same byte.
+    let (left, right) = (TagSet::INT, TagSet::NONE);
+    let lists = Lists::INTS;
+    let sites = [
+        (147, Seen::Operands { left, right, lists }),
+        (
+            145,
+            Seen::Method {
+                receiver: TagSet::MAP,
+                lists,
+            },
+        ),
+    ];
+    for (at, seen) in sites {
+        let one = profile(vec![reached(7, vec![Site { pc: 9, seen }])]);
+        assert_eq!(one.to_bytes(), Err(refusal(at, NO_LIST)));
+    }
+    // Two profiles of one module have between them what either had.
+    let of = |lists| {
+        let left = TagSet::LIST;
+        let seen = Seen::Operands { left, right, lists };
+        profile(vec![reached(7, vec![Site { pc: 9, seen }])])
+    };
+    let mut both = of(Lists::INTS);
+    both.merge(&of(Lists::VALUES)).unwrap();
+    assert_eq!(both, of(Lists::INTS.join(Lists::VALUES)));
+}
+
+/// Format 4 is this one without a word of how a list lay. It's refused by its number, so nobody
+/// takes what it doesn't say for "as values", and the script's next runs write another.
+#[test]
+fn format_4_is_refused_by_its_number() {
+    let mut four = small_bytes();
+    four[8..10].copy_from_slice(&[4, 0]);
+    assert_eq!(refused(&four), refusal(8, OTHER_FORMAT));
+    // And so is what it wrote: no byte behind the sets.
+    four.remove(199);
+    four.remove(147);
+    assert_eq!(refused(&four), refusal(8, OTHER_FORMAT));
 }
 
 #[test]
@@ -1813,7 +1918,7 @@ fn a_count_of_sites_past_the_end_is_refused() {
 #[test]
 fn sites_out_of_order_are_refused() {
     let bytes = [one_function(2), method(5, 1), method(4, 1)].concat();
-    assert_eq!(refused(&bytes), refusal(145, RECORD_ORDER));
+    assert_eq!(refused(&bytes), refusal(146, RECORD_ORDER));
     assert!(taken(
         &[one_function(2), method(4, 1), method(5, 1)].concat()
     ));
@@ -1824,9 +1929,9 @@ fn a_record_listed_twice_is_refused() {
     // A site of one kind twice at a pc, and pc 0 twice: the first
     // record is held to none before it.
     let bytes = [one_function(2), method(5, 1), method(5, 2)].concat();
-    assert_eq!(refused(&bytes), refusal(145, RECORD_ORDER));
+    assert_eq!(refused(&bytes), refusal(146, RECORD_ORDER));
     let bytes = [one_function(2), method(0, 1), method(0, 1)].concat();
-    assert_eq!(refused(&bytes), refusal(145, RECORD_ORDER));
+    assert_eq!(refused(&bytes), refusal(146, RECORD_ORDER));
     // A loop, a left and a closed point twice at a pc: each is refused
     // where the second starts.
     let bytes = [one_function(2), loop_at(5, 1), loop_at(5, 2)].concat();
@@ -1914,7 +2019,7 @@ fn two_sites_at_one_pc_are_refused() {
         method(5, 4),
     ]
     .concat();
-    assert_eq!(refused(&bytes), refusal(153, RECORD_ORDER));
+    assert_eq!(refused(&bytes), refusal(154, RECORD_ORDER));
     // At two pcs they are two sites.
     assert!(taken(
         &[one_function(2), operands(5, 4, 4), method(6, 4)].concat()
@@ -2188,21 +2293,22 @@ fn a_profile_cut_short_says_which_record_it_ends_in() {
     let lone = [one_function(1), operands(9, 4, 4)].concat();
     assert_eq!(
         refused(&lone[..lone.len() - 1]),
-        refusal(145, ENDS_IN_RECORD)
+        refusal(147, ENDS_IN_RECORD)
     );
     // A site cut at each of its fields, behind a first site long enough
     // to carry the count of two: the field that is cut starts at 169
     // (the pc), 173 (the kind), 174 (what the site holds) or past it.
     let first = [one_function(2), field(9, 0, &[&["a-key-of-some-length"]])].concat();
     assert_eq!(first.len(), 169);
-    let cuts: [(Vec<u8>, usize, usize); 15] = [
+    let cuts: [(Vec<u8>, usize, usize); 17] = [
         // The pc, and the kind.
         (method(10, 1), 0, 169),
         (method(10, 1), 3, 169),
         (method(10, 1), 4, 173),
-        // Operands: the left set, the right.
+        // Operands: the left set, the right, and how the lists lay.
         (operands(10, 4, 4), 6, 174),
         (operands(10, 4, 4), 8, 176),
+        (operands(10, 4, 4), 9, 178),
         // A field: its count of shapes, its mark, a shape's count of
         // keys, and the length of a key behind another (178 the first
         // key, 181 the second).
@@ -2214,8 +2320,9 @@ fn a_profile_cut_short_says_which_record_it_ends_in() {
         (call(10, &[3, 4], 1), 5, 174),
         (call(10, &[3, 4], 1), 6, 175),
         (call(10, &[3, 4], 1), 13, 180),
-        // A method call: its receiver.
+        // A method call: its receiver, and how the lists lay.
         (method(10, 1), 6, 174),
+        (method(10, 1), 7, 176),
         // A loop: its bucket. A left: its count.
         (loop_at(10, 3), 5, 174),
         (left_at(10, 3), 5, 174),
@@ -2416,6 +2523,7 @@ fn unwritable() -> Vec<(Profile, Refused)> {
         pc: 9,
         seen: Seen::Method {
             receiver: TagSet::INT,
+            lists: Lists::NONE,
         },
     };
     vec![
@@ -2528,6 +2636,7 @@ fn unwritable() -> Vec<(Profile, Refused)> {
                 seen: Seen::Operands {
                     left: TagSet::NONE,
                     right: TagSet::NONE,
+                    lists: Lists::NONE,
                 },
             }),
             refusal(143, SAW_NOTHING),
@@ -2538,6 +2647,7 @@ fn unwritable() -> Vec<(Profile, Refused)> {
                 pc: 9,
                 seen: Seen::Method {
                     receiver: TagSet::NONE,
+                    lists: Lists::NONE,
                 },
             }),
             refusal(143, SAW_NOTHING),
@@ -2702,8 +2812,8 @@ fn the_writer_refuses_what_it_has_no_bytes_for_and_writes_nothing() {
         .push(call_site(0x0102_0306, None, true));
     assert_eq!(
         whole.to_bytes(),
-        Err(refusal(185, RECORD_ORDER)),
-        "the second site of that pc would start at byte 185"
+        Err(refusal(186, RECORD_ORDER)),
+        "the second site of that pc would start at byte 186"
     );
     whole.functions[0].sites.pop();
     assert_eq!(whole.to_bytes().as_deref(), Ok(small_bytes().as_slice()));
@@ -3039,8 +3149,8 @@ fn a_profile_and_a_function_say_how_long_their_bytes_are() {
     assert_eq!(Profile::new(module(), 1, 2, 3).encoded_len(), HEADER_LEN);
     assert_eq!(blank().encoded_len(), FUNCTION_LEAST);
     let whole = small();
-    assert_eq!(whole.functions[0].encoded_len(), 214 - 128);
-    assert_eq!(whole.functions[1].encoded_len(), 231 - 214);
+    assert_eq!(whole.functions[0].encoded_len(), 216 - 128);
+    assert_eq!(whole.functions[1].encoded_len(), 233 - 216);
     let mut rng = Rng(0x5DEE_CE66_D1CE_4E5B);
     for _ in 0..300 {
         let made = rng.profile(false);
@@ -3151,29 +3261,35 @@ fn operands_and_receivers_join_by_set() {
         joined_sites(
             Seen::Operands {
                 left: TagSet::INT,
-                right: TagSet::INT
+                right: TagSet::INT,
+                lists: Lists::NONE,
             },
             Seen::Operands {
                 left: TagSet::FLOAT,
-                right: TagSet::NONE
+                right: TagSet::NONE,
+                lists: Lists::NONE,
             },
         ),
         Seen::Operands {
             left: int_float,
-            right: TagSet::INT
+            right: TagSet::INT,
+            lists: Lists::NONE,
         }
     );
     assert_eq!(
         joined_sites(
             Seen::Method {
-                receiver: TagSet::LIST
+                receiver: TagSet::LIST,
+                lists: Lists::NONE,
             },
             Seen::Method {
-                receiver: TagSet::STR
+                receiver: TagSet::STR,
+                lists: Lists::NONE,
             },
         ),
         Seen::Method {
-            receiver: TagSet::LIST.join(TagSet::STR)
+            receiver: TagSet::LIST.join(TagSet::STR),
+            lists: Lists::NONE,
         }
     );
 }
@@ -3302,11 +3418,13 @@ fn two_kinds_at_one_pc_are_not_one_modules_and_the_lower_kind_stays() {
         Seen::Operands {
             left: TagSet::INT,
             right: TagSet::INT,
+            lists: Lists::NONE,
         },
         field_seen(&[&["a"]], false),
         called(&[1], false),
         Seen::Method {
             receiver: TagSet::MAP,
+            lists: Lists::NONE,
         },
     ];
     for (i, low) in kinds.iter().enumerate() {

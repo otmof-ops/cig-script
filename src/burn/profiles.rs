@@ -1137,7 +1137,7 @@ pub fn sweep() -> Stats {
 pub(crate) mod tests {
     use super::*;
     use cig_native::profile::{Left, Loop, Seen, Site};
-    use cig_native::tagset::TagSet;
+    use cig_native::tagset::{Lists, TagSet};
     use std::cell::Cell;
     use std::time::{Duration, SystemTime};
 
@@ -1207,6 +1207,7 @@ pub(crate) mod tests {
             seen: Seen::Operands {
                 left: TagSet::INT,
                 right: TagSet::INT,
+                lists: Lists::NONE,
             },
         }
     }
@@ -1411,6 +1412,7 @@ pub(crate) mod tests {
         wider.sites[0].seen = Seen::Operands {
             left: TagSet::FLOAT,
             right: TagSet::INT,
+            lists: Lists::NONE,
         };
         assert_eq!(
             keep(&found(vec![wider, warm(4, 0, &[1])])).unwrap(),
@@ -1427,6 +1429,7 @@ pub(crate) mod tests {
                     seen: Seen::Operands {
                         left: TagSet::INT.join(TagSet::FLOAT),
                         right: TagSet::INT,
+                        lists: Lists::NONE,
                     },
                 },
                 int_site(8)
@@ -2139,6 +2142,7 @@ pub(crate) mod tests {
         nothing.functions[0].sites[0].seen = Seen::Operands {
             left: TagSet::NONE,
             right: TagSet::NONE,
+            lists: Lists::NONE,
         };
         for refused in [named, nothing] {
             let error = keep(&refused).unwrap_err();

@@ -195,20 +195,29 @@ impl Writer<'_> {
 
     fn list(&mut self, list: &List) -> Result<(), Diagnostic> {
         self.goes_into(List::address(list), list.is_open())?;
-        let list = list.borrow();
-        let items: &[Value] = &list;
         self.out.push(b'[');
-        if self.pretty {
-            let mut any = false;
-            for v in items.iter() {
-                self.may_go_on()?;
-                self.part(&mut any);
-                self.one(v)?;
+        let mut any = false;
+        list.look().in_pieces(|items| {
+            if self.pretty {
+                for v in items {
+                    self.may_go_on()?;
+                    self.part(&mut any);
+                    self.one(v)?;
+                }
+                return Ok(());
             }
-            self.comes_out(any, b']');
-            return Ok(());
+            any |= !items.is_empty();
+            self.each_with_its_comma(items)
+        })?;
+        if !self.pretty {
+            // In place of the last comma comes the end.
+            self.out.back(usize::from(any));
         }
-        // Each has its comma behind it, and in place of the last one comes the end.
+        self.comes_out(self.pretty && any, b']');
+        Ok(())
+    }
+
+    fn each_with_its_comma(&mut self, items: &[Value]) -> Result<(), Diagnostic> {
         let mut n = 0;
         while let Some(v) = items.get(n) {
             // (A list of records doesn't look for plain ones between each two of them.)
@@ -234,8 +243,6 @@ impl Writer<'_> {
                 n += 1;
             }
         }
-        self.out.back(usize::from(!items.is_empty()));
-        self.comes_out(false, b']');
         Ok(())
     }
 
@@ -401,7 +408,7 @@ impl Writer<'_> {
             let deep = self.deep;
             match &of {
                 Of::List(list) => {
-                    let items = list.borrow();
+                    let items = list.items();
                     while let Some(v) = items.get(at) {
                         self.part(&mut any);
                         at += 1;

@@ -161,7 +161,7 @@ pub(crate) fn rows_to_text(
         ))
         .at(s));
     };
-    let list = list.borrow();
+    let list = list.items();
     let mut out = String::new();
     // How long it may get before somebody asks for memory.
     let mut most = crate::value::max_alloc();
@@ -181,7 +181,7 @@ pub(crate) fn rows_to_text(
     for (n, row) in list.iter().enumerate() {
         match row {
             Value::List(r) => {
-                for (n, v) in r.borrow().iter().enumerate() {
+                for (n, v) in r.items().iter().enumerate() {
                     put(&mut out, n, Some(v))?;
                 }
             }

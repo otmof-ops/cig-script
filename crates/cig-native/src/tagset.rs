@@ -14,6 +14,7 @@
 
 use core::fmt;
 
+use crate::block;
 use crate::value::{self, name, TAG_COUNT};
 
 /// Every bit the set may have on: the eleven tags, from
@@ -165,10 +166,131 @@ impl fmt::Debug for TagSet {
     }
 }
 
+/// How the lists lay that a place met: a bit for each way there is, which the runtime's state of a
+/// list names ([`crate::block::KIND_BITS`]).
+///
+/// It stands beside a [`TagSet`] and is no part of one. What a value is, is one lattice for what is
+/// proven and what was seen; how a list has its items is only ever seen, and a script can't tell.
+///
+/// **None of the four says nothing.** No list was met there, or none that had memory yet: `[]` has
+/// none, and how its items will lie is open.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Lists(u8);
+
+impl Lists {
+    /// Nothing is said of any list.
+    pub const NONE: Lists = Lists(0);
+    /// A list that has its items as values.
+    pub const VALUES: Lists = Lists(1);
+    /// One that has whole numbers as such.
+    pub const INTS: Lists = Lists(2);
+    /// One that has floats as such.
+    pub const FLOATS: Lists = Lists(4);
+    /// One that has bools as such.
+    pub const BOOLS: Lists = Lists(8);
+
+    const VALID: u8 = 0b1111;
+
+    /// One whose memory is for items of `kind`, as its state says.
+    #[inline]
+    pub const fn of_kind(kind: u16) -> Lists {
+        match kind {
+            block::INTS => Lists::INTS,
+            block::FLOATS => Lists::FLOATS,
+            block::BOOLS => Lists::BOOLS,
+            _ => Lists::VALUES,
+        }
+    }
+
+    /// The ways of both.
+    #[inline]
+    pub const fn join(self, other: Lists) -> Lists {
+        Lists(self.0 | other.0)
+    }
+
+    /// Whether one of `other`'s ways is among these.
+    #[inline]
+    pub const fn has(self, other: Lists) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    /// Whether nothing is said of any list.
+    #[inline]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The bits, as a profile has them.
+    #[inline]
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// The set with these bits. `None` with one on that names no way.
+    #[inline]
+    pub const fn from_bits(bits: u8) -> Option<Lists> {
+        match bits & !Lists::VALID {
+            0 => Some(Lists(bits)),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Lists {
+    /// `[ints, floats]`: the ways in the order of their bits.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let all = [
+            (Lists::VALUES, "values"),
+            (Lists::INTS, "ints"),
+            (Lists::FLOATS, "floats"),
+            (Lists::BOOLS, "bools"),
+        ];
+        let mut before = "[";
+        for (_, name) in all.into_iter().filter(|(one, _)| self.has(*one)) {
+            write!(f, "{before}{name}")?;
+            before = ", ";
+        }
+        f.write_str(if self.is_empty() { "[]" } else { "]" })
+    }
+}
+
+impl fmt::Debug for Lists {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::panic, clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn how_lists_lay_is_a_set_of_four() {
+        let each = [
+            (0, Lists::VALUES, "[values]"),
+            (block::INTS, Lists::INTS, "[ints]"),
+            (block::FLOATS, Lists::FLOATS, "[floats]"),
+            (block::BOOLS, Lists::BOOLS, "[bools]"),
+        ];
+        let mut all = Lists::NONE;
+        assert!(all.is_empty());
+        assert_eq!(all.to_string(), "[]");
+        for (kind, one, said) in each {
+            assert_eq!(Lists::of_kind(kind), one);
+            assert_eq!(one.to_string(), said);
+            assert!(!all.has(one) && !one.is_empty());
+            all = all.join(one);
+            assert!(all.has(one));
+            assert_eq!(Lists::from_bits(all.bits()), Some(all));
+        }
+        assert_eq!(all.to_string(), "[values, ints, floats, bools]");
+        // Every other bit names nothing.
+        for bits in 0..=u8::MAX {
+            let is_one = bits <= all.bits();
+            assert_eq!(Lists::from_bits(bits).is_some(), is_one, "{bits:#x}");
+        }
+    }
 
     const EVERY_TAG: [u8; 11] = [
         value::NULL,

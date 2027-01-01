@@ -33,6 +33,17 @@ the release does not publish without one (`tests/release_corpus.rs`,
 
 ## Unreleased
 
+- **A list of numbers takes half the memory, and one of bools a sixteenth** (#388, decision 0056;
+  interface 23). Every item of a list took 16 bytes, whatever it was. A list whose items are all
+  whole numbers, all floats or all bools has just those in it now: eight bytes each, or one for a
+  bool. A list of a million numbers takes 8 MB where it took 16, and a million bools take 1 MB.
+  A script sees no difference: nothing it prints or raises is another, it may be as long as before,
+  and an item of another kind goes in as it did. The list takes as much as it did from then on.
+  A list of a few items costs no more than before, whatever is done with it (cig-compile's
+  `bench/small`), and `zip`, `enumerate`, `chunks` and `entries` put their pairs into the list that
+  they give with nothing in between.
+  The record of a script's runs says how the lists lay that it met (format 5), so an older one is
+  written anew.
 - **Compiled programs hold 40% less memory and take 4% fewer cycles** (#388, decision 0014). What
   only machine code calls had no profile in a release of cig, and lay all over the binary: a compiled
   Sieve had 3.5 MB of it in memory to run 750 KB. A release builds a compiler for itself first now.

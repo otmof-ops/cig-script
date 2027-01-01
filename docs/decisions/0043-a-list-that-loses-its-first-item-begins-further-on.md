@@ -40,7 +40,7 @@ Taking an item out in the middle still moves up to half of the others. A list is
 
 ## What was considered
 
-- **The number of free places in the first of them,** and a bit in the head that says there is one. It would work, but a value's place would hold something that is no value, and whoever frees a list would ask one thing more. The word at 40 had seven bytes to spare.
+- **The number of free places in one of them,** and a bit in the head that says there is one. A value's place holds something that is no value then, and whoever frees a list asks one thing more. So at first the number went into the word at 40, which had seven bytes to spare. Since 2026-12-31 lists need that word, and it's done this way: what is asked more is a bit in a word that is read anyway.
 - **A ring,** where the list's end goes on at the beginning of its memory. Nothing would ever be moved. But then an item isn't at the first one's address and so many places on, and everybody who reads a list would pay for that, machine code in each loop.
 - **All the free places in front when somebody puts something there.** It was built that way first. A list with room for exactly half as many items more went to and fro: `insert(0, x)`, two `remove(0)` and a `push`, over and over, moved all of it twice for each four calls. No test had seen it. It was found by reading, and now a test runs every order of two calls that put one in and two that take one out, over seven sizes of memory.
 
@@ -54,4 +54,4 @@ Taking an item out in the middle still moves up to half of the others. A list is
 
 ## What would undo it
 
-Somebody who has to find a list's memory by its items alone. There's no way to it but the word at 40.
+Somebody who has to find a list's memory by its items alone. There's no way to it but the bit in its state and the word in front of the first item.
