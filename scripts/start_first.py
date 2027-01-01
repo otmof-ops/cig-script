@@ -430,7 +430,7 @@ class Starts:
 
 def constants(path, functions):
     """The sections of constants in the object `path` that the functions in `functions` refer to,
-    and the ones that the tables they refer to point at."""
+    and the ones that the tables they refer to point at, in the order of the functions."""
     elf = Elf(path)
     names = elf.section_name
     # What each section refers to, by the relocations in it.
@@ -445,8 +445,11 @@ def constants(path, functions):
         return sorted(n for n in there if names[n].startswith(kind))
 
     plain = lambda name: re.sub(r"^\.text\.((unlikely|hot|startup)\.)?|\.\d+$", "", name)
-    code = [n for n in pointed if plain(names[n]) in functions]
-    found = to(code, ".rodata.") + to(to(code, ".data.rel.ro."), ".rodata.")
+    place = {name: n for n, name in enumerate(functions)}
+    code = sorted((n for n in pointed if plain(names[n]) in place), key=lambda n: place[plain(names[n])])
+    found = []
+    for n in code:
+        found += to([n], ".rodata.") + to(to([n], ".data.rel.ro."), ".rodata.")
     # What the linker merges (numbers, texts of C) is one section for the whole program.
     merged = (".rodata.cst", ".rodata.str")
     return [name for name in dict.fromkeys(names[n] for n in found) if not name.startswith(merged)]
@@ -468,7 +471,7 @@ def in_front(program, order, objects):
             sections = [f".text.split.{name.removesuffix('.cold')}"]
         copies = [f"{section}.[0-9]*" for section in sections if name in several]
         lines.append(" ".join(sections + copies))
-    texts = [name for path in objects for name in constants(path, set(functions))]
+    texts = [name for path in objects for name in constants(path, functions)]
     texts += [".rodata.cst*", ".rodata.str*"]
     script = ""
     # `.text` alone is assembly that nobody named: 3 KB in all. The constants begin on a page of
