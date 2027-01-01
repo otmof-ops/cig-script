@@ -95,10 +95,11 @@ int main(int c, char **v) {
   memset(&a, 0, sizeof a);
   a.sa_handler = tick;
   a.sa_flags = SA_RESTART;
-  sigaction(SIGALRM, &a, 0);
+  sigaction(SIGPROF, &a, 0);
   sigaction(SIGCHLD, &a, 0);
-  struct itimerval t = {{0, 20000}, {0, 20000}};
-  setitimer(ITIMER_REAL, &t, 0);
+  /* By the program's own time: by the clock a busy machine gives it the next one before it has gone on. */
+  struct itimerval t = {{0, 1000}, {0, 1000}};
+  setitimer(ITIMER_PROF, &t, 0);
   pthread_t th[3];
   for (long i = 0; i < 3; i++) pthread_create(&th[i], 0, reads, (void *)(i + 1));
   for (int i = 0; i < 4; i++) {
@@ -124,7 +125,7 @@ int main(int c, char **v) {
   if (read(z, (void *)&table[5], 64) != -1 || errno != EFAULT) bad++;
   errno = 0;
   if (open((char *)16, O_RDONLY) != -1 || errno != EFAULT) bad++;
-  return bad ? 1 : 23;
+  return bad || !ticks ? 1 : 23;
 }
 """
 
@@ -192,12 +193,16 @@ class Watched(unittest.TestCase):
         program, _ = self.watch(PLAIN="1")
         place = {program.text(name): (value, length) for name, _, _, value, length in program.symbols}
         page = start_first.PAGE
-        pages = lambda name: set(range(place[name][0] // page * page, sum(place[name]), page))
+
+        def inside(name):
+            """The pages that have nothing else in them: the C library reads some of its own."""
+            first, end = place[name][0], sum(place[name])
+            return set(range(-(-first // page) * page, end // page * page, page))
+
         (read,) = program.reads
         middle = (place["touched"][0] + 4 * 2048) // page * page
-        self.assertEqual(read & pages("touched") - pages("untouched") - pages("table"), {middle})
-        inside = {p for p in pages("table") if p >= place["table"][0] and p + page <= sum(place["table"])}
-        self.assertFalse(read & inside)
+        self.assertEqual(read & inside("touched"), {middle})
+        self.assertEqual(read & (inside("untouched") | inside("table")), set())
 
     def test_what_runs_and_what_it_reads_is_linked_side_by_side(self):
         """Three links, and the program that comes of them is the same one in another order."""
