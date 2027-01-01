@@ -1,0 +1,176 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# A calculator for a line of text: its words, a tree of what it says, and the value of that.
+
+pull is_digit(c) { snuff c >= "0" and c <= "9" }
+pull is_letter(c) { snuff c >= "a" and c <= "z" }
+
+pull number_of(word) {
+  if word.contains(".") { snuff word.to_float() }
+  snuff word.to_int()
+}
+
+pull words_of(line) {
+  roll out = []
+  roll i = 0
+  while i < line.len() {
+    stick c = line[i]
+    roll j = i + 1
+    if c == " " {
+      i = j
+      continue
+    }
+    if is_digit(c) {
+      while j < line.len() and (is_digit(line[j]) or line[j] == ".") { j += 1 }
+      stick word = line.slice(i, j)
+      out.push({kind: "number", text: word, value: number_of(word), at: i})
+    } else if is_letter(c) {
+      while j < line.len() and is_letter(line[j]) { j += 1 }
+      out.push({kind: "name", text: line.slice(i, j), value: null, at: i})
+    } else if "+-*/%(),".contains(c) {
+      out.push({kind: "sign", text: c, value: null, at: i})
+    } else {
+      cough {message: "what is '${c}'?", code: "sign", at: i}
+    }
+    i = j
+  }
+  snuff out
+}
+
+pull peek(p) {
+  if p.at < p.words.len() { snuff p.words[p.at].text }
+  snuff null
+}
+pull next(p) {
+  stick word = p.words[p.at]
+  p.at += 1
+  snuff word
+}
+pull expect(p, text) {
+  if peek(p) != text {
+    cough {message: "expected ${text}, found ${peek(p) ?? "the end"}", code: "form", at: p.at}
+  }
+  snuff next(p)
+}
+
+pull sum_of(p) {
+  roll left = product_of(p)
+  while peek(p) == "+" or peek(p) == "-" {
+    stick op = next(p).text
+    left = {op: op, left: left, right: product_of(p)}
+  }
+  snuff left
+}
+pull product_of(p) {
+  roll left = atom_of(p)
+  while peek(p) == "*" or peek(p) == "/" or peek(p) == "%" {
+    stick op = next(p).text
+    left = {op: op, left: left, right: atom_of(p)}
+  }
+  snuff left
+}
+pull atom_of(p) {
+  stick text = peek(p)
+  if text == null { cough {message: "the line ends too early", code: "form", at: p.at} }
+  stick word = next(p)
+  if word.kind == "number" { snuff {op: "number", value: word.value} }
+  if text == "(" {
+    stick inner = sum_of(p)
+    expect(p, ")")
+    snuff inner
+  }
+  if text == "-" { snuff {op: "less", of: atom_of(p)} }
+  if word.kind == "name" {
+    if peek(p) != "(" { snuff {op: "name", name: text} }
+    next(p)
+    roll given = []
+    while peek(p) != ")" {
+      given.push(sum_of(p))
+      if peek(p) == "," { next(p) }
+    }
+    expect(p, ")")
+    snuff {op: "call", name: text, given: given}
+  }
+  cough {message: "nothing begins with ${text}", code: "form", at: p.at - 1}
+}
+
+stick library = {
+  max: pack(xs) => xs.max(),
+  min: pack(xs) => xs.min(),
+  sqrt: pack(xs) => math.sqrt(xs[0]),
+  sum: pack(xs) => xs.sum(),
+}
+
+pull value_of(tree, names) {
+  stick op = tree.op
+  if op == "number" { snuff tree.value }
+  if op == "name" {
+    if not names.has(tree.name) { cough {message: "no ${tree.name} here", code: "name"} }
+    snuff names[tree.name]
+  }
+  if op == "less" { snuff -value_of(tree.of, names) }
+  if op == "call" {
+    stick f = library.get(tree.name)
+    if f == null { cough {message: "no function ${tree.name}", code: "name"} }
+    snuff f(tree.given.map(pack(g) => value_of(g, names)))
+  }
+  stick a = value_of(tree.left, names)
+  stick b = value_of(tree.right, names)
+  if op == "+" { snuff a + b }
+  if op == "-" { snuff a - b }
+  if op == "*" { snuff a * b }
+  if b == 0 { cough {message: "${shown(tree)} divides by nothing", code: "zero"} }
+  if op == "/" { snuff a / b }
+  snuff a % b
+}
+
+pull shown(tree) {
+  stick op = tree.op
+  if op == "number" { snuff str(tree.value) }
+  if op == "name" { snuff tree.name }
+  if op == "less" { snuff "-" + shown(tree.of) }
+  if op == "call" { snuff "${tree.name}(${tree.given.map(shown).join(", ")})" }
+  snuff "(${shown(tree.left)} ${op} ${shown(tree.right)})"
+}
+
+pull read(line) {
+  stick p = {words: words_of(line), at: 0}
+  stick tree = sum_of(p)
+  if p.at < p.words.len() { cough {message: "and then ${peek(p)}?", code: "form", at: p.at} }
+  snuff tree
+}
+
+roll names = {x: 3, y: 2.5, many: 40}
+stick lines = [
+  "1 + 2 * 3",
+  "(1 + 2) * 3 - -4",
+  "x * x - y / 2",
+  "max(1, x, many % 7) + min(4, 2)",
+  "sqrt(x * x + 16) * sum(1, 2, 3, 4)",
+  "10 / 4 + 10 / 5",
+  "1 / (x - 3)",
+  "2 * (3 + 4",
+  "7 $ 7",
+  "z + 1",
+  "cube(3)",
+  "",
+  "1 2",
+]
+for line in lines {
+  try {
+    stick tree = read(line)
+    exhale "${shown(tree)} = ${value_of(tree, names)}"
+  } ashtray e {
+    exhale "${repr(line)}: ${e.message} [${e.code}] ${e?.at ?? "-"}"
+  }
+}
+
+# The same tree for many values.
+stick tree = read("(x * 31 + y * 7) % 1009 + max(x, 5)")
+roll all = 0
+for i in 0..400 {
+  names.x = i
+  names.y = i % 13
+  all += value_of(tree, names)
+}
+exhale all

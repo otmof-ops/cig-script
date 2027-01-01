@@ -189,8 +189,9 @@ const MAX_FAILURE: u64 = 8192;
 /// The native key's file name, in the keys directory.
 pub const KEY_FILE: &str = "native.key";
 
-/// What an entry's name is hashed under, before the module's hash.
-const NAME_PREFIX: &[u8] = b"cig native cache 1\0";
+/// What an entry's name is hashed under, with a zero behind it, before the module's hash. (The
+/// zero isn't in here for the reason that `modcache::build` has.)
+const NAME_PREFIX: &[u8] = b"cig native cache 1";
 /// The key's length, which the native key's file starts with.
 const KEY_LEN: usize = 32;
 /// What follows the key before the path, in a file that names a compiler:
@@ -234,9 +235,9 @@ pub(super) const MACOS: u32 = 2;
 pub fn name_of(module: &[u8; 32], arch: Arch) -> [u8; 32] {
     // One buffer and one call: this is on the path of every run that
     // opens a kept module.
-    let mut said = [0u8; NAME_PREFIX.len() + 32 + 4 + 4];
-    let (prefix, rest) = said.split_at_mut(NAME_PREFIX.len());
-    prefix.copy_from_slice(NAME_PREFIX);
+    let mut said = [0u8; NAME_PREFIX.len() + 1 + 32 + 4 + 4];
+    let (prefix, rest) = said.split_at_mut(NAME_PREFIX.len() + 1);
+    prefix[..NAME_PREFIX.len()].copy_from_slice(NAME_PREFIX);
     let (hash, rest) = rest.split_at_mut(32);
     hash.copy_from_slice(module);
     let (interface, machine) = rest.split_at_mut(4);
@@ -261,8 +262,9 @@ pub fn name_of(module: &[u8; 32], arch: Arch) -> [u8; 32] {
 /// tests ask it for the others.
 #[cfg(any(test, windows, target_os = "macos"))]
 fn name_on(module: &[u8; 32], arch: Arch, system: Option<u32>) -> [u8; 32] {
-    let mut said = Vec::with_capacity(NAME_PREFIX.len() + 32 + 4 + 4 + 4);
+    let mut said = Vec::with_capacity(NAME_PREFIX.len() + 1 + 32 + 4 + 4 + 4);
     said.extend_from_slice(NAME_PREFIX);
+    said.push(0);
     said.extend_from_slice(module);
     said.extend_from_slice(&cig_native::INTERFACE.to_le_bytes());
     said.extend_from_slice(&arch.as_u32().to_le_bytes());

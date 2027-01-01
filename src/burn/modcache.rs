@@ -106,7 +106,10 @@ fn build() -> [u8; BUILD_LEN] {
     static BUILD: OnceLock<[u8; BUILD_LEN]> = OnceLock::new();
     *BUILD.get_or_init(|| {
         let mut h = Sha256::new();
-        h.update(b"cig build\0");
+        // The zero goes by itself, here and in [`key_for`], which every run asks. Bytes that
+        // end in one are a text of C to the linker, and those lie on pages that no start reads.
+        h.update(b"cig build");
+        h.update([0]);
         h.update(crate::VERSION.as_bytes());
         h.update([0]);
         if let Ok(meta) = std::env::current_exe().and_then(fs::metadata) {
@@ -140,7 +143,8 @@ impl Key {
 /// The key for a script, from its SHA-256 as the run record carries it.
 pub fn key_for(script_sha256: &str) -> Key {
     let mut h = Sha256::new();
-    h.update(b"cig module cache\0");
+    h.update(b"cig module cache");
+    h.update([0]);
     h.update(build());
     h.update(crate::lower::VERSION.to_le_bytes());
     h.update([LEVEL]);

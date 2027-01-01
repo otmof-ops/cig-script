@@ -1,0 +1,124 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# A program's settings: defaults, a file's text over them, what the caller says over that, and
+# everything that's wrong with the whole, each with its place.
+
+stick defaults = {
+  name: "app",
+  server: {host: "127.0.0.1", port: 8080, tls: {on: false, cert: null}},
+  limits: {requests: 100, seconds: 1.5},
+  paths: ["/", "/health"],
+  log: {level: "info", file: "logs/app.log"},
+}
+stick rules = {
+  name: {type: "string", least: 1},
+  "server.host": {type: "string"},
+  "server.port": {type: "int", from: 1, to: 65535},
+  "server.tls.on": {type: "bool"},
+  "limits.requests": {type: "int", from: 1, to: 100000},
+  "limits.seconds": {type: "float", from: 0.1, to: 60.0},
+  paths: {type: "list", least: 1},
+  "log.level": {type: "string", one_of: ["debug", "info", "warn", "error"]},
+  "log.file": {type: "string"},
+}
+
+pull laid_over(under, over) {
+  if type_of(under) != "map" or type_of(over) != "map" { snuff over }
+  roll out = under.copy()
+  for key in over {
+    out[key] = laid_over(under.get(key), over[key])
+  }
+  snuff out
+}
+pull at(settings, where) {
+  roll here = settings
+  for part in where.split(".") {
+    if type_of(here) != "map" { snuff null }
+    here = here?.get(part)
+  }
+  snuff here
+}
+pull put(settings, where, value) {
+  stick parts = where.split(".")
+  roll here = settings
+  for part in parts.slice(0, parts.len() - 1) {
+    if type_of(here.get(part)) != "map" { here[part] = {} }
+    here = here[part]
+  }
+  here[parts.last()] = value
+}
+pull wrong_with(settings) {
+  roll out = []
+  for where in rules {
+    stick rule = rules[where]
+    stick value = at(settings, where)
+    stick type = type_of(value)
+    if value == null {
+      out.push("${where} is missing")
+    } else if type != rule.type and not (rule.type == "float" and type == "int") {
+      out.push("${where} is ${type}, and has to be ${rule.type}")
+    } else if rule.has("from") and (value < rule.from or value > rule.to) {
+      out.push("${where} is ${value}, and has to be from ${rule.from} to ${rule.to}")
+    } else if rule.has("one_of") and not rule.one_of.contains(value) {
+      out.push("${where} is ${repr(value)}, and has to be one of ${rule.one_of.join(", ")}")
+    } else if rule.has("least") and value.len() < rule.least {
+      out.push("${where} is empty")
+    }
+  }
+  snuff out
+}
+pull known(settings, before) {
+  roll out = []
+  for key in settings {
+    stick where = before + key
+    if type_of(settings[key]) == "map" and not rules.has(where) {
+      out.extend(known(settings[key], where + "."))
+    } else {
+      out.push(where)
+    }
+  }
+  snuff out
+}
+pull said(words) {
+  roll out = {}
+  for w in words {
+    stick found = text.captures(w, '^--([a-z.]+)=(.*)$')
+    if found == null { cough {message: "what is ${w}?", code: "usage"} }
+    stick text = found[2] ?? ""
+    roll value = text
+    try { value = json.parse(text) } ashtray e { value = text }
+    put(out, found[1], value)
+  }
+  snuff out
+}
+
+stick files = [
+  '{"name": "shop", "server": {"port": 9000}, "log": {"level": "debug"}}',
+  '{"server": {"port": 70000, "tls": {"on": "yes"}}, "limits": {"seconds": 5}, "paths": []}',
+  '{"name": "", "log": {"level": "loud"}, "colour": "red", "server": {"host": null}}',
+  '{"name": "broken", ',
+]
+stick callers = [[], ["--server.port=81", "--log.file=/var/log/shop.log"], ["--limits.requests=5"], ["now"]]
+for file in files {
+  for words in callers {
+    try {
+      stick settings = laid_over(laid_over(defaults, json.parse(file)), said(words))
+      stick wrong = wrong_with(settings)
+      stick more = known(settings, "").filter(pack(k) => not rules.has(k) and k != "server.tls.cert")
+      if wrong.is_empty() and more.is_empty() {
+        exhale text.template("{{name}} on {{host}}:{{port}}, log in {{log}}", {
+          name: settings.name,
+          host: settings.server.host,
+          port: settings.server.port,
+          log: path.base(settings.log.file),
+        })
+      } else {
+        exhale "no: ${(wrong + more.map(pack(k) => "nobody knows ${k}")).join("; ")}"
+      }
+    } ashtray e {
+      exhale "could not be read: ${e.message.split(" at ")[0]} (${e?.code ?? e.kind})"
+    }
+  }
+}
+exhale json.stringify(laid_over(defaults, json.parse(files[0])), true)
+exhale defaults.server.port, path.base(path.join("etc", "app", "settings.json")), path.ext("a/b.tar.gz"), path.stem("a/b.txt")

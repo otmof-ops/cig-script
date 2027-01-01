@@ -1148,7 +1148,7 @@ impl Loaded {
                 prev_end,
                 e.offset,
                 align,
-                &format!("section `{id}`"),
+                format_args!("section `{id}`"),
             )?;
             prev_end = end;
             if id == "source" && e.version != 1 {
@@ -1331,7 +1331,7 @@ fn zero_gap<F: Read + Seek>(
     from: u64,
     to: u64,
     align: u64,
-    before: &str,
+    before: impl std::fmt::Display,
 ) -> Result<(), String> {
     let gap = to - from;
     if gap >= align {

@@ -1,0 +1,84 @@
+# SPDX-FileCopyrightText: 2026 Jay Taylor (https://github.com/otmof-ops/cig-script)
+# SPDX-License-Identifier: FSL-1.1-ALv2
+# Two tables in CSV: joined, grouped, sorted by several columns, and written out again.
+
+stick people_csv = [
+  "name,town,born,pay",
+  "Ann Lee,2,1984,52000",
+  "Bob Ray,1,1990,48500.5",
+  "Cid Moe,2,1979,61000",
+  "Dee Fox,3,2001,",
+  "\"Eve, Jr.\",1,1995,39000",
+  "Finn Oak,9,1988,45000",
+  "Gus Pym,3,1966,71000",
+  "Hal Orr,1,1971,58250",
+].join("\n")
+stick towns_csv = [
+  "id,town,people",
+  "1,Albany,34000",
+  "2,Broome,14000",
+  "3,Cossack,40",
+].join("\n")
+
+stick people = csv.parse(people_csv, {header: true})
+stick towns = csv.parse(towns_csv, {header: true})
+roll by_id = {}
+for t in towns { by_id[t.id] = {name: t.town, people: int(t.people), found: 0} }
+
+pull pay_of(row) {
+  if row.pay == "" { snuff null }
+  snuff float(row.pay)
+}
+stick joined = people.map(pack(row) {
+  stick town = by_id.get(row.town)
+  if town != null { town.found += 1 }
+  snuff {
+    name: row.name,
+    town: town?.name ?? "nowhere",
+    age: 2026 - int(row.born),
+    pay: pay_of(row),
+  }
+})
+for p in joined.sort_by(pack(p) => [p.town, -p.age]) {
+  stick pay = p.pay ?? 0
+  exhale "${p.town.pad_right(8)} ${p.name.pad_right(9)} ${p.age} ${str(math.round(pay, 2)).pad_left(8)}"
+}
+
+pull grouped(rows, key) {
+  roll out = {}
+  for r in rows {
+    stick k = key(r)
+    if out.has(k) { out[k].push(r) } else { out[k] = [r] }
+  }
+  snuff out
+}
+pull summary(rows) {
+  stick pays = rows.map(pack(r) => r.pay).filter(pack(p) => p != null)
+  snuff {
+    n: rows.len(),
+    oldest: rows.sort_by(pack(r) => -r.age).first().name,
+    mean: math.round(pays.sum() / math.max(1, pays.len()), 1),
+    most: pays.max(),
+  }
+}
+stick groups = grouped(joined, pack(r) => r.town)
+roll table = []
+for town in groups.keys().sort() {
+  stick s = summary(groups[town])
+  table.push({town: town, people: s.n, oldest: s.oldest, mean: s.mean, most: s.most})
+}
+exhale csv.stringify(table, {header: true}).trim()
+exhale grouped(joined, pack(r) => "${math.floor(r.age / 10) * 10}s").entries().sort_by(pack(e) => e[0]).map(pack(e) => "${e[0]}: ${e[1].len()}")
+exhale by_id.values().filter(pack(t) => t.found == 0), by_id["1"].found
+exhale joined.any(pack(r) => r.pay == null), joined.all(pack(r) => r.age > 20), joined.find(pack(r) => r.age < 40)?.name
+
+# The same over more rows.
+roll rows = []
+for i in 0..360 { rows.push({name: "p${i}", town: ["Albany", "Broome", "Cossack", "Derby"][(i * i) % 4], age: 18 + (i * 7) % 60, pay: float(30000 + (i * 7919) % 50000)}) }
+stick more = grouped(rows, pack(r) => r.town)
+for town in more.keys().sort() {
+  stick s = summary(more[town])
+  exhale town, s.n, s.oldest, s.mean, s.most
+}
+stick names = rows.sort_by(pack(r) => [-r.pay, r.name]).slice(0, 4).map(pack(r) => r.name)
+exhale names, csv.parse(csv.stringify(rows.slice(0, 2), {header: true}), {header: true}) == [{name: "p0", town: "Albany", age: "18", pay: "30000.0"}, {name: "p1", town: "Broome", age: "25", pay: "37919.0"}]
