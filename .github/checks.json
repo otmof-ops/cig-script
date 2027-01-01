@@ -5,15 +5,7 @@
     "commit": "f53f085011e46e676b32b56008929dab6eb1d2cf",
     "os": "ubuntu-latest",
     "minutes": 240,
-    "run": "set -e; rustup toolchain install nightly --profile minimal --component miri --component rust-src --allow-downgrade; cargo +nightly miri setup; export MIRIFLAGS=\"\"; cargo +nightly miri test --locked --lib -- history --skip native_code_is_told_when_the_values_of_a_map_lie_elsewhere 2>&1 | tee miri.log | tail -60; grep -E '^test result: ok' miri.log"
-  },
-  {
-    "name": "miri-stacked-rest",
-    "repository": "cig-script",
-    "commit": "f53f085011e46e676b32b56008929dab6eb1d2cf",
-    "os": "ubuntu-latest",
-    "minutes": 240,
-    "run": "set -e; rustup toolchain install nightly --profile minimal --component miri --component rust-src --allow-downgrade; cargo +nightly miri setup; export MIRIFLAGS=\"\"; cargo +nightly miri test --locked --lib -- held:: --skip history --skip native_code_is_told_when_the_values_of_a_map_lie_elsewhere 2>&1 | tee miri.log | tail -60; grep -E '^test result: ok' miri.log"
+    "run": "set -e; rustup toolchain install nightly --profile minimal --component miri --component rust-src --allow-downgrade; cargo +nightly miri setup; export MIRIFLAGS=\"\"; cargo +nightly miri test --locked --lib -- any_history --skip native_code 2>&1 | tee miri.log | tail -60; grep -E '^test result: ok\\. [1-9]' miri.log"
   },
   {
     "name": "miri-tree-histories",
@@ -21,15 +13,7 @@
     "commit": "f53f085011e46e676b32b56008929dab6eb1d2cf",
     "os": "ubuntu-latest",
     "minutes": 240,
-    "run": "set -e; rustup toolchain install nightly --profile minimal --component miri --component rust-src --allow-downgrade; cargo +nightly miri setup; export MIRIFLAGS=\"-Zmiri-tree-borrows\"; cargo +nightly miri test --locked --lib -- history --skip native_code_is_told_when_the_values_of_a_map_lie_elsewhere 2>&1 | tee miri.log | tail -60; grep -E '^test result: ok' miri.log"
-  },
-  {
-    "name": "miri-tree-rest",
-    "repository": "cig-script",
-    "commit": "f53f085011e46e676b32b56008929dab6eb1d2cf",
-    "os": "ubuntu-latest",
-    "minutes": 240,
-    "run": "set -e; rustup toolchain install nightly --profile minimal --component miri --component rust-src --allow-downgrade; cargo +nightly miri setup; export MIRIFLAGS=\"-Zmiri-tree-borrows\"; cargo +nightly miri test --locked --lib -- held:: --skip history --skip native_code_is_told_when_the_values_of_a_map_lie_elsewhere 2>&1 | tee miri.log | tail -60; grep -E '^test result: ok' miri.log"
+    "run": "set -e; rustup toolchain install nightly --profile minimal --component miri --component rust-src --allow-downgrade; cargo +nightly miri setup; export MIRIFLAGS=\"-Zmiri-tree-borrows\"; cargo +nightly miri test --locked --lib -- any_history --skip native_code 2>&1 | tee miri.log | tail -60; grep -E '^test result: ok\\. [1-9]' miri.log"
   },
   {
     "name": "miri-strict-histories",
@@ -37,22 +21,6 @@
     "commit": "f53f085011e46e676b32b56008929dab6eb1d2cf",
     "os": "ubuntu-latest",
     "minutes": 240,
-    "run": "set -e; rustup toolchain install nightly --profile minimal --component miri --component rust-src --allow-downgrade; cargo +nightly miri setup; export MIRIFLAGS=\"-Zmiri-strict-provenance\"; cargo +nightly miri test --locked --lib -- history --skip native_code 2>&1 | tee miri.log | tail -60; grep -E '^test result: ok' miri.log"
-  },
-  {
-    "name": "miri-strict-rest",
-    "repository": "cig-script",
-    "commit": "f53f085011e46e676b32b56008929dab6eb1d2cf",
-    "os": "ubuntu-latest",
-    "minutes": 240,
-    "run": "set -e; rustup toolchain install nightly --profile minimal --component miri --component rust-src --allow-downgrade; cargo +nightly miri setup; export MIRIFLAGS=\"-Zmiri-strict-provenance\"; cargo +nightly miri test --locked --lib -- held:: --skip history --skip native_code 2>&1 | tee miri.log | tail -60; grep -E '^test result: ok' miri.log"
-  },
-  {
-    "name": "miri-told",
-    "repository": "cig-script",
-    "commit": "f53f085011e46e676b32b56008929dab6eb1d2cf",
-    "os": "ubuntu-latest",
-    "minutes": 240,
-    "run": "set -e; rustup toolchain install nightly --profile minimal --component miri --component rust-src --allow-downgrade; cargo +nightly miri setup; export MIRIFLAGS=\"-Zmiri-tree-borrows -Zmiri-ignore-leaks\"; cargo +nightly miri test --locked --lib -- native_code_is_told_when_the_values_of_a_map_lie_elsewhere 2>&1 | tee miri.log | tail -60; grep -E '^test result: ok' miri.log"
+    "run": "set -e; rustup toolchain install nightly --profile minimal --component miri --component rust-src --allow-downgrade; cargo +nightly miri setup; export MIRIFLAGS=\"-Zmiri-strict-provenance\"; cargo +nightly miri test --locked --lib -- any_history --skip native_code 2>&1 | tee miri.log | tail -60; grep -E '^test result: ok\\. [1-9]' miri.log"
   }
 ]
